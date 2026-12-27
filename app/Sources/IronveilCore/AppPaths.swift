@@ -1,0 +1,39 @@
+import Foundation
+
+/// Where Ironveil keeps its files. Everything is inside one folder, so removing that folder removes every trace.
+public struct AppPaths: Sendable {
+    public let root: URL
+
+    public init(root: URL) {
+        self.root = root
+    }
+
+    /// `IRONVEIL_HOME` moves everything, which keeps tests away from the real library.
+    public static func standard(environment: [String: String] = ProcessInfo.processInfo.environment) -> AppPaths {
+        if let home = environment["IRONVEIL_HOME"], !home.isEmpty {
+            return AppPaths(root: URL(filePath: home, directoryHint: .isDirectory))
+        }
+        return AppPaths(root: .applicationSupportDirectory.appending(path: "Ironveil", directoryHint: .isDirectory))
+    }
+
+    public var downloads: URL { root.appending(path: "downloads", directoryHint: .isDirectory) }
+    public var runtimes: URL { root.appending(path: "runtimes", directoryHint: .isDirectory) }
+    public var templates: URL { root.appending(path: "templates", directoryHint: .isDirectory) }
+    public var games: URL { root.appending(path: "games", directoryHint: .isDirectory) }
+    public var library: URL { root.appending(path: "library.json") }
+
+    public func folder(for id: UUID) -> GameFolder {
+        GameFolder(url: games.appending(path: id.uuidString, directoryHint: .isDirectory))
+    }
+}
+
+/// One game's private files: its Windows drive, shader cache and log.
+public struct GameFolder: Sendable {
+    public let url: URL
+
+    public var prefix: URL { url.appending(path: "prefix", directoryHint: .isDirectory) }
+    public var driveC: URL { prefix.appending(path: "drive_c", directoryHint: .isDirectory) }
+    public var shaderCache: URL { url.appending(path: "shader-cache", directoryHint: .isDirectory) }
+    public var logs: URL { url.appending(path: "logs", directoryHint: .isDirectory) }
+    public var wineLog: URL { logs.appending(path: "wine.log") }
+}
