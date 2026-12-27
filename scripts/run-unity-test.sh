@@ -16,7 +16,7 @@ ln -s "$real/templates" "$IRONVEIL_HOME/templates"
 status=0
 app/.build/debug/ironveil-cli run --fps "$cap" --env WINEDEBUG=+loaddll "build/arena/Ironveil Arena.exe" \
   "-force-$api" -screen-fullscreen 0 -screen-width 1280 -screen-height 720 \
-  -autoplay -seconds "$seconds" -report 'C:\report' -logFile 'C:\report\unity.log' >"$out/wine.log" 2>&1 || status=$?
+  ${ARENA_AT:+-at "$ARENA_AT"} -autoplay -seconds "$seconds" -report 'C:\report' -logFile 'C:\report\unity.log' >"$out/wine.log" 2>&1 || status=$?
 cp -R "$IRONVEIL_HOME"/games/*/prefix/drive_c/report/. "$out/" 2>/dev/null || true
 cp -R "$IRONVEIL_HOME"/games/*/prefix/drive_c/ironveil/logs "$out/mullion-logs" 2>/dev/null || true
 echo "$api: exit status $status"

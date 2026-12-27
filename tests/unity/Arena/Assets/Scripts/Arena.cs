@@ -11,6 +11,7 @@ using UnityEngine;
 ///   -autoplay         the game plays itself
 ///   -seconds N        quit after N seconds
 ///   -report FOLDER    write report.txt and screenshots there
+///   -at X,Y           put the window there, so that several games can be seen at once
 /// </summary>
 public class Arena : MonoBehaviour
 {
@@ -29,7 +30,9 @@ public class Arena : MonoBehaviour
     StreamWriter report;
     string folder;
     bool autoplay;
-    float limit, started, nextLine = 10f;
+    float limit, started, nextLine = 10f, lastCoin;
+    double lastFrame;
+    Vector3 wander;
     int score, hits, errors, shots;
     bool still = true;  // the world waits until its first picture, so that pictures from different systems can be compared
     double audioStart;
@@ -47,6 +50,8 @@ public class Arena : MonoBehaviour
         autoplay = words.Contains("-autoplay");
         if (float.TryParse(Value("-seconds"), out var seconds)) limit = seconds;
         folder = Value("-report");
+        var at = Value("-at")?.Split(',');
+        if (at != null) Screen.MoveMainWindowTo(Screen.mainWindowDisplayInfo, new Vector2Int(int.Parse(at[0]), int.Parse(at[1])));
         if (folder != null)
         {
             Directory.CreateDirectory(folder);
@@ -187,13 +192,26 @@ public class Arena : MonoBehaviour
             if (away.magnitude < 3.5f) wish += away.normalized * (3.5f - away.magnitude) * 0.5f;
         }
         wish.y = 0;
+        // Stuck behind crates: roll somewhere else for a while, with a small hop to get free.
+        if (Time.time - lastCoin > 4)
+        {
+            if (Time.frameCount % 45 == 0)
+            {
+                wander = Quaternion.Euler(0, UnityEngine.Random.Range(0, 360), 0) * Vector3.forward;
+                if (player.position.y < 1) player.AddForce(Vector3.up * 5, ForceMode.VelocityChange);
+            }
+            wish = wander + wish * 0.4f;
+        }
         return wish;
     }
 
     void Update()
     {
         float now = Time.realtimeSinceStartup - started;
-        if (now > 3) { frameTimes.Add(Time.unscaledDeltaTime); windowTimes.Add(Time.unscaledDeltaTime); }
+        // Real time between frames. Time.unscaledDeltaTime follows the display's reports, which hid slow frames.
+        double clock = Time.realtimeSinceStartupAsDouble;
+        if (now > 3) { frameTimes.Add((float)(clock - lastFrame)); windowTimes.Add((float)(clock - lastFrame)); }
+        lastFrame = clock;
 
         foreach (var coin in coins)
         {
@@ -201,6 +219,7 @@ public class Arena : MonoBehaviour
             if ((coin.position - player.position).magnitude > 1.3f) continue;
             coin.position = Place(0.8f);
             score++;
+            lastCoin = Time.time;
             speaker.PlayOneShot(coinSound);
         }
         foreach (var enemy in enemies)

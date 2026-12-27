@@ -18,6 +18,10 @@ build x86_64 d3d12_triangle d3d12_triangle "DX12 Triangle" d3d12 & jobs+=($!)
 build i686 d3d11_triangle d3d11_triangle_32 "DX11 Triangle 32-bit" d3d11 & jobs+=($!)
 x86_64-w64-mingw32-g++ -O2 -Wall -Wextra -static -mwindows tests/windows/sample_setup.cpp \
   -o "$out/sample_setup.exe" & jobs+=($!)
+x86_64-w64-mingw32-g++ -O2 -Wall -Wextra -static -mwindows tests/windows/play_keys.cpp \
+  -o "$out/play_keys.exe" & jobs+=($!)
+x86_64-w64-mingw32-g++ -O2 -Wall -Wextra -static -mwindows tests/windows/compile_shader.cpp \
+  -o "$out/compile_shader.exe" -ld3dcompiler_47 & jobs+=($!)
 failed=0
 for job in "${jobs[@]}"; do wait "$job" || failed=1; done
 exit "$failed"
