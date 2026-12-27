@@ -1,6 +1,7 @@
-// Milestone 1: draws a triangle in a window with Metal alone, through metal-cpp.
+// Milestones 1 and 2: draws a triangle in a window with Metal alone, through metal-cpp.
 //
-// Usage: metal_triangle [--frames N] [--check] [--save FILE.png] [--wrong-format]
+// Usage: metal_triangle [--dxil] [--frames N] [--check] [--save FILE.png] [--wrong-format]
+//   --dxil           use the shaders of a Windows program, converted when this starts, instead of the Metal ones
 //   --frames N       stop after N frames. Without it, the window stays open until it is closed.
 //   --check          read the last frame back from the GPU and compare every pixel with the expected triangle
 //   --save           write the checked frame to a PNG file
@@ -13,13 +14,17 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
 #include <Foundation/Foundation.hpp>
 #include <Metal/Metal.hpp>
 #include <QuartzCore/QuartzCore.hpp>
+#include <metal_irconverter_runtime/metal_irconverter_runtime.h>
 
+#include "shader_converter.h"
 #include "window.h"
 
 namespace {
@@ -36,6 +41,7 @@ struct Options {
     int frames = 0;
     bool check = false;
     bool wrong_format = false;
+    bool dxil = false;
     const char* save = nullptr;
 };
 
@@ -51,6 +57,7 @@ Options ParseOptions(int argc, char** argv) {
         if (!strcmp(argv[i], "--frames") && more) options.frames = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--check")) options.check = true;
         else if (!strcmp(argv[i], "--save") && more) options.save = argv[++i];
+        else if (!strcmp(argv[i], "--dxil")) options.dxil = true;
         else if (!strcmp(argv[i], "--wrong-format")) options.wrong_format = true;
         else Fail((std::string("unknown option ") + argv[i]).c_str());
     }
@@ -66,12 +73,48 @@ NS::SharedPtr<T> Own(T* object) { return NS::TransferPtr(object); }
 
 NS::String* Text(const char* text) { return NS::String::string(text, NS::UTF8StringEncoding); }
 
-NS::SharedPtr<MTL::RenderPipelineState> MakePipeline(MTL::Device* device, MTL::PixelFormat format) {
+// The shaders of milestone 1, written in Metal's own language and compiled by Xcode.
+NS::SharedPtr<MTL::Function> LoadMetalFunction(MTL::Device* device, const char* name) {
     NS::Error* error = nullptr;
     auto library = Own(device->newLibrary(NS::URL::fileURLWithPath(Text(TRIANGLE_METALLIB)), &error));
     if (!library) Fail("could not load the shaders", error);
-    auto vertex = Own(library->newFunction(Text("triangle_vertex")));
-    auto fragment = Own(library->newFunction(Text("triangle_fragment")));
+    return Own(library->newFunction(Text(name)));
+}
+
+// The shaders of milestone 2, compiled for Windows. This is what the engine does with a game's shaders.
+NS::SharedPtr<MTL::Function> ConvertDxilFunction(MTL::Device* device, const char* file, ironveil::ShaderStage stage,
+                                                 bool& needs_draw_params) {
+    const std::string path = std::string(TRIANGLE_DXIL_FOLDER) + "/" + file;
+    std::ifstream stream(path, std::ios::binary);
+    const std::vector<uint8_t> dxil{std::istreambuf_iterator<char>(stream), {}};
+    if (dxil.empty()) Fail(("could not read " + path).c_str());
+    const ironveil::MetalShader shader = ironveil::ConvertShader(dxil, stage);
+    if (!shader) Fail((std::string(file) + ": " + shader.error).c_str());
+
+    NS::Error* error = nullptr;
+    dispatch_data_t data = dispatch_data_create(shader.metallib.data(), shader.metallib.size(), nullptr,
+                                                DISPATCH_DATA_DESTRUCTOR_DEFAULT);  // makes a copy
+    auto library = Own(device->newLibrary(data, &error));
+    dispatch_release(data);
+    if (!library) Fail("Metal refused the converted shader", error);
+    printf("converted %s: %zu bytes of DXIL to %zu bytes of metallib, function %s\n", file, dxil.size(),
+           shader.metallib.size(), shader.entry_point.c_str());
+    needs_draw_params |= shader.needs_draw_params;
+    return Own(library->newFunction(Text(shader.entry_point.c_str())));
+}
+
+struct Pipeline {
+    NS::SharedPtr<MTL::RenderPipelineState> state;
+    bool needs_draw_params = false;
+};
+
+Pipeline MakePipeline(MTL::Device* device, MTL::PixelFormat format, bool dxil) {
+    NS::Error* error = nullptr;
+    Pipeline pipeline;
+    auto vertex = dxil ? ConvertDxilFunction(device, "triangle.vertex.dxil", ironveil::ShaderStage::kVertex, pipeline.needs_draw_params)
+                       : LoadMetalFunction(device, "triangle_vertex");
+    auto fragment = dxil ? ConvertDxilFunction(device, "triangle.pixel.dxil", ironveil::ShaderStage::kPixel, pipeline.needs_draw_params)
+                         : LoadMetalFunction(device, "triangle_fragment");
     if (!vertex || !fragment) Fail("a shader function is missing");
 
     auto descriptor = Own(MTL::RenderPipelineDescriptor::alloc()->init());
@@ -79,12 +122,12 @@ NS::SharedPtr<MTL::RenderPipelineState> MakePipeline(MTL::Device* device, MTL::P
     descriptor->setVertexFunction(vertex.get());
     descriptor->setFragmentFunction(fragment.get());
     descriptor->colorAttachments()->object(0)->setPixelFormat(format);
-    auto pipeline = Own(device->newRenderPipelineState(descriptor.get(), &error));
-    if (!pipeline) Fail("could not make the pipeline", error);
+    pipeline.state = Own(device->newRenderPipelineState(descriptor.get(), &error));
+    if (!pipeline.state) Fail("could not make the pipeline", error);
     return pipeline;
 }
 
-void Draw(MTL::CommandBuffer* commands, MTL::RenderPipelineState* pipeline, MTL::Texture* target) {
+void Draw(MTL::CommandBuffer* commands, const Pipeline& pipeline, MTL::Texture* target) {
     auto* pass = MTL::RenderPassDescriptor::renderPassDescriptor();
     auto* color = pass->colorAttachments()->object(0);
     color->setTexture(target);
@@ -94,8 +137,12 @@ void Draw(MTL::CommandBuffer* commands, MTL::RenderPipelineState* pipeline, MTL:
 
     auto* encoder = commands->renderCommandEncoder(pass);
     encoder->setLabel(Text("triangle"));
-    encoder->setRenderPipelineState(pipeline);
-    encoder->drawPrimitives(MTL::PrimitiveTypeTriangle, NS::UInteger(0), NS::UInteger(3));
+    encoder->setRenderPipelineState(pipeline.state.get());
+    if (pipeline.needs_draw_params) {
+        IRRuntimeDrawPrimitives(encoder, MTL::PrimitiveTypeTriangle, uint64_t{0}, uint64_t{3});
+    } else {
+        encoder->drawPrimitives(MTL::PrimitiveTypeTriangle, NS::UInteger(0), NS::UInteger(3));
+    }
     encoder->endEncoding();
 }
 
@@ -180,7 +227,8 @@ int main(int argc, char** argv) {
     auto device = Own(MTL::CreateSystemDefaultDevice());
     if (!device) Fail("this Mac has no Metal device");
     auto queue = Own(device->newCommandQueue());
-    auto pipeline = MakePipeline(device.get(), options.wrong_format ? MTL::PixelFormatRGBA16Float : kFormat);
+    const Pipeline pipeline = MakePipeline(device.get(), options.wrong_format ? MTL::PixelFormatRGBA16Float : kFormat,
+                                 options.dxil);
 
     Window window("Ironveil: Metal triangle", 640, 480, options.frames ? Window::Start::kInBackground : Window::Start::kInFront);
     CA::MetalLayer* layer = window.Layer();
@@ -208,7 +256,7 @@ int main(int argc, char** argv) {
         const bool last = options.frames && frame + 1 == options.frames;
 
         auto* commands = queue->commandBuffer();
-        Draw(commands, pipeline.get(), drawable->texture());
+        Draw(commands, pipeline, drawable->texture());
         Image image;
         NS::SharedPtr<MTL::Buffer> copy;
         if (last && options.check) copy = CopyToCpu(device.get(), commands, drawable->texture(), image);

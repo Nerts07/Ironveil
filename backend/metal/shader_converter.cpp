@@ -1,0 +1,145 @@
+#include "shader_converter.h"
+
+#include <metal_irconverter/metal_irconverter.h>
+
+#include <cstring>
+#include <memory>
+
+#include "shader_checksum.h"
+
+namespace ironveil {
+namespace {
+
+// The converter is a C library. This calls the right function to free each of its objects.
+template <auto Destroy>
+struct Free {
+    template <typename T>
+    void operator()(T* object) const { Destroy(object); }
+};
+using Compiler = std::unique_ptr<IRCompiler, Free<IRCompilerDestroy>>;
+using Object = std::unique_ptr<IRObject, Free<IRObjectDestroy>>;
+using RootSignature = std::unique_ptr<IRRootSignature, Free<IRRootSignatureDestroy>>;
+using Binary = std::unique_ptr<IRMetalLibBinary, Free<IRMetalLibBinaryDestroy>>;
+using Reflection = std::unique_ptr<IRShaderReflection, Free<IRShaderReflectionDestroy>>;
+using Error = std::unique_ptr<IRError, Free<IRErrorDestroy>>;
+
+constexpr uint32_t Tag(const char (&text)[5]) {
+    return static_cast<uint32_t>(text[0]) | static_cast<uint32_t>(text[1]) << 8 | static_cast<uint32_t>(text[2]) << 16 |
+           static_cast<uint32_t>(text[3]) << 24;
+}
+
+bool Read(std::span<const uint8_t> data, size_t offset, uint32_t& value) {
+    if (offset > data.size() || data.size() - offset < sizeof value) return false;
+    memcpy(&value, data.data() + offset, sizeof value);
+    return true;
+}
+
+// The container is a header, a list of offsets, and at each offset a part: a tag, a size and that many bytes.
+// Returns why this container cannot be used, or an empty string.
+std::string CheckContainer(std::span<const uint8_t> data, ShaderStage wanted) {
+    constexpr size_t kSizeOffset = 24, kCountOffset = 28, kListOffset = 32;
+    uint32_t magic = 0, size = 0, count = 0;
+    if (!Read(data, 0, magic) || magic != Tag("DXBC")) return "this is not a compiled Direct3D shader";
+    if (!Read(data, kSizeOffset, size) || !Read(data, kCountOffset, count) || size != data.size())
+        return "the shader is damaged: its size is wrong";
+
+    bool old_format = false;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t offset = 0, tag = 0, length = 0, version = 0;
+        if (!Read(data, kListOffset + size_t{i} * 4, offset) || !Read(data, offset, tag) ||
+            !Read(data, size_t{offset} + 4, length) || length > data.size() - offset - 8)
+            return "the shader is damaged: a part of it is missing";
+        if (tag == Tag("SHDR") || tag == Tag("SHEX")) old_format = true;
+        if (tag != Tag("DXIL")) continue;
+
+        // The first number packs the kind of shader and its shader model.
+        if (length < 8 || !Read(data, size_t{offset} + 8, version)) return "the shader is damaged: its DXIL is too short";
+        const uint32_t kind = version >> 16;
+        const uint32_t expected = wanted == ShaderStage::kVertex ? 1 : 0;
+        if (kind != expected)
+            return wanted == ShaderStage::kVertex ? "this is not a vertex shader" : "this is not a pixel shader";
+        return ShaderChecksumMatches(data) ? "" : "the shader is damaged: its checksum is wrong";
+    }
+    if (old_format)
+        return "this is a DXBC shader (shader model 5 or older), which Ironveil cannot convert yet. It needs DXIL (shader model 6)";
+    return "the shader has no DXIL";
+}
+
+std::string Describe(const char* what, const IRError* error) {
+    const uint32_t code = error ? IRErrorGetCode(error) : uint32_t{IRErrorCodeUnknown};
+    const char* reason = "";
+    switch (code) {
+    case IRErrorCodeShaderRequiresRootSignature:
+    case IRErrorCodeResourceNotReferencedByRootSignature: reason = ", it uses a resource that is not in the root signature"; break;
+    case IRErrorCodeUnsupportedInstruction: reason = ", it uses an instruction that Metal does not support"; break;
+    case IRErrorCodeFP64Usage: reason = ", it uses 64-bit floats, which Apple GPUs do not have"; break;
+    case IRErrorCodeUnrecognizedDXILHeader:
+    case IRErrorCodeUnableToVerifyModule: reason = ", its DXIL is damaged"; break;
+    default: break;
+    }
+    return std::string(what) + reason + " (converter error " + std::to_string(code) + ")";
+}
+
+RootSignature EmptyRootSignature(std::string& problem) {
+    IRVersionedRootSignatureDescriptor descriptor = {};
+    descriptor.version = IRRootSignatureVersion_1_1;
+    descriptor.desc_1_1.Flags = IRRootSignatureFlagNone;
+    IRError* raw = nullptr;
+    RootSignature signature(IRRootSignatureCreateFromDescriptor(&descriptor, &raw));
+    const Error error(raw);
+    if (!signature) problem = Describe("could not make the root signature", error.get());
+    return signature;
+}
+
+MetalShader Failure(std::string reason) {
+    MetalShader shader;
+    shader.error = std::move(reason);
+    return shader;
+}
+
+}  // namespace
+
+MetalShader ConvertShader(std::span<const uint8_t> bytecode, ShaderStage stage) {
+    if (std::string problem = CheckContainer(bytecode, stage); !problem.empty()) return Failure(std::move(problem));
+
+    std::string problem;
+    const RootSignature signature = EmptyRootSignature(problem);
+    if (!signature) return Failure(std::move(problem));
+
+    const Compiler compiler(IRCompilerCreate());
+    IRCompilerSetGlobalRootSignature(compiler.get(), signature.get());
+    IRCompilerSetValidationFlags(compiler.get(), IRCompilerValidationFlagAll);
+    // The oldest system and GPU we support: macOS 15 on an M1.
+    IRCompilerSetMinimumDeploymentTarget(compiler.get(), IROperatingSystem_macOS, "15.0.0");
+    IRCompilerSetMinimumGPUFamily(compiler.get(), IRGPUFamilyApple7);
+
+    const Object dxil(IRObjectCreateFromDXIL(bytecode.data(), bytecode.size(), IRBytecodeOwnershipNone));
+    if (!dxil) return Failure("the converter could not read the shader");
+    IRError* raw = nullptr;
+    const Object converted(IRCompilerAllocCompileAndLink(compiler.get(), nullptr, dxil.get(), &raw));
+    const Error error(raw);
+    if (!converted) return Failure(Describe("the shader could not be converted", error.get()));
+
+    const IRShaderStage metal_stage = stage == ShaderStage::kVertex ? IRShaderStageVertex : IRShaderStageFragment;
+    const Binary binary(IRMetalLibBinaryCreate());
+    const Reflection reflection(IRShaderReflectionCreate());
+    if (!IRObjectGetMetalLibBinary(converted.get(), metal_stage, binary.get()) ||
+        !IRObjectGetReflection(converted.get(), metal_stage, reflection.get()))
+        return Failure("the converter gave no shader for this stage");
+
+    MetalShader shader;
+    shader.metallib.resize(IRMetalLibGetBytecodeSize(binary.get()));
+    IRMetalLibGetBytecode(binary.get(), shader.metallib.data());
+    if (const char* name = IRShaderReflectionGetEntryPointFunctionName(reflection.get())) shader.entry_point = name;
+    if (shader.metallib.empty() || shader.entry_point.empty()) return Failure("the converter gave an empty shader");
+    if (stage == ShaderStage::kVertex) {
+        IRVersionedVSInfo info = {};
+        if (!IRShaderReflectionCopyVertexInfo(reflection.get(), IRReflectionVersion_1_0, &info))
+            return Failure("the converter gave no description of the vertex shader");
+        shader.needs_draw_params = info.info_1_0.needs_draw_params;
+        IRShaderReflectionReleaseVertexInfo(&info);
+    }
+    return shader;
+}
+
+}  // namespace ironveil
