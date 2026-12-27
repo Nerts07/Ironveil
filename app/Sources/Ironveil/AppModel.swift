@@ -216,6 +216,7 @@ final class AppModel {
             try shortcuts.remove(for: game)
             let folder = paths.folder(for: game.id).url
             if FileManager.default.fileExists(atPath: folder.path) { try FileManager.default.removeItem(at: folder) }
+            try deleteCaches(of: game)
             games.removeAll { $0.id == game.id }
             icons[game.id] = nil
             try store.save(games)
@@ -227,10 +228,16 @@ final class AppModel {
     func clearShaderCache(_ game: Game) {
         guard !running.contains(game.id) else { return }
         do {
-            let cache = paths.folder(for: game.id).shaderCache
-            if FileManager.default.fileExists(atPath: cache.path) { try FileManager.default.removeItem(at: cache) }
+            try deleteCaches(of: game)
         } catch {
             report("The shader cache could not be cleared", error)
+        }
+    }
+
+    private func deleteCaches(of game: Game) throws {
+        for cache in [paths.folder(for: game.id).shaderCache, paths.pipelineCache(for: game)]
+        where FileManager.default.fileExists(atPath: cache.path) {
+            try FileManager.default.removeItem(at: cache)
         }
     }
 
@@ -257,7 +264,8 @@ final class AppModel {
     nonisolated func storage(of game: Game) async -> Storage {
         let folder = paths.folder(for: game.id)
         return Storage(windowsDrive: DiskUsage.privateBytes(below: folder.prefix),
-                       shaderCache: DiskUsage.privateBytes(below: folder.shaderCache))
+                       shaderCache: DiskUsage.privateBytes(below: folder.shaderCache)
+                           + DiskUsage.privateBytes(below: paths.pipelineCache(for: game)))
     }
 
     func icon(for game: Game) -> NSImage? {

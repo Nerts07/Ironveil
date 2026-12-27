@@ -29,7 +29,7 @@ struct GameSettingsView: View {
                         Text("30, longest battery life").tag(Int?.some(30))
                         Text("60, recommended").tag(Int?.some(60))
                         Text("120").tag(Int?.some(120))
-                        Text("No limit").tag(Int?.none)
+                        Text("Match the display").tag(Int?.none)
                     }
                     TextField("Start options", text: $arguments, prompt: Text("-windowed"))
                 } footer: {

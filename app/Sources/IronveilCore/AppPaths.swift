@@ -20,6 +20,15 @@ public struct AppPaths: Sendable {
     public var runtimes: URL { root.appending(path: "runtimes", directoryHint: .isDirectory) }
     public var templates: URL { root.appending(path: "templates", directoryHint: .isDirectory) }
     public var games: URL { root.appending(path: "games", directoryHint: .isDirectory) }
+    /// Metal's compiled pipelines for one game. Mullion keeps them in the Mac's cache folder, by the name of the .exe.
+    public func pipelineCache(for game: Game) -> URL {
+        var path = [CChar](repeating: 0, count: Int(PATH_MAX))
+        confstr(_CS_DARWIN_USER_CACHE_DIR, &path, path.count)
+        let caches = path.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+        return URL(filePath: caches, directoryHint: .isDirectory)
+            .appending(path: "mullion/\(game.executable.lastPathComponent)", directoryHint: .isDirectory)
+    }
+
     public var library: URL { root.appending(path: "library.json") }
 
     public func folder(for id: UUID) -> GameFolder {

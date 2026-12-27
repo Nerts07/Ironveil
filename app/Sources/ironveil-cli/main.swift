@@ -4,6 +4,7 @@ import IronveilCore
 
 let usage = """
 usage: ironveil-cli install
+       ironveil-cli storage
        ironveil-cli inspect <file.exe>
        ironveil-cli run [--fps <n|off>] [--env NAME=VALUE]... <file.exe> [arguments]
 """
@@ -60,6 +61,13 @@ do {
         let runtime = try await RuntimeManager(paths: .standard(), manifest: .bundled()).install()
         try await PrefixManager(paths: .standard()).prepareTemplate(for: runtime)
         print("installed \(runtime.url.path)")
+    case "storage":
+        // Space that deleting each folder would really give back.
+        let paths = AppPaths.standard()
+        for folder in [paths.runtimes, paths.templates, paths.games, paths.downloads] {
+            let size = DiskUsage.privateBytes(below: folder).formatted(.byteCount(style: .file))
+            print("\(folder.lastPathComponent): \(size)")
+        }
     case "inspect" where arguments.count == 2:
         let url = URL(filePath: arguments[1])
         let info = try ExeInspector.inspect(url)
