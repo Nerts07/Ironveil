@@ -1,0 +1,19 @@
+{
+  "id": "wine-11.23-mullion-0.5.1-x86_64",
+  "arch": "x86_64",
+  "wine": {
+    "version": "11.23",
+    "file": "wine-devel-11.23-macos-x64.tar.xz",
+    "url": "https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.23/wine-devel-11.23-macos-x64.tar.xz",
+    "sha256": "65b8b5c9a3efce2c9048e3f1210d2e16800266fd641b4ed608a74332fad23a40",
+    "license": "LGPL-2.1-or-later"
+  },
+  "graphics": {
+    "name": "Mullion",
+    "version": "0.5.1",
+    "file": "mullion-v0.5.1.tar.gz",
+    "url": "https://github.com/dttdrv/mullion/releases/download/v0.5.1/mullion-v0.5.1.tar.gz",
+    "sha256": "7837bc7ce9780131cd66c3d22f87cc1c01d13629ffea3f3772e58cc073fb6f2d",
+    "license": "LGPL-2.1-or-later"
+  }
+}
