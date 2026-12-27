@@ -2,6 +2,7 @@
 
 #include <climits>
 #include <cstring>
+#include <thread>
 
 namespace ironveil {
 
@@ -106,10 +107,23 @@ UINT64 Fence::GetCompletedValue() {
 }
 
 HRESULT Fence::SetEventOnCompletion(UINT64 value, HANDLE event) {
-    // Without an event, the call itself waits. Setting a Windows event needs Windows, so that comes with milestone 4.
-    if (event) return NotImplemented("ID3D12Fence::SetEventOnCompletion with an event");
     iv_fence_wait_params params = {Handle(), value};
-    return ToHresult(iv_call(IV_FENCE_WAIT, &params));
+    if (!event) return ToHresult(iv_call(IV_FENCE_WAIT, &params));  // without an event, the call itself waits
+#ifdef _WIN32
+    if (GetCompletedValue() >= value) return SetEvent(event) ? S_OK : E_INVALIDARG;
+    // A thread waits and then sets the event. It keeps the fence alive, because the program may release it before.
+    // One thread for each wait is simple, but not fast. Measure this after milestone 7.
+    return Guard([&] {
+        ComPtr<Fence> self(this);
+        std::thread([self, params, event]() mutable {
+            iv_call(IV_FENCE_WAIT, &params);  // also returns when the device is lost, and nobody should wait then
+            SetEvent(event);
+        }).detach();
+        return S_OK;
+    });
+#else
+    return NotImplemented("ID3D12Fence::SetEventOnCompletion with an event outside of Windows");
+#endif
 }
 
 HRESULT Fence::Signal(UINT64 value) {

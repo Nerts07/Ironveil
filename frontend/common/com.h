@@ -4,6 +4,8 @@
 // QueryInterface answers whether an object supports an interface, which has a fixed ID.
 #pragma once
 #include <atomic>
+#include <cstdint>
+#include <cstring>
 #include <map>
 #include <mutex>
 #include <new>

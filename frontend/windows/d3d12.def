@@ -1,0 +1,12 @@
+; Everything is in ironveil.dll, because the D3D12 and DXGI objects know each other. This file only passes calls on.
+; Windows gives the first two these fixed numbers, and some programs ask for the number instead of the name.
+LIBRARY d3d12.dll
+EXPORTS
+    D3D12CreateDevice = ironveil.D3D12CreateDevice @101
+    D3D12GetDebugInterface = ironveil.D3D12GetDebugInterface @102
+    D3D12CreateRootSignatureDeserializer = ironveil.D3D12CreateRootSignatureDeserializer
+    D3D12CreateVersionedRootSignatureDeserializer = ironveil.D3D12CreateVersionedRootSignatureDeserializer
+    D3D12EnableExperimentalFeatures = ironveil.D3D12EnableExperimentalFeatures
+    D3D12GetInterface = ironveil.D3D12GetInterface
+    D3D12SerializeRootSignature = ironveil.D3D12SerializeRootSignature
+    D3D12SerializeVersionedRootSignature = ironveil.D3D12SerializeVersionedRootSignature

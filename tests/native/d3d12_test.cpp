@@ -512,6 +512,40 @@ void TestFences(Setup& setup) {
     Expect(after->SetEventOnCompletion(2, nullptr) == S_OK && after->GetCompletedValue() == 2, "a queue waits for another queue");
 }
 
+#ifdef _WIN32
+// Windows programs usually wait with an event instead of inside the call.
+void TestEvents(Setup& setup) {
+    ComPtr<ID3D12Fence> fence;
+    Need(setup.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)), "CreateFence");
+    HANDLE now = CreateEventW(nullptr, FALSE, FALSE, nullptr), later = CreateEventW(nullptr, FALSE, FALSE, nullptr), last = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    Need(fence->SetEventOnCompletion(0, now), "SetEventOnCompletion");
+    Expect(WaitForSingleObject(now, 1000) == WAIT_OBJECT_0, "an event for a value that is already there");
+    Need(fence->SetEventOnCompletion(2, last), "SetEventOnCompletion");
+    Need(fence->SetEventOnCompletion(1, later), "SetEventOnCompletion");
+    Expect(WaitForSingleObject(later, 50) == WAIT_TIMEOUT, "an event is not set too early");
+    Need(setup.queue->Signal(fence.Get(), 1), "Signal");
+    Expect(WaitForSingleObject(later, 2000) == WAIT_OBJECT_0 && WaitForSingleObject(last, 50) == WAIT_TIMEOUT, "each event is set at its own value");
+    Need(fence->Signal(2), "Signal");
+    fence.Reset();
+    Expect(WaitForSingleObject(last, 2000) == WAIT_OBJECT_0, "an event is set although the program let go of the fence");
+    int in_time = 0;
+    ComPtr<ID3D12Fence> frames;
+    Need(setup.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&frames)), "CreateFence");
+    for (UINT64 i = 1; i <= 200; ++i) {
+        Need(setup.queue->Signal(frames.Get(), i), "Signal");
+        Need(frames->SetEventOnCompletion(i, now), "SetEventOnCompletion");
+        in_time += WaitForSingleObject(now, 2000) == WAIT_OBJECT_0 && frames->GetCompletedValue() >= i;
+    }
+    Expect(in_time == 200, "200 frames waited for with one event");
+    CloseHandle(now);
+    CloseHandle(later);
+    CloseHandle(last);
+    // The threads that set the events let go of the fences a moment later.
+    for (int i = 0; i < 100 && Count(frames.Get()) > 1; ++i) Sleep(10);
+    Expect(Count(frames.Get()) == 1, "no wait keeps the fence for ever");
+}
+#endif
+
 void TestThreads(Setup& setup) {
     // Every thread has its own canvas, but they share the device, the pipeline and the queue.
     const auto pipeline = setup.Pipeline();
@@ -582,6 +616,19 @@ void TestDxgi(Setup& setup) {
     wrong = chain;
     wrong.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
     Expect(make(setup.queue.Get(), wrong) == E_NOTIMPL, "a format we cannot show yet");
+#ifdef _WIN32
+    wrong = chain;
+    wrong.Width = wrong.Height = 0;
+    DXGI_SWAP_CHAIN_DESC1 filled = {};
+    Need(make(setup.queue.Get(), wrong), "a swap chain without a size");
+    Need(swapchain->GetDesc1(&filled), "GetDesc1");
+    Expect(filled.Width == 320 && filled.Height == 200, "a swap chain without a size takes that of the window");
+    swapchain.Reset();
+    HWND child = CreateWindowExA(0, "STATIC", "", WS_CHILD | WS_VISIBLE, 0, 0, 100, 100, platform::WindowHandle(), nullptr, nullptr, nullptr);
+    Expect(factory->CreateSwapChainForHwnd(setup.queue.Get(), child, &chain, nullptr, nullptr, &swapchain) == E_NOTIMPL && !swapchain, "a child window says it is missing");
+    DestroyWindow(child);
+    Expect(factory->CreateSwapChainForHwnd(setup.queue.Get(), child, &chain, nullptr, nullptr, &swapchain) == DXGI_ERROR_INVALID_CALL && !swapchain, "a window that is gone");
+#endif
     Need(make(setup.queue.Get(), chain), "CreateSwapChainForHwnd");
 
     ComPtr<IDXGISwapChain3> newest;
@@ -625,6 +672,9 @@ int main() {
         TestDrawing(setup);
         TestMistakes(setup);
         TestFences(setup);
+#ifdef _WIN32
+        TestEvents(setup);
+#endif
         TestThreads(setup);
         TestDxgi(setup);
         TestWrongLists(setup);

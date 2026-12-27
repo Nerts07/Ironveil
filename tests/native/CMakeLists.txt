@@ -35,6 +35,9 @@ target_link_libraries(d3d12_triangle PRIVATE native_window ironveil_frontend iro
 add_executable(compare_images compare_images.cpp)
 target_link_libraries(compare_images PRIVATE "-framework CoreGraphics" "-framework ImageIO" "-framework CoreFoundation")
 
+add_executable(check_snapshot check_snapshot.cpp)
+target_link_libraries(check_snapshot PRIVATE "-framework CoreGraphics" "-framework ImageIO" "-framework CoreFoundation")
+
 add_executable(d3d12_test d3d12_test.cpp ../triangle/platform_native.cpp)
 target_compile_definitions(d3d12_test PRIVATE TRIANGLE_DXIL_FOLDER="${dxil_folder}")
 target_link_libraries(d3d12_test PRIVATE native_window ironveil_frontend ironveil_bridge_native)
@@ -42,4 +45,16 @@ target_link_libraries(d3d12_test PRIVATE native_window ironveil_frontend ironvei
 foreach(case triangle test)
   add_test(NAME d3d12_${case} COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/check_d3d12.sh ${case} ${CMAKE_CURRENT_BINARY_DIR})
   set_tests_properties(d3d12_${case} PROPERTIES TIMEOUT 60)
+endforeach()
+
+# Milestone 4: the same programs as .exe files, on our own DLLs in Wine. Skipped on a Mac without Wine.
+# "build" runs first and makes the .exe and .dll files for the others.
+foreach(case build triangle test close)
+  add_test(NAME wine_${case} COMMAND ${PROJECT_SOURCE_DIR}/tests/wine/check_wine.sh ${case} ${CMAKE_CURRENT_BINARY_DIR})
+  set_tests_properties(wine_${case} PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 2)
+  if(case STREQUAL build)
+    set_tests_properties(wine_${case} PROPERTIES FIXTURES_SETUP wine_files)
+  else()
+    set_tests_properties(wine_${case} PROPERTIES FIXTURES_REQUIRED wine_files)
+  endif()
 endforeach()

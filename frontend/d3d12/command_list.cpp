@@ -1,5 +1,6 @@
 #include "command_list.h"
 
+#include <cstdio>
 #include <string>
 
 namespace ironveil {

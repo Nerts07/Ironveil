@@ -105,7 +105,7 @@ public:
     HRESULT STDMETHODCALLTYPE Wait(ID3D12Fence* fence, UINT64 value) override;
     HRESULT STDMETHODCALLTYPE GetTimestampFrequency(UINT64*) override { return NotImplemented("ID3D12CommandQueue::GetTimestampFrequency"); }
     HRESULT STDMETHODCALLTYPE GetClockCalibration(UINT64*, UINT64*) override { return NotImplemented("ID3D12CommandQueue::GetClockCalibration"); }
-    D3D12_COMMAND_QUEUE_DESC STDMETHODCALLTYPE GetDesc() override { return desc_; }
+    IRONVEIL_RETURNS_STRUCT(D3D12_COMMAND_QUEUE_DESC, GetDesc, desc_)
 
 private:
     D3D12_COMMAND_QUEUE_DESC desc_;

@@ -37,19 +37,17 @@ void MakePresentPipeline(Device& device) {
 
 iv_status CreateSwapChain(iv_swapchain_create_params& params) {
     auto* queue = Get<Queue>(params.queue);
-    CA::MetalLayer* layer = LayerForWindow(params.window);
-    if (!queue || !layer) return IV_ERROR_INVALID;
+    if (!queue) return IV_ERROR_INVALID;
     if (ToMetalFormat(params.format) == MTL::PixelFormatInvalid) return IV_ERROR_UNSUPPORTED;
     std::call_once(queue->device->present_once, MakePresentPipeline, std::ref(*queue->device));
     if (!queue->device->present_pipeline) return IV_ERROR_FAILED;
 
     auto swapchain = std::make_unique<SwapChain>();
     swapchain->queue = queue;
-    swapchain->layer = NS::RetainPtr(layer);
-    layer->setDevice(queue->device->metal.get());
-    layer->setPixelFormat(kLayerFormat);
-    layer->setFramebufferOnly(true);
-    PrepareLayer(layer);
+    swapchain->surface = OpenWindowSurface(params.window);
+    if (!swapchain->surface) return IV_ERROR_INVALID;
+    CA::MetalLayer* layer = swapchain->surface->Layer();
+    PrepareLayer(layer, queue->device->metal.get(), kLayerFormat);
     params.swapchain = ToHandle(swapchain.release());
     return IV_OK;
 }
@@ -62,11 +60,9 @@ iv_status Present(const iv_swapchain_present_params& params) {
     if (const iv_status status = device.status->load(); status != IV_OK) return status;
 
     // The layer stretches its image over the window, so give it the size the program draws at.
-    CA::MetalLayer* layer = swapchain->layer.get();
-    const CGSize size = {static_cast<CGFloat>(texture->metal->width()), static_cast<CGFloat>(texture->metal->height())};
-    const CGSize now = layer->drawableSize();
-    if (now.width != size.width || now.height != size.height) layer->setDrawableSize(size);
-    SetLayerWaitsForDisplay(layer, params.wait_for_display != 0);
+    swapchain->surface->BeforePresent();
+    CA::MetalLayer* layer = swapchain->surface->Layer();
+    UpdateLayer(layer, texture->metal->width(), texture->metal->height(), params.wait_for_display != 0);
 
     CA::MetalDrawable* drawable = layer->nextDrawable();
     if (!drawable) return IV_ERROR_NOT_VISIBLE;

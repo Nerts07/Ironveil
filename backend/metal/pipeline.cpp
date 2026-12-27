@@ -1,6 +1,9 @@
 #include "backend.h"
 
+#include <pthread.h>
+
 #include <cstring>
+#include <functional>
 #include <string>
 
 #include "shader_converter.h"
@@ -23,6 +26,22 @@ NS::SharedPtr<MTL::Function> LoadFunction(MTL::Device* device, const MetalShader
         return {};
     }
     return Own(library->newFunction(Text(shader.entry_point.c_str())));
+}
+
+// Shader compilers call themselves deeply for large shaders. Wine gives a call from Windows only 1 MB of stack, so this
+// runs `work` on a thread with much more, and waits for it.
+void WithLargeStack(const std::function<void()>& work) {
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_attr_setstacksize(&attributes, size_t{16} << 20);
+    pthread_t thread;
+    const auto run = [](void* argument) -> void* {
+        (*static_cast<const std::function<void()>*>(argument))();
+        return nullptr;
+    };
+    if (pthread_create(&thread, &attributes, run, const_cast<std::function<void()>*>(&work)) == 0) pthread_join(thread, nullptr);
+    else work();
+    pthread_attr_destroy(&attributes);
 }
 
 MTL::ColorWriteMask ToWriteMask(uint32_t mask) {
@@ -57,9 +76,18 @@ iv_status CreatePipeline(iv_pipeline_create_params& params) {
     pipeline->depth_clip = params.depth_clip ? MTL::DepthClipModeClip : MTL::DepthClipModeClamp;
 
     const auto root_signature = Bytes(params.root_signature, params.root_signature_size);
-    const MetalShader vertex = ConvertShader(Bytes(params.vertex_shader, params.vertex_shader_size), ShaderStage::kVertex, root_signature);
+    MetalShader vertex, pixel;
+    std::exception_ptr thrown;  // must not leave the other thread, so carry it over
+    WithLargeStack([&] {
+        try {
+            vertex = ConvertShader(Bytes(params.vertex_shader, params.vertex_shader_size), ShaderStage::kVertex, root_signature);
+            if (vertex) pixel = ConvertShader(Bytes(params.pixel_shader, params.pixel_shader_size), ShaderStage::kPixel, root_signature);
+        } catch (...) {
+            thrown = std::current_exception();
+        }
+    });
+    if (thrown) std::rethrow_exception(thrown);
     if (!vertex) return fail(IV_ERROR_UNSUPPORTED, "vertex shader: " + vertex.error);
-    const MetalShader pixel = ConvertShader(Bytes(params.pixel_shader, params.pixel_shader_size), ShaderStage::kPixel, root_signature);
     if (!pixel) return fail(IV_ERROR_UNSUPPORTED, "pixel shader: " + pixel.error);
     pipeline->needs_draw_params = vertex.needs_draw_params;
 

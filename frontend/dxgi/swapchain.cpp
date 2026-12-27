@@ -1,10 +1,34 @@
 #include "swapchain.h"
 
+#include <algorithm>
+
 namespace ironveil {
 namespace {
 
+// A size of 0 means that of the window.
+HRESULT FillSize(HWND window, DXGI_SWAP_CHAIN_DESC1& desc) {
+    if (desc.Width && desc.Height) return S_OK;
+#ifdef _WIN32
+    RECT client = {};
+    if (!GetClientRect(window, &client)) return DXGI_ERROR_INVALID_CALL;
+    if (!desc.Width) desc.Width = static_cast<UINT>(std::max<LONG>(client.right, 8));  // Windows also gives a minimized window 8 by 8
+    if (!desc.Height) desc.Height = static_cast<UINT>(std::max<LONG>(client.bottom, 8));
+    return S_OK;
+#else
+    (void)window;
+    return NotImplemented("a swap chain that takes its size from the window, outside of Windows");
+#endif
+}
+
+uint64_t NumberOf(HWND window) {
+#ifdef _WIN32
+    return reinterpret_cast<uint64_t>(window);
+#else
+    return static_cast<uint64_t>(window);
+#endif
+}
+
 HRESULT CheckDesc(const DXGI_SWAP_CHAIN_DESC1& desc) {
-    if (!desc.Width || !desc.Height) return NotImplemented("a swap chain that takes its size from the window");
     if (desc.SwapEffect != DXGI_SWAP_EFFECT_FLIP_DISCARD && desc.SwapEffect != DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL) return DXGI_ERROR_INVALID_CALL;  // a rule of Direct3D 12
     if (desc.BufferCount < 2 || desc.BufferCount > DXGI_MAX_SWAP_CHAIN_BUFFERS || desc.SampleDesc.Count != 1) return DXGI_ERROR_INVALID_CALL;
     if (desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM) return NotImplemented("a swap chain format other than R8G8B8A8_UNORM");
@@ -17,11 +41,18 @@ HRESULT CheckDesc(const DXGI_SWAP_CHAIN_DESC1& desc) {
 
 }  // namespace
 
-HRESULT SwapChain::Create(Factory& factory, CommandQueue& queue, HWND window, const DXGI_SWAP_CHAIN_DESC1& desc, SwapChain** result) {
+HRESULT SwapChain::Create(Factory& factory, CommandQueue& queue, HWND window, const DXGI_SWAP_CHAIN_DESC1& wish, SwapChain** result) {
+#ifdef _WIN32
+    if (!IsWindow(window)) return DXGI_ERROR_INVALID_CALL;
+    // The Metal view covers a whole Mac window, and only top-level windows are Mac windows.
+    if (GetAncestor(window, GA_ROOT) != window) return NotImplemented("a swap chain in a child window");
+#endif
+    DXGI_SWAP_CHAIN_DESC1 desc = wish;
+    if (const HRESULT hr = FillSize(window, desc); FAILED(hr)) return hr;
     if (const HRESULT hr = CheckDesc(desc); FAILED(hr)) return hr;
     ComPtr<SwapChain> swapchain;
     swapchain.Attach(new SwapChain(factory, queue, window, desc));
-    iv_swapchain_create_params params = {queue.Handle(), static_cast<uint64_t>(window), desc.Width, desc.Height, static_cast<uint32_t>(desc.Format), 0, 0};
+    iv_swapchain_create_params params = {queue.Handle(), NumberOf(window), desc.Width, desc.Height, static_cast<uint32_t>(desc.Format), 0, 0};
     if (const iv_status status = iv_call(IV_SWAPCHAIN_CREATE, &params); status != IV_OK) return ToHresult(status);
     swapchain->handle_ = BridgeObject(params.swapchain);
     if (const HRESULT hr = swapchain->MakeBuffers(desc, swapchain->buffers_); FAILED(hr)) return hr;
@@ -80,6 +111,7 @@ HRESULT SwapChain::ResizeBuffers(UINT count, UINT width, UINT height, DXGI_FORMA
     desc.Width = width;
     desc.Height = height;
     desc.Flags = flags;
+    if (const HRESULT hr = FillSize(window_, desc); FAILED(hr)) return hr;
     if (const HRESULT hr = CheckDesc(desc); FAILED(hr)) return hr;
     // The program must have let go of the old buffers. Only our own reference may be left.
     for (const auto& buffer : buffers_) {

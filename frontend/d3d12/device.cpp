@@ -1,5 +1,8 @@
 #include "device.h"
 
+#include <cstdio>
+#include <span>
+
 #include "command_list.h"
 #include "root_signature.h"
 
@@ -200,11 +203,11 @@ void Device::CreateDepthStencilView(ID3D12Resource*, const D3D12_DEPTH_STENCIL_V
 void Device::CreateSampler(const D3D12_SAMPLER_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) { NotImplemented("ID3D12Device::CreateSampler"); }
 void Device::CopyDescriptors(UINT, const D3D12_CPU_DESCRIPTOR_HANDLE*, const UINT*, UINT, const D3D12_CPU_DESCRIPTOR_HANDLE*, const UINT*, D3D12_DESCRIPTOR_HEAP_TYPE) { NotImplemented("ID3D12Device::CopyDescriptors"); }
 void Device::CopyDescriptorsSimple(UINT, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_DESCRIPTOR_HEAP_TYPE) { NotImplemented("ID3D12Device::CopyDescriptorsSimple"); }
-D3D12_RESOURCE_ALLOCATION_INFO Device::GetResourceAllocationInfo(UINT, UINT, const D3D12_RESOURCE_DESC*) {
+D3D12_RESOURCE_ALLOCATION_INFO Device::AllocationInfo() {
     NotImplemented("ID3D12Device::GetResourceAllocationInfo");
     return {UINT64_MAX, 0};  // Direct3D's own sign for a failure
 }
-D3D12_HEAP_PROPERTIES Device::GetCustomHeapProperties(UINT, D3D12_HEAP_TYPE) { NotImplemented("ID3D12Device::GetCustomHeapProperties"); return {}; }
+D3D12_HEAP_PROPERTIES Device::CustomHeap() { NotImplemented("ID3D12Device::GetCustomHeapProperties"); return {}; }
 HRESULT Device::CreateHeap(const D3D12_HEAP_DESC*, REFIID, void**) { return NotImplemented("ID3D12Device::CreateHeap"); }
 HRESULT Device::CreatePlacedResource(ID3D12Heap*, UINT64, const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**) { return NotImplemented("ID3D12Device::CreatePlacedResource"); }
 HRESULT Device::CreateReservedResource(const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**) { return NotImplemented("ID3D12Device::CreateReservedResource"); }

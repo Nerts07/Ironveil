@@ -33,3 +33,5 @@ target_sources(ironveil_backend PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/present_meta
 target_include_directories(ironveil_backend PUBLIC metal PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 set_source_files_properties(metal/layer.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
 target_link_libraries(ironveil_backend PUBLIC ironveil_bridge ironveil_shaders "-framework QuartzCore" "-framework CoreGraphics")
+
+set_target_properties(metal_cpp ironveil_shaders ironveil_backend PROPERTIES OSX_ARCHITECTURES "${IRONVEIL_WINE_ARCHITECTURES}")

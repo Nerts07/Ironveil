@@ -15,8 +15,15 @@ namespace ironveil::metal {
 // Carries out one iv_call.
 iv_status Dispatch(uint32_t function, void* params);
 
-// Each kind of bridge finds the layer behind a window in its own way, so this is defined there.
-CA::MetalLayer* LayerForWindow(uint64_t window);
+// The place on the screen that a swap chain draws into. Each kind of bridge finds the window in its own way, so
+// OpenWindowSurface is defined there. It returns nothing for a window that does not exist.
+class WindowSurface {
+public:
+    virtual ~WindowSurface() = default;
+    virtual CA::MetalLayer* Layer() = 0;
+    virtual void BeforePresent() {}
+};
+std::unique_ptr<WindowSurface> OpenWindowSurface(uint64_t window);
 
 // ---- Objects behind the handles. A handle is the object's address, and the kind catches most wrong ones. ----
 
@@ -94,7 +101,7 @@ struct SwapChain final : Object {
     static constexpr Kind kKind = Kind::kSwapChain;
     SwapChain() : Object(kKind) {}
     Queue* queue = nullptr;
-    NS::SharedPtr<CA::MetalLayer> layer;
+    std::unique_ptr<WindowSurface> surface;
 };
 
 // ---- Helpers ----
@@ -114,8 +121,8 @@ iv_status EncodeLists(const iv_queue_submit_params& params, MTL::CommandBuffer* 
 iv_status CreateSwapChain(iv_swapchain_create_params& params);
 iv_status Present(const iv_swapchain_present_params& params);
 
-// layer.mm: the settings of a CAMetalLayer that metal-cpp does not offer.
-void PrepareLayer(CA::MetalLayer* layer);
-void SetLayerWaitsForDisplay(CA::MetalLayer* layer, bool wait);
+// layer.mm: the only place that may change a layer.
+void PrepareLayer(CA::MetalLayer* layer, MTL::Device* device, MTL::PixelFormat format);
+void UpdateLayer(CA::MetalLayer* layer, size_t width, size_t height, bool wait_for_display);
 
 }  // namespace ironveil::metal

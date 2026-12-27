@@ -29,7 +29,7 @@ public:
 
     HRESULT STDMETHODCALLTYPE Map(UINT subresource, const D3D12_RANGE* read, void** data) override;
     void STDMETHODCALLTYPE Unmap(UINT, const D3D12_RANGE*) override {}  // the memory stays mapped, and CPU and GPU share it
-    D3D12_RESOURCE_DESC STDMETHODCALLTYPE GetDesc() override { return desc_; }
+    IRONVEIL_RETURNS_STRUCT(D3D12_RESOURCE_DESC, GetDesc, desc_)
     D3D12_GPU_VIRTUAL_ADDRESS STDMETHODCALLTYPE GetGPUVirtualAddress() override { return gpu_address_; }
     HRESULT STDMETHODCALLTYPE WriteToSubresource(UINT, const D3D12_BOX*, const void*, UINT, UINT) override { return NotImplemented("ID3D12Resource::WriteToSubresource"); }
     HRESULT STDMETHODCALLTYPE ReadFromSubresource(void*, UINT, UINT, UINT, const D3D12_BOX*) override { return NotImplemented("ID3D12Resource::ReadFromSubresource"); }
@@ -55,9 +55,9 @@ struct RenderTargetDescriptor {
 class DescriptorHeap final : public DeviceChild<ID3D12DescriptorHeap, ID3D12Pageable> {
 public:
     DescriptorHeap(Device& device, const D3D12_DESCRIPTOR_HEAP_DESC& desc) : DeviceChild(device), desc_(desc), targets_(desc.NumDescriptors) {}
-    D3D12_DESCRIPTOR_HEAP_DESC STDMETHODCALLTYPE GetDesc() override { return desc_; }
-    D3D12_CPU_DESCRIPTOR_HANDLE STDMETHODCALLTYPE GetCPUDescriptorHandleForHeapStart() override { return {reinterpret_cast<SIZE_T>(targets_.data())}; }
-    D3D12_GPU_DESCRIPTOR_HANDLE STDMETHODCALLTYPE GetGPUDescriptorHandleForHeapStart() override { return {0}; }  // not visible to shaders
+    IRONVEIL_RETURNS_STRUCT(D3D12_DESCRIPTOR_HEAP_DESC, GetDesc, desc_)
+    IRONVEIL_RETURNS_STRUCT(D3D12_CPU_DESCRIPTOR_HANDLE, GetCPUDescriptorHandleForHeapStart, D3D12_CPU_DESCRIPTOR_HANDLE{reinterpret_cast<SIZE_T>(targets_.data())})
+    IRONVEIL_RETURNS_STRUCT(D3D12_GPU_DESCRIPTOR_HANDLE, GetGPUDescriptorHandleForHeapStart, D3D12_GPU_DESCRIPTOR_HANDLE{0})  // not visible to shaders
 
 private:
     D3D12_DESCRIPTOR_HEAP_DESC desc_;

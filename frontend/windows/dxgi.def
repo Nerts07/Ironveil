@@ -1,0 +1,8 @@
+; Passes every call on to ironveil.dll, see d3d12.def.
+LIBRARY dxgi.dll
+EXPORTS
+    CreateDXGIFactory = ironveil.CreateDXGIFactory
+    CreateDXGIFactory1 = ironveil.CreateDXGIFactory1
+    CreateDXGIFactory2 = ironveil.CreateDXGIFactory2
+    DXGIDeclareAdapterRemovalSupport = ironveil.DXGIDeclareAdapterRemovalSupport
+    DXGIGetDebugInterface1 = ironveil.DXGIGetDebugInterface1

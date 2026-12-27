@@ -41,8 +41,13 @@ public:
     void STDMETHODCALLTYPE CopyDescriptors(UINT to_count, const D3D12_CPU_DESCRIPTOR_HANDLE* to, const UINT* to_sizes, UINT from_count,
                                            const D3D12_CPU_DESCRIPTOR_HANDLE* from, const UINT* from_sizes, D3D12_DESCRIPTOR_HEAP_TYPE type) override;
     void STDMETHODCALLTYPE CopyDescriptorsSimple(UINT count, D3D12_CPU_DESCRIPTOR_HANDLE to, D3D12_CPU_DESCRIPTOR_HANDLE from, D3D12_DESCRIPTOR_HEAP_TYPE type) override;
-    D3D12_RESOURCE_ALLOCATION_INFO STDMETHODCALLTYPE GetResourceAllocationInfo(UINT node, UINT count, const D3D12_RESOURCE_DESC* descs) override;
-    D3D12_HEAP_PROPERTIES STDMETHODCALLTYPE GetCustomHeapProperties(UINT node, D3D12_HEAP_TYPE type) override;
+#ifdef _WIN32  // see IRONVEIL_RETURNS_STRUCT
+    D3D12_RESOURCE_ALLOCATION_INFO* STDMETHODCALLTYPE GetResourceAllocationInfo(D3D12_RESOURCE_ALLOCATION_INFO* result, UINT, UINT, const D3D12_RESOURCE_DESC*) override { *result = AllocationInfo(); return result; }
+    D3D12_HEAP_PROPERTIES* STDMETHODCALLTYPE GetCustomHeapProperties(D3D12_HEAP_PROPERTIES* result, UINT, D3D12_HEAP_TYPE) override { *result = CustomHeap(); return result; }
+#else
+    D3D12_RESOURCE_ALLOCATION_INFO STDMETHODCALLTYPE GetResourceAllocationInfo(UINT, UINT, const D3D12_RESOURCE_DESC*) override { return AllocationInfo(); }
+    D3D12_HEAP_PROPERTIES STDMETHODCALLTYPE GetCustomHeapProperties(UINT, D3D12_HEAP_TYPE) override { return CustomHeap(); }
+#endif
     HRESULT STDMETHODCALLTYPE CreateCommittedResource(const D3D12_HEAP_PROPERTIES* heap, D3D12_HEAP_FLAGS flags, const D3D12_RESOURCE_DESC* desc,
                                                       D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear, REFIID riid, void** result) override;
     HRESULT STDMETHODCALLTYPE CreateHeap(const D3D12_HEAP_DESC* desc, REFIID riid, void** result) override;
@@ -64,11 +69,13 @@ public:
     HRESULT STDMETHODCALLTYPE CreateCommandSignature(const D3D12_COMMAND_SIGNATURE_DESC* desc, ID3D12RootSignature* root_signature, REFIID riid, void** result) override;
     void STDMETHODCALLTYPE GetResourceTiling(ID3D12Resource* resource, UINT* tiles, D3D12_PACKED_MIP_INFO* packed, D3D12_TILE_SHAPE* shape, UINT* count, UINT first,
                                              D3D12_SUBRESOURCE_TILING* tilings) override;
-    LUID STDMETHODCALLTYPE GetAdapterLuid() override { return luid_; }
+    IRONVEIL_RETURNS_STRUCT(LUID, GetAdapterLuid, luid_)
 
 private:
     Device(BridgeObject handle, LUID luid) : handle_(std::move(handle)), luid_(luid) {}
     ~Device() override;
+    static D3D12_RESOURCE_ALLOCATION_INFO AllocationInfo();
+    static D3D12_HEAP_PROPERTIES CustomHeap();
 
     BridgeObject handle_;
     LUID luid_;

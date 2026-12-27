@@ -27,10 +27,21 @@ void UnregisterNativeWindow(int32_t window) {
 }
 
 namespace metal {
-CA::MetalLayer* LayerForWindow(uint64_t window) {
+namespace {
+class NativeSurface final : public WindowSurface {
+public:
+    explicit NativeSurface(CA::MetalLayer* layer) : layer_(NS::RetainPtr(layer)) {}
+    CA::MetalLayer* Layer() override { return layer_.get(); }
+
+private:
+    NS::SharedPtr<CA::MetalLayer> layer_;
+};
+}  // namespace
+
+std::unique_ptr<WindowSurface> OpenWindowSurface(uint64_t window) {
     const std::lock_guard lock(windows_mutex);
     const auto found = windows.find(static_cast<int32_t>(window));
-    return found == windows.end() ? nullptr : found->second;
+    return found == windows.end() ? nullptr : std::make_unique<NativeSurface>(found->second);
 }
 }  // namespace metal
 }  // namespace ironveil
