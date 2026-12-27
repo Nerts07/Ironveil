@@ -1,0 +1,10 @@
+.DS_Store
+build/
+.build/
+*.xcuserstate
+# Never commit third-party runtimes, Apple's shader converter or game files.
+*.tar.xz
+*.tar.gz
+*.exe
+*.dll
+*.metallib
