@@ -14,8 +14,8 @@ public actor PrefixManager {
     public func prepare(_ game: Game, runtime: Runtime) async throws {
         let manager = FileManager.default
         let folder = paths.folder(for: game.id)
+        let template = try await template(for: runtime)
         if !manager.fileExists(atPath: folder.prefix.path) {
-            let template = try await template(for: runtime)
             try manager.createDirectory(at: folder.url, withIntermediateDirectories: true)
             let partial = folder.url.appending(path: ".prefix-\(UUID().uuidString)", directoryHint: .isDirectory)
             do {
@@ -26,6 +26,7 @@ public actor PrefixManager {
                 throw error
             }
         }
+        try WindowsFonts.add(to: folder.prefix, fromTemplate: template)
         for url in [folder.shaderCache, folder.logs, folder.driveC.appending(path: "ironveil/logs")] {
             try manager.createDirectory(at: url, withIntermediateDirectories: true)
         }
@@ -58,7 +59,10 @@ public actor PrefixManager {
 
     private func template(for runtime: Runtime) async throws -> URL {
         let url = templateURL(for: runtime)
-        if FileManager.default.fileExists(atPath: url.path) { return url }
+        if FileManager.default.fileExists(atPath: url.path) {
+            try WindowsFonts.add(to: url)  // for a template made before Ironveil added fonts
+            return url
+        }
         if let task = building[runtime.id] { return try await task.value }
         let task = Task { try await Self.buildTemplate(at: url, runtime: runtime) }
         building[runtime.id] = task
@@ -82,6 +86,7 @@ public actor PrefixManager {
             throw IronveilError.prefixFailed
         }
         try closeOff(staging)
+        try WindowsFonts.add(to: staging)
         for (folder, libraries) in [("system32", "x86_64-windows"), ("syswow64", "i386-windows")] {
             try FileCloning.shareIdenticalFiles(
                 below: windows.appending(path: folder), with: runtime.libraries.appending(path: libraries))

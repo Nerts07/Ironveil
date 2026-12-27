@@ -83,6 +83,37 @@ import Testing
         #expect(!GraphicsConfig(settings: GameSettings(frameCap: nil)).text.contains("preferredMaxFrameRate"))
     }
 
+    @Test func addsWindowsFontsOnce() throws {
+        let scratch = try Scratch()
+        try scratch.write("mac/Arial.ttf", "arial")
+        try scratch.write("mac/Impact.ttf", "impact")
+        let template = scratch.url.appending(path: "template"), prefix = scratch.url.appending(path: "prefix")
+        try WindowsFonts.add(to: template, from: scratch.url.appending(path: "mac"))
+        let own = try scratch.write("prefix/drive_c/windows/Fonts/arial.ttf", "the game's own")
+        try WindowsFonts.add(to: prefix, fromTemplate: template)
+        #expect(try String(contentsOf: own, encoding: .utf8) == "the game's own")
+        let names = try FileManager.default.contentsOfDirectory(atPath: own.deletingLastPathComponent().path)
+        #expect(names.sorted() == ["arial.ttf", "impact.ttf"])
+    }
+
+    @Test func addsFontsFromManyProcessesAtOnce() async throws {
+        let scratch = try Scratch()
+        for name in WindowsFonts.names.values { try scratch.write("mac/" + name, name) }
+        let prefix = scratch.url.appending(path: "prefix"), source = scratch.url.appending(path: "mac")
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<16 { group.addTask { try WindowsFonts.add(to: prefix, from: source) } }
+            try await group.waitForAll()
+        }
+        let fonts = try FileManager.default.contentsOfDirectory(atPath: prefix.path + "/drive_c/windows/Fonts")
+        #expect(Set(fonts) == Set(WindowsFonts.names.keys))
+    }
+
+    @Test func thisMacHasEveryWindowsFont() {
+        for name in WindowsFonts.names.values {
+            #expect(FileManager.default.fileExists(atPath: WindowsFonts.systemFolder.appending(path: name).path), "\(name)")
+        }
+    }
+
     @Test func closesOffTheRestOfTheDisk() throws {
         let scratch = try Scratch()
         let manager = FileManager.default

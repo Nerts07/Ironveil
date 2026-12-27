@@ -8,3 +8,10 @@ build/
 *.exe
 *.dll
 *.metallib
+
+# Unity's generated folders. Only Assets, Packages and ProjectSettings belong in the repository.
+tests/unity/*/Library/
+tests/unity/*/Temp/
+tests/unity/*/Logs/
+tests/unity/*/obj/
+tests/unity/*/UserSettings/
