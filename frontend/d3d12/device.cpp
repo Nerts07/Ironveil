@@ -1,10 +1,11 @@
 #include "device.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <span>
 
 #include "command_list.h"
-#include "root_signature.h"
 
 namespace ironveil {
 namespace {
@@ -67,6 +68,12 @@ HRESULT Device::CheckFeatureSupport(D3D12_FEATURE feature, void* data, UINT size
         architecture->TileBasedRenderer = architecture->UMA = architecture->CacheCoherentUMA = TRUE;
         return S_OK;
     }
+    case D3D12_FEATURE_ROOT_SIGNATURE: {
+        auto* root = static_cast<D3D12_FEATURE_DATA_ROOT_SIGNATURE*>(data);
+        if (size != sizeof *root || root->HighestVersion < D3D_ROOT_SIGNATURE_VERSION_1_0) return E_INVALIDARG;
+        root->HighestVersion = std::min(root->HighestVersion, D3D_ROOT_SIGNATURE_VERSION_1_1);
+        return S_OK;
+    }
     default: {
         char what[64];
         snprintf(what, sizeof what, "CheckFeatureSupport for feature %d", static_cast<int>(feature));
@@ -116,64 +123,23 @@ HRESULT Device::CreateRootSignature(UINT, const void* blob, SIZE_T size, REFIID 
     if (!blob || !size) return E_INVALIDARG;
     return Guard([&] {
         const std::span bytes(static_cast<const uint8_t*>(blob), size);
-        if (const HRESULT hr = CheckRootSignature(bytes); FAILED(hr)) return hr;
-        return Hand(new RootSignature(*this, {bytes.begin(), bytes.end()}), riid, result);
+        RootSignature* root = nullptr;
+        if (const HRESULT hr = RootSignature::Create(*this, {bytes.begin(), bytes.end()}, &root); FAILED(hr)) return hr;
+        return Hand(root, riid, result);
     });
 }
 
-HRESULT Device::CreateDescriptorHeap(const D3D12_DESCRIPTOR_HEAP_DESC* desc, REFIID riid, void** result) {
-    if (!desc || !desc->NumDescriptors) return E_INVALIDARG;
-    if (desc->Type != D3D12_DESCRIPTOR_HEAP_TYPE_RTV) return NotImplemented("a descriptor heap for anything but render targets");
-    if (desc->Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) return E_INVALIDARG;  // not allowed for render targets
-    return Guard([&] { return Hand(new DescriptorHeap(*this, *desc), riid, result); });
-}
-
-UINT Device::GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE type) {
-    if (type == D3D12_DESCRIPTOR_HEAP_TYPE_RTV) return sizeof(RenderTargetDescriptor);
-    NotImplemented("GetDescriptorHandleIncrementSize for anything but render targets");
-    return 0;
-}
-
-void Device::CreateRenderTargetView(ID3D12Resource* resource, const D3D12_RENDER_TARGET_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE target) {
-    if (!target.ptr) return;
-    auto& descriptor = *reinterpret_cast<RenderTargetDescriptor*>(target.ptr);
-    descriptor = {};  // stays empty when the view does not work, and using it is then an error
-    const auto* texture = static_cast<Resource*>(resource);
-    if (!texture) return;
-    const D3D12_RESOURCE_DESC& made = texture->Desc();
-    if (!(made.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)) {
-        Log(LogLevel::kError, "CreateRenderTargetView for a resource that is not a render target");
-        return;
-    }
-    if (desc && ((desc->Format != DXGI_FORMAT_UNKNOWN && desc->Format != made.Format) || desc->ViewDimension != D3D12_RTV_DIMENSION_TEXTURE2D ||
-                 desc->Texture2D.MipSlice || desc->Texture2D.PlaneSlice)) {
-        NotImplemented("CreateRenderTargetView with another format or only a part of the texture");
-        return;
-    }
-    descriptor = {texture->Handle(), made.Format, 0};
-}
-
 HRESULT Device::CreateCommittedResource(const D3D12_HEAP_PROPERTIES* heap, D3D12_HEAP_FLAGS flags, const D3D12_RESOURCE_DESC* desc,
-                                        D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE*, REFIID riid, void** result) {
+                                        D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear, REFIID riid, void** result) {
     if (!heap || !desc || !desc->Width || !desc->Height || !desc->DepthOrArraySize || !desc->SampleDesc.Count) return E_INVALIDARG;
     if (flags != D3D12_HEAP_FLAG_NONE) return NotImplemented("CreateCommittedResource with heap flags");
+    if (heap->Type != D3D12_HEAP_TYPE_DEFAULT && heap->Type != D3D12_HEAP_TYPE_UPLOAD && heap->Type != D3D12_HEAP_TYPE_READBACK) return NotImplemented("a resource in a custom heap");
     return Guard([&] {
         Resource* resource = nullptr;
         HRESULT hr = S_OK;
-        if (heap->Type == D3D12_HEAP_TYPE_READBACK) {
-            if (desc->Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || desc->Height != 1 || desc->DepthOrArraySize != 1 || desc->MipLevels != 1 ||
-                desc->Format != DXGI_FORMAT_UNKNOWN || desc->Layout != D3D12_TEXTURE_LAYOUT_ROW_MAJOR || desc->Flags != D3D12_RESOURCE_FLAG_NONE ||
-                state != D3D12_RESOURCE_STATE_COPY_DEST)
-                return E_INVALIDARG;
-            hr = Resource::CreateReadbackBuffer(*this, *desc, &resource);
-        } else if (heap->Type == D3D12_HEAP_TYPE_DEFAULT) {
-            if (desc->Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc->DepthOrArraySize != 1 || desc->MipLevels != 1 ||
-                desc->SampleDesc.Count != 1 || desc->Flags != D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET || desc->Format != DXGI_FORMAT_R8G8B8A8_UNORM)
-                return NotImplemented("a default resource that is not a simple RGBA render target");
-            hr = Resource::CreateRenderTarget(*this, *desc, &resource);
-        } else {
-            return NotImplemented("a resource in an upload or custom heap");
-        }
+        if (desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) hr = Resource::CreateBuffer(*this, *desc, heap->Type, state, clear != nullptr, &resource);
+        else if (heap->Type != D3D12_HEAP_TYPE_DEFAULT) hr = E_INVALIDARG;  // textures cannot be in memory that the CPU maps
+        else hr = Resource::CreateTexture(*this, *desc, &resource);
         return FAILED(hr) ? hr : Hand(resource, riid, result);
     });
 }
@@ -188,6 +154,17 @@ HRESULT Device::CreateFence(UINT64 value, D3D12_FENCE_FLAGS flags, REFIID riid, 
     });
 }
 
+void Device::GetCopyableFootprints(const D3D12_RESOURCE_DESC* desc, UINT first, UINT count, UINT64 offset, D3D12_PLACED_SUBRESOURCE_FOOTPRINT* layouts, UINT* rows,
+                                   UINT64* row_sizes, UINT64* total) {
+    const UINT64 size = desc ? GetFootprints(*desc, first, count, offset, layouts, rows, row_sizes) : UINT64_MAX;
+    if (total) *total = size;
+    if (size != UINT64_MAX) return;
+    // Direct3D's own sign for a failure: every bit is set.
+    if (layouts) memset(layouts, 0xff, count * sizeof *layouts);
+    if (rows) memset(rows, 0xff, count * sizeof *rows);
+    if (row_sizes) memset(row_sizes, 0xff, count * sizeof *row_sizes);
+}
+
 HRESULT Device::GetDeviceRemovedReason() {
     iv_device_status_params params = {Handle()};
     return ToHresult(iv_call(IV_DEVICE_STATUS, &params));
@@ -196,13 +173,7 @@ HRESULT Device::GetDeviceRemovedReason() {
 // ---- What does not work yet ----
 
 HRESULT Device::CreateComputePipelineState(const D3D12_COMPUTE_PIPELINE_STATE_DESC*, REFIID, void**) { return NotImplemented("ID3D12Device::CreateComputePipelineState"); }
-void Device::CreateConstantBufferView(const D3D12_CONSTANT_BUFFER_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) { NotImplemented("ID3D12Device::CreateConstantBufferView"); }
-void Device::CreateShaderResourceView(ID3D12Resource*, const D3D12_SHADER_RESOURCE_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) { NotImplemented("ID3D12Device::CreateShaderResourceView"); }
 void Device::CreateUnorderedAccessView(ID3D12Resource*, ID3D12Resource*, const D3D12_UNORDERED_ACCESS_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) { NotImplemented("ID3D12Device::CreateUnorderedAccessView"); }
-void Device::CreateDepthStencilView(ID3D12Resource*, const D3D12_DEPTH_STENCIL_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) { NotImplemented("ID3D12Device::CreateDepthStencilView"); }
-void Device::CreateSampler(const D3D12_SAMPLER_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) { NotImplemented("ID3D12Device::CreateSampler"); }
-void Device::CopyDescriptors(UINT, const D3D12_CPU_DESCRIPTOR_HANDLE*, const UINT*, UINT, const D3D12_CPU_DESCRIPTOR_HANDLE*, const UINT*, D3D12_DESCRIPTOR_HEAP_TYPE) { NotImplemented("ID3D12Device::CopyDescriptors"); }
-void Device::CopyDescriptorsSimple(UINT, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_DESCRIPTOR_HEAP_TYPE) { NotImplemented("ID3D12Device::CopyDescriptorsSimple"); }
 D3D12_RESOURCE_ALLOCATION_INFO Device::AllocationInfo() {
     NotImplemented("ID3D12Device::GetResourceAllocationInfo");
     return {UINT64_MAX, 0};  // Direct3D's own sign for a failure
@@ -216,10 +187,6 @@ HRESULT Device::OpenSharedHandle(HANDLE, REFIID, void**) { return NotImplemented
 HRESULT Device::OpenSharedHandleByName(LPCWSTR, DWORD, HANDLE*) { return NotImplemented("ID3D12Device::OpenSharedHandleByName"); }
 HRESULT Device::MakeResident(UINT, ID3D12Pageable* const*) { return NotImplemented("ID3D12Device::MakeResident"); }
 HRESULT Device::Evict(UINT, ID3D12Pageable* const*) { return NotImplemented("ID3D12Device::Evict"); }
-void Device::GetCopyableFootprints(const D3D12_RESOURCE_DESC*, UINT, UINT, UINT64, D3D12_PLACED_SUBRESOURCE_FOOTPRINT*, UINT*, UINT64*, UINT64* total) {
-    NotImplemented("ID3D12Device::GetCopyableFootprints");
-    if (total) *total = UINT64_MAX;  // Direct3D's own sign for a failure
-}
 HRESULT Device::CreateQueryHeap(const D3D12_QUERY_HEAP_DESC*, REFIID, void**) { return NotImplemented("ID3D12Device::CreateQueryHeap"); }
 HRESULT Device::SetStablePowerState(BOOL) { return NotImplemented("ID3D12Device::SetStablePowerState"); }
 HRESULT Device::CreateCommandSignature(const D3D12_COMMAND_SIGNATURE_DESC*, ID3D12RootSignature*, REFIID, void**) { return NotImplemented("ID3D12Device::CreateCommandSignature"); }

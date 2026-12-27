@@ -1,14 +1,18 @@
 #include "command_list.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 namespace ironveil {
 namespace {
 
-const RenderTargetDescriptor& TargetAt(D3D12_CPU_DESCRIPTOR_HANDLE handle) {
-    return *reinterpret_cast<const RenderTargetDescriptor*>(handle.ptr);
+const TargetDescriptor& TargetAt(D3D12_CPU_DESCRIPTOR_HANDLE handle) {
+    return *reinterpret_cast<const TargetDescriptor*>(handle.ptr);
 }
+
+bool IsBuffer(const Resource& resource) { return resource.Desc().Dimension == D3D12_RESOURCE_DIMENSION_BUFFER; }
 
 }  // namespace
 
@@ -60,7 +64,7 @@ HRESULT CommandList::Reset(ID3D12CommandAllocator* allocator, ID3D12PipelineStat
     stream_ = stream;
     generation_ = memory->Generation();
     recording_ = true;
-    has_root_signature_ = false;
+    state_ = {};
     error_ = S_OK;
     if (pipeline) SetPipelineState(pipeline);
     return S_OK;
@@ -84,9 +88,57 @@ bool CommandList::Recorded(iv_command_list& commands) const {
 
 // ---- Commands ----
 
+bool CommandList::ReadyToDraw() {
+    const auto no = [&](const char* why) { Fail(E_INVALIDARG, why); return false; };
+    if (!state_.root) return no("a draw without a root signature");
+    if (!state_.pipeline) return no("a draw without a pipeline");
+    if (!state_.root->SameAs(state_.pipeline->Root())) return no("a draw whose pipeline was made with another root signature");
+    if (!state_.has_target) return no("a draw without a render target");
+    if (state_.pipeline->UsesDepth() && !state_.has_depth) return no("a draw without the depth buffer that its pipeline uses");
+    if (state_.arguments_changed) Record(IV_CMD_SET_ROOT_ARGUMENTS, state_.arguments);
+    state_.arguments_changed = false;
+    return true;
+}
+
 void CommandList::DrawInstanced(UINT vertices, UINT instances, UINT first_vertex, UINT first_instance) {
-    if (!has_root_signature_) return Fail(E_INVALIDARG, "a draw without a root signature");
-    Record(IV_CMD_DRAW, iv_cmd_draw{{}, vertices, instances, first_vertex, first_instance});
+    if (ReadyToDraw()) Record(IV_CMD_DRAW, iv_cmd_draw{{}, vertices, instances, first_vertex, first_instance});
+}
+
+void CommandList::DrawIndexedInstanced(UINT indices, UINT instances, UINT first_index, INT base_vertex, UINT first_instance) {
+    if (ReadyToDraw()) Record(IV_CMD_DRAW_INDEXED, iv_cmd_draw_indexed{{}, indices, instances, first_index, base_vertex, first_instance, 0});
+}
+
+void CommandList::IASetVertexBuffers(UINT first, UINT count, const D3D12_VERTEX_BUFFER_VIEW* views) {
+    if (first + uint64_t{count} > 16) return Missing("IASetVertexBuffers with more than 16 buffers");
+    for (UINT i = 0; i < count; ++i) {
+        iv_cmd_set_vertex_buffer command = {};
+        command.slot = first + i;
+        if (views && views[i].BufferLocation) {  // otherwise the slot becomes empty
+            const D3D12_VERTEX_BUFFER_VIEW& view = views[i];
+            const auto place = Parent().Buffers().Find(view.BufferLocation);
+            if (!place.handle || place.left < view.SizeInBytes) return Fail(E_INVALIDARG, "IASetVertexBuffers outside of a buffer");
+            if (!view.StrideInBytes || view.StrideInBytes % 4 || place.offset % 4) return Missing("IASetVertexBuffers with a stride of 0 or no multiple of 4");
+            command.buffer = place.handle;
+            command.offset = place.offset;
+            command.stride = view.StrideInBytes;
+        }
+        Record(IV_CMD_SET_VERTEX_BUFFER, command);
+    }
+}
+
+void CommandList::IASetIndexBuffer(const D3D12_INDEX_BUFFER_VIEW* view) {
+    iv_cmd_set_index_buffer command = {};
+    command.index_size = 2;
+    if (view && view->BufferLocation) {
+        if (view->Format != DXGI_FORMAT_R16_UINT && view->Format != DXGI_FORMAT_R32_UINT) return Fail(E_INVALIDARG, "IASetIndexBuffer with a wrong format");
+        command.index_size = view->Format == DXGI_FORMAT_R16_UINT ? 2 : 4;
+        const auto place = Parent().Buffers().Find(view->BufferLocation);
+        if (!place.handle || place.left < view->SizeInBytes || place.offset % command.index_size) return Fail(E_INVALIDARG, "IASetIndexBuffer outside of a buffer or between two indices");
+        command.buffer = place.handle;
+        command.offset = place.offset;
+        command.size = view->SizeInBytes;
+    }
+    Record(IV_CMD_SET_INDEX_BUFFER, command);
 }
 
 void CommandList::IASetPrimitiveTopology(D3D12_PRIMITIVE_TOPOLOGY topology) {
@@ -108,27 +160,83 @@ void CommandList::RSSetScissorRects(UINT count, const D3D12_RECT* rects) {
 
 void CommandList::SetPipelineState(ID3D12PipelineState* pipeline) {
     if (!pipeline) return Fail(E_INVALIDARG, "SetPipelineState without a pipeline");
-    Record(IV_CMD_SET_PIPELINE, iv_cmd_set_pipeline{{}, static_cast<PipelineState*>(pipeline)->Handle()});
+    state_.pipeline = static_cast<PipelineState*>(pipeline);
+    Record(IV_CMD_SET_PIPELINE, iv_cmd_set_pipeline{{}, state_.pipeline->Handle()});
 }
 
+// ---- Arguments for the shaders ----
+
 void CommandList::SetGraphicsRootSignature(ID3D12RootSignature* signature) {
-    // The pipeline already has it. It has no parameters yet, so there is nothing to bind either.
-    has_root_signature_ = signature != nullptr;
+    const auto* root = static_cast<RootSignature*>(signature);
+    if (root && state_.root && root->SameAs(*state_.root)) return;  // Direct3D keeps the arguments in this case
+    state_.root = root;
+    if (root) root->StartArguments(state_.arguments);
+    else state_.arguments = {};
+    state_.arguments_changed = state_.arguments.size != 0;
 }
+
+uint8_t* CommandList::Argument(UINT parameter, D3D12_ROOT_PARAMETER_TYPE type, const char* mistake) {
+    if (!state_.root || parameter >= state_.root->Parameters().size() || state_.root->Parameters()[parameter].type != type) {
+        Fail(E_INVALIDARG, mistake);
+        return nullptr;
+    }
+    state_.arguments_changed = true;
+    return state_.arguments.bytes + state_.root->Parameters()[parameter].offset;
+}
+
+void CommandList::SetGraphicsRoot32BitConstants(UINT parameter, UINT count, const void* values, UINT offset) {
+    uint8_t* place = Argument(parameter, D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, "root constants for a parameter that has none");
+    if (!place) return;
+    if ((count && !values) || uint64_t{offset} + count > state_.root->Parameters()[parameter].constants) return Fail(E_INVALIDARG, "more root constants than the parameter has");
+    if (count) memcpy(place + size_t{offset} * 4, values, size_t{count} * 4);
+}
+
+void CommandList::SetGraphicsRootConstantBufferView(UINT parameter, D3D12_GPU_VIRTUAL_ADDRESS address) {
+    uint8_t* place = Argument(parameter, D3D12_ROOT_PARAMETER_TYPE_CBV, "a constant buffer for a parameter that is none");
+    if (!place) return;
+    if (address % D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT) return Fail(E_INVALIDARG, "a constant buffer that does not start at a multiple of 256");
+    memcpy(place, &address, sizeof address);
+}
+
+void CommandList::SetGraphicsRootDescriptorTable(UINT parameter, D3D12_GPU_DESCRIPTOR_HANDLE table) {
+    // The handle is the address of the first descriptor, which is what the shaders expect.
+    if (uint8_t* place = Argument(parameter, D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, "a descriptor table for a parameter that is none")) memcpy(place, &table.ptr, sizeof table.ptr);
+}
+
+void CommandList::SetDescriptorHeaps(UINT count, ID3D12DescriptorHeap* const* heaps) {
+    // Tables hold full addresses, so nothing has to be done. Only tell the program about mistakes.
+    if (count && !heaps) return Fail(E_INVALIDARG, "SetDescriptorHeaps without heaps");
+    for (UINT i = 0; i < count; ++i)
+        if (!heaps[i] || !(static_cast<DescriptorHeap*>(heaps[i])->Desc().Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE))
+            return Fail(E_INVALIDARG, "SetDescriptorHeaps with a heap that shaders cannot see");
+}
+
+// ---- Targets and copies ----
 
 void CommandList::ResourceBarrier(UINT count, const D3D12_RESOURCE_BARRIER* barriers) {
     if (count && !barriers) return Fail(E_INVALIDARG, "ResourceBarrier without barriers");
-    // Metal finds out by itself which pass needs which, as long as resources do not share memory. Only an aliasing
-    // barrier is about shared memory.
+    // The backend runs all passes one after another, so there is nothing to wait for. An aliasing barrier is about
+    // resources that share memory, which we do not have yet.
     for (UINT i = 0; i < count; ++i)
         if (barriers[i].Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING) return Missing("ResourceBarrier for aliasing");
 }
 
 void CommandList::OMSetRenderTargets(UINT count, const D3D12_CPU_DESCRIPTOR_HANDLE* targets, BOOL, const D3D12_CPU_DESCRIPTOR_HANDLE* depth) {
-    if (depth) return Missing("OMSetRenderTargets with a depth buffer");
     if (count > 1) return Missing("OMSetRenderTargets with several targets");
-    if (count && (!targets || !targets[0].ptr)) return Fail(E_INVALIDARG, "OMSetRenderTargets without a descriptor");
-    Record(IV_CMD_SET_TARGET, iv_cmd_set_target{{}, count ? TargetAt(targets[0]).texture : 0});
+    if (!count && depth) return Missing("OMSetRenderTargets with only a depth buffer");
+    if ((count && (!targets || !targets[0].ptr)) || (depth && !depth->ptr)) return Fail(E_INVALIDARG, "OMSetRenderTargets without a descriptor");
+    const iv_cmd_set_target command = {{}, count ? TargetAt(targets[0]).texture : 0, depth ? TargetAt(*depth).texture : 0};
+    state_.has_target = command.texture != 0;
+    state_.has_depth = command.depth != 0;
+    Record(IV_CMD_SET_TARGET, command);
+}
+
+void CommandList::ClearDepthStencilView(D3D12_CPU_DESCRIPTOR_HANDLE target, D3D12_CLEAR_FLAGS flags, FLOAT depth, UINT8, UINT count, const D3D12_RECT*) {
+    if (count) return Missing("ClearDepthStencilView with rectangles");
+    if (!target.ptr || !TargetAt(target).texture) return Fail(E_INVALIDARG, "ClearDepthStencilView without a depth buffer");
+    if (!(depth >= 0 && depth <= 1)) return Fail(E_INVALIDARG, "ClearDepthStencilView with a depth outside of 0 to 1");
+    // Our only depth format has no stencil, and Direct3D then ignores that flag.
+    if (flags & D3D12_CLEAR_FLAG_DEPTH) Record(IV_CMD_CLEAR_DEPTH, iv_cmd_clear_depth{{}, TargetAt(target).texture, depth, 0});
 }
 
 void CommandList::ClearRenderTargetView(D3D12_CPU_DESCRIPTOR_HANDLE target, const FLOAT* color, UINT count, const D3D12_RECT*) {
@@ -137,28 +245,57 @@ void CommandList::ClearRenderTargetView(D3D12_CPU_DESCRIPTOR_HANDLE target, cons
     Record(IV_CMD_CLEAR_TARGET, iv_cmd_clear_target{{}, TargetAt(target).texture, {color[0], color[1], color[2], color[3]}});
 }
 
+void CommandList::CopyBufferRegion(ID3D12Resource* to, UINT64 to_offset, ID3D12Resource* from, UINT64 from_offset, UINT64 size) {
+    const auto *target = static_cast<Resource*>(to), *source = static_cast<Resource*>(from);
+    if (!target || !source || !IsBuffer(*target) || !IsBuffer(*source)) return Fail(E_INVALIDARG, "CopyBufferRegion without two buffers");
+    const auto fits = [&](const Resource& buffer, UINT64 offset) { return offset <= buffer.Desc().Width && size <= buffer.Desc().Width - offset; };
+    if (!fits(*target, to_offset) || !fits(*source, from_offset)) return Fail(E_INVALIDARG, "CopyBufferRegion beyond the end of a buffer");
+    if (to_offset % 4 || from_offset % 4 || size % 4) return Missing("CopyBufferRegion with a place or size that is no multiple of 4");  // a rule of Metal
+    Record(IV_CMD_COPY_BUFFER, iv_cmd_copy_buffer{{}, target->Handle(), to_offset, source->Handle(), from_offset, size});
+}
+
 void CommandList::CopyTextureRegion(const D3D12_TEXTURE_COPY_LOCATION* to, UINT x, UINT y, UINT z, const D3D12_TEXTURE_COPY_LOCATION* from, const D3D12_BOX* box) {
     if (!to || !from || !to->pResource || !from->pResource) return Fail(E_INVALIDARG, "CopyTextureRegion without a resource");
-    if (to->Type != D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT || from->Type != D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX || x || y || z)
-        return Missing("CopyTextureRegion other than from a texture to the start of a buffer");
-    const auto* buffer = static_cast<Resource*>(to->pResource);
-    const auto* texture = static_cast<Resource*>(from->pResource);
-    const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& place = to->PlacedFootprint;
-    const D3D12_BOX all = {0, 0, 0, static_cast<UINT>(texture->Desc().Width), texture->Desc().Height, 1};
-    const D3D12_BOX& area = box ? *box : all;
+    const bool upload = from->Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    if (upload == (to->Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT)) return Missing("CopyTextureRegion between two textures");
+    if (!upload && (x || y || z)) return Missing("CopyTextureRegion into the middle of a picture in a buffer");
 
-    const bool right_kinds = buffer->Desc().Dimension == D3D12_RESOURCE_DIMENSION_BUFFER &&
-                             texture->Desc().Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && from->SubresourceIndex == 0;
-    const bool right_layout = place.Footprint.Format == texture->Desc().Format && place.Footprint.Depth == 1 &&
-                              place.Footprint.RowPitch % D3D12_TEXTURE_DATA_PITCH_ALIGNMENT == 0 &&
-                              place.Offset % D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT == 0;
-    const bool right_area = area.left < area.right && area.top < area.bottom && area.front == 0 && area.back == 1 &&
-                            area.right <= all.right && area.bottom <= all.bottom &&
-                            area.right - area.left <= place.Footprint.Width && area.bottom - area.top <= place.Footprint.Height;
-    if (!right_kinds || !right_layout || !right_area) return Fail(E_INVALIDARG, "CopyTextureRegion with a layout that does not fit");
-    Record(IV_CMD_COPY_TEXTURE_TO_BUFFER,
-           iv_cmd_copy_texture_to_buffer{{}, texture->Handle(), buffer->Handle(), place.Offset, place.Footprint.RowPitch, area.left, area.top,
-                                         area.right - area.left, area.bottom - area.top, 0});
+    const auto& at_buffer = upload ? *from : *to;
+    const auto& at_texture = upload ? *to : *from;
+    const auto& buffer = static_cast<const Resource&>(*at_buffer.pResource);
+    const auto& texture = static_cast<const Resource&>(*at_texture.pResource);
+    const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& place = at_buffer.PlacedFootprint;
+    const UINT level = at_texture.SubresourceIndex;
+    if (!IsBuffer(buffer) || IsBuffer(texture) || level >= texture.Desc().MipLevels) return Fail(E_INVALIDARG, "CopyTextureRegion with a wrong kind of resource");
+    if (texture.Desc().Format != DXGI_FORMAT_R8G8B8A8_UNORM) return Missing("CopyTextureRegion with a depth buffer");
+    constexpr UINT kPixelSize = 4;
+    const UINT width = std::max(static_cast<UINT>(texture.Desc().Width) >> level, 1u), height = std::max(texture.Desc().Height >> level, 1u);
+
+    // The box is a part of the source, which is the picture in the buffer for an upload and the texture otherwise.
+    const UINT source_width = upload ? place.Footprint.Width : width, source_height = upload ? place.Footprint.Height : height;
+    const D3D12_BOX all = {0, 0, 0, source_width, source_height, 1};
+    const D3D12_BOX& area = box ? *box : all;
+    if (box && (box->left >= box->right || box->top >= box->bottom || box->front >= box->back)) return;  // Direct3D copies nothing
+    const uint64_t copy_width = area.right - area.left, copy_height = area.bottom - area.top;
+    const uint64_t room_width = upload ? width : place.Footprint.Width, room_height = upload ? height : place.Footprint.Height;
+
+    const bool right_layout = place.Footprint.Format == texture.Desc().Format && place.Footprint.Depth == 1 && place.Footprint.RowPitch % D3D12_TEXTURE_DATA_PITCH_ALIGNMENT == 0 &&
+                              place.Footprint.RowPitch >= uint64_t{place.Footprint.Width} * kPixelSize && place.Offset % D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT == 0;
+    const bool right_area = area.front == 0 && area.back == 1 && !z && area.right <= source_width && area.bottom <= source_height && copy_width && copy_height &&
+                            x + copy_width <= room_width && y + copy_height <= room_height;
+    if (!right_layout || !right_area) return Fail(E_INVALIDARG, "CopyTextureRegion with a layout that does not fit");
+
+    iv_cmd_copy_texture_to_buffer command = {};
+    command.texture = texture.Handle();
+    command.buffer = buffer.Handle();
+    command.buffer_offset = place.Offset + (upload ? uint64_t{area.top} * place.Footprint.RowPitch + uint64_t{area.left} * kPixelSize : 0);
+    command.row_pitch = place.Footprint.RowPitch;
+    command.level = level;
+    command.x = upload ? x : area.left;
+    command.y = upload ? y : area.top;
+    command.width = static_cast<uint32_t>(copy_width);
+    command.height = static_cast<uint32_t>(copy_height);
+    Record(upload ? IV_CMD_COPY_BUFFER_TO_TEXTURE : IV_CMD_COPY_TEXTURE_TO_BUFFER, command);
 }
 
 // ---- The queue ----

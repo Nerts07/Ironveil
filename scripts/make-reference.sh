@@ -1,6 +1,6 @@
 #!/bin/bash
-# Makes tests/reference/triangle.png by running the Windows build of the triangle on Mullion.
-# The reference must come from another Direct3D 12 implementation than ours. Never make it from our own output.
+# Makes the pictures in tests/reference by running the Windows builds of the triangle and the cube on Mullion.
+# References must come from another Direct3D 12 implementation than ours. Never make them from our own output.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 scripts/build-windows-tests.sh
@@ -10,11 +10,19 @@ export IRONVEIL_HOME="$PWD/build/reference-home"
 mkdir -p "$IRONVEIL_HOME"
 ln -sfn "$real/runtimes" "$IRONVEIL_HOME/runtimes"
 ln -sfn "$real/templates" "$IRONVEIL_HOME/templates"
-app/.build/debug/ironveil-cli run --env WINEDEBUG=+loaddll --share "$PWD" build/windows-tests/triangle.exe \
-  --shaders 'G:\tests\shaders\compiled' --frames 90 --resize --save 'G:\build\reference.bmp' >build/reference.log 2>&1 ||
-  { grep -av loaddll build/reference.log | tail -20; exit 1; }
-grep -aE '^(Direct3D|PASS|FAIL|frames|DONE)' build/reference.log
-grep -aoE '(d3d12core|winemetal)\.dll" at [0-9A-F]+: [a-z]+' build/reference.log | sed 's/ at [0-9A-F]*//' | sort -u
 mkdir -p tests/reference
+
+run() { # <program> <arguments>
+  local program="$1" log="build/reference-$1.log"
+  shift
+  app/.build/debug/ironveil-cli run --env WINEDEBUG=+loaddll --share "$PWD" "build/windows-tests/$program.exe" \
+    --shaders 'G:\tests\shaders\compiled' "$@" >"$log" 2>&1 || { grep -av loaddll "$log" | tail -20; exit 1; }
+  grep -aqE 'winemetal\.dll" at [0-9A-F]+: builtin' "$log" || { echo "$program did not run on Mullion"; exit 1; }
+  grep -aE '^(PASS|FAIL|frames|DONE)' "$log"
+}
+run triangle --frames 90 --resize --save 'G:\build\reference.bmp'
 sips -s format png build/reference.bmp --out tests/reference/triangle.png >/dev/null
-echo "wrote tests/reference/triangle.png"
+run cube --frames 150 --save 'G:\build\reference-cube'
+for i in 1 2 3; do sips -s format png "build/reference-cube-$i.bmp" --out "tests/reference/cube-$i.png" >/dev/null; done
+rm build/reference*.bmp
+ls tests/reference

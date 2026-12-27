@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "device.h"
+#include "root_signature.h"
 
 namespace ironveil {
 
@@ -18,11 +19,12 @@ private:
     std::vector<uint8_t> bytes_;
 };
 
-// Memory for the GPU: a buffer the CPU can read, or a picture.
+// Memory for the GPU: a buffer or a texture.
 class Resource final : public DeviceChild<ID3D12Resource, ID3D12Pageable> {
 public:
-    static HRESULT CreateReadbackBuffer(Device& device, const D3D12_RESOURCE_DESC& desc, Resource** result);
-    static HRESULT CreateRenderTarget(Device& device, const D3D12_RESOURCE_DESC& desc, Resource** result);
+    static HRESULT CreateBuffer(Device& device, const D3D12_RESOURCE_DESC& desc, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state, bool has_clear, Resource** result);
+    static HRESULT CreateTexture(Device& device, D3D12_RESOURCE_DESC desc, Resource** result);
+    ~Resource() override;
 
     iv_object Handle() const { return handle_.Get(); }
     const D3D12_RESOURCE_DESC& Desc() const { return desc_; }
@@ -44,34 +46,55 @@ private:
     D3D12_GPU_VIRTUAL_ADDRESS gpu_address_ = 0;
 };
 
-// A descriptor tells the GPU how to use a resource. This kind says which picture to draw into.
-struct RenderTargetDescriptor {
+// Where the levels of a texture go in a buffer, for copies. Returns the size in bytes, or UINT64_MAX when it fails.
+UINT64 GetFootprints(const D3D12_RESOURCE_DESC& desc, UINT first, UINT count, UINT64 base, D3D12_PLACED_SUBRESOURCE_FOOTPRINT* places, UINT* rows, UINT64* row_sizes);
+
+// A descriptor tells the GPU how to use a resource. This kind says which picture or depth buffer to draw into. Only
+// command lists read it, on the CPU. Descriptors for shaders are iv_descriptor, whose layout the shaders know.
+struct TargetDescriptor {
     iv_object texture;  // 0: nothing
     DXGI_FORMAT format;
     uint32_t reserved;
 };
 
-// The program fills the descriptors, and must not do so while a command list reads them.
+// The program fills the descriptors, and must not do so while a command list or the GPU reads them.
 class DescriptorHeap final : public DeviceChild<ID3D12DescriptorHeap, ID3D12Pageable> {
 public:
-    DescriptorHeap(Device& device, const D3D12_DESCRIPTOR_HEAP_DESC& desc) : DeviceChild(device), desc_(desc), targets_(desc.NumDescriptors) {}
+    static HRESULT Create(Device& device, const D3D12_DESCRIPTOR_HEAP_DESC& desc, DescriptorHeap** result);
+    const D3D12_DESCRIPTOR_HEAP_DESC& Desc() const { return desc_; }
     IRONVEIL_RETURNS_STRUCT(D3D12_DESCRIPTOR_HEAP_DESC, GetDesc, desc_)
-    IRONVEIL_RETURNS_STRUCT(D3D12_CPU_DESCRIPTOR_HANDLE, GetCPUDescriptorHandleForHeapStart, D3D12_CPU_DESCRIPTOR_HANDLE{reinterpret_cast<SIZE_T>(targets_.data())})
-    IRONVEIL_RETURNS_STRUCT(D3D12_GPU_DESCRIPTOR_HANDLE, GetGPUDescriptorHandleForHeapStart, D3D12_GPU_DESCRIPTOR_HANDLE{0})  // not visible to shaders
+    IRONVEIL_RETURNS_STRUCT(D3D12_CPU_DESCRIPTOR_HANDLE, GetCPUDescriptorHandleForHeapStart, D3D12_CPU_DESCRIPTOR_HANDLE{cpu_start_})
+    IRONVEIL_RETURNS_STRUCT(D3D12_GPU_DESCRIPTOR_HANDLE, GetGPUDescriptorHandleForHeapStart, D3D12_GPU_DESCRIPTOR_HANDLE{gpu_start_})  // 0 when shaders cannot see it
 
 private:
+    DescriptorHeap(Device& device, const D3D12_DESCRIPTOR_HEAP_DESC& desc) : DeviceChild(device), desc_(desc) {}
     D3D12_DESCRIPTOR_HEAP_DESC desc_;
-    std::vector<RenderTargetDescriptor> targets_;
+    BridgeObject buffer_;           // the memory of a heap that shaders can see
+    std::vector<uint64_t> memory_;  // that of any other
+    SIZE_T cpu_start_ = 0;
+    UINT64 gpu_start_ = 0;
 };
 
-// The program's list of what its shaders use.
+// The program's list of what its shaders use. A command list gives the arguments for it: constants, addresses, and the
+// places of descriptor tables. For shaders they lie in one block of memory, and Apple's converter decides where.
 class RootSignature final : public DeviceChild<ID3D12RootSignature> {
 public:
-    RootSignature(Device& device, std::vector<uint8_t> blob) : DeviceChild(device), blob_(std::move(blob)) {}
+    struct Parameter : RootParameter { uint32_t offset; };  // in that block
+    static HRESULT Create(Device& device, std::vector<uint8_t> blob, RootSignature** result);
     const std::vector<uint8_t>& Serialized() const { return blob_; }
+    const std::vector<Parameter>& Parameters() const { return parameters_; }
+    void StartArguments(iv_cmd_set_root_arguments& arguments) const;  // what they are before the program sets any
+    bool SameAs(const RootSignature& other) const { return this == &other || blob_ == other.blob_; }
 
 private:
+    RootSignature(Device& device, std::vector<uint8_t> blob) : DeviceChild(device), blob_(std::move(blob)) {}
     std::vector<uint8_t> blob_;
+    std::vector<Parameter> parameters_;
+    uint32_t size_ = 0;
+    // Samplers that are part of the root signature. The converter expects a table with them, whose address comes last.
+    BridgeObject samplers_;
+    uint64_t samplers_address_ = 0;
+    uint32_t samplers_offset_ = 0;
 };
 
 // Shaders and settings, compiled for the GPU.
@@ -79,11 +102,16 @@ class PipelineState final : public DeviceChild<ID3D12PipelineState, ID3D12Pageab
 public:
     static HRESULT Create(Device& device, const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc, PipelineState** result);
     iv_object Handle() const { return handle_.Get(); }
+    const RootSignature& Root() const { return *root_.Get(); }
+    bool UsesDepth() const { return uses_depth_; }
     HRESULT STDMETHODCALLTYPE GetCachedBlob(ID3DBlob**) override { return NotImplemented("ID3D12PipelineState::GetCachedBlob"); }
 
 private:
-    PipelineState(Device& device, BridgeObject handle) : DeviceChild(device), handle_(std::move(handle)) {}
+    PipelineState(Device& device, BridgeObject handle, RootSignature* root, bool uses_depth)
+        : DeviceChild(device), handle_(std::move(handle)), root_(root), uses_depth_(uses_depth) {}
     BridgeObject handle_;
+    ComPtr<RootSignature> root_;
+    bool uses_depth_;
 };
 
 // A number that the CPU and the GPU can set and wait for. Safe on any thread, because the backend's event is.

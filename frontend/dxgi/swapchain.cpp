@@ -72,7 +72,7 @@ HRESULT SwapChain::MakeBuffers(const DXGI_SWAP_CHAIN_DESC1& desc, std::vector<Co
     picture.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
     buffers.resize(desc.BufferCount);
     for (auto& buffer : buffers)
-        if (const HRESULT hr = Resource::CreateRenderTarget(queue_->Parent(), picture, &buffer); FAILED(hr)) return hr;
+        if (const HRESULT hr = Resource::CreateTexture(queue_->Parent(), picture, &buffer); FAILED(hr)) return hr;
     return S_OK;
 }
 

@@ -22,11 +22,6 @@ extern "C" HRESULT WINAPI DXGIDeclareAdapterRemovalSupport() { return NotImpleme
 extern "C" HRESULT WINAPI D3D12GetDebugInterface(REFIID, void** result) { return None("D3D12GetDebugInterface", result); }
 extern "C" HRESULT WINAPI D3D12GetInterface(REFCLSID, REFIID, void** result) { return None("D3D12GetInterface", result); }
 extern "C" HRESULT WINAPI D3D12EnableExperimentalFeatures(UINT, const IID*, void*, UINT*) { return NotImplemented("D3D12EnableExperimentalFeatures"); }
-extern "C" HRESULT WINAPI D3D12SerializeVersionedRootSignature(const D3D12_VERSIONED_ROOT_SIGNATURE_DESC*, ID3DBlob** result, ID3DBlob** errors) {
-    if (errors) *errors = nullptr;
-    if (result) *result = nullptr;
-    return NotImplemented("D3D12SerializeVersionedRootSignature");
-}
 extern "C" HRESULT WINAPI D3D12CreateRootSignatureDeserializer(LPCVOID, SIZE_T, REFIID, void** result) { return None("D3D12CreateRootSignatureDeserializer", result); }
 extern "C" HRESULT WINAPI D3D12CreateVersionedRootSignatureDeserializer(LPCVOID, SIZE_T, REFIID, void** result) {
     return None("D3D12CreateVersionedRootSignatureDeserializer", result);

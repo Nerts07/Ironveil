@@ -52,6 +52,9 @@ enum iv_function {
     IV_FENCE_WAIT,
     IV_SWAPCHAIN_CREATE,
     IV_SWAPCHAIN_PRESENT,
+    IV_ROOT_SIGNATURE_LAYOUT,
+    IV_TEXTURE_VIEW_CREATE,
+    IV_SAMPLER_CREATE,
     IV_FUNCTION_COUNT
 };
 
@@ -79,26 +82,82 @@ typedef struct {
     iv_object queue;            /* out */
 } iv_queue_create_params;
 
-/* Memory that both the CPU and the GPU can use. */
+enum {
+    IV_MEMORY_SHARED = 0,       /* the CPU and the GPU can use it */
+    IV_MEMORY_GPU = 1           /* only the GPU, which can be faster */
+};
+
 typedef struct {
     iv_object device;
     uint64_t size;
+    uint32_t memory;
+    uint32_t reserved;
     iv_object buffer;           /* out */
-    iv_address cpu_address;     /* out: valid until the buffer is released */
+    iv_address cpu_address;     /* out: valid until the buffer is released. 0 for GPU memory */
     uint64_t gpu_address;       /* out */
 } iv_buffer_create_params;
 
-/* A picture that the GPU can draw into. */
+enum { IV_TEXTURE_TARGET = 1, IV_TEXTURE_DEPTH = 2, IV_TEXTURE_SHADER = 4 }; /* what a texture is used for */
+
 typedef struct {
     iv_object device;
     uint32_t width;
     uint32_t height;
     uint32_t format;            /* a DXGI_FORMAT number, here and everywhere below */
+    uint32_t levels;            /* mip levels: the texture and its smaller copies */
+    uint32_t usage;
     uint32_t reserved;
     iv_object texture;          /* out */
 } iv_texture_create_params;
 
+/* What a shader reads to find a buffer, texture or sampler. The frontend puts these into descriptor heaps. The layout is
+ * that of IRDescriptorTableEntry in Apple's shader converter, which the backend checks when it is compiled. */
+typedef struct {
+    uint64_t address;           /* of a buffer, or the number of a sampler */
+    uint64_t texture;           /* the number of a texture */
+    uint64_t metadata;          /* the size of a buffer in bytes */
+} iv_descriptor;
+
+/* A view shows some levels of a texture to shaders. It lives as long as the texture. */
+typedef struct {
+    iv_object texture;
+    uint32_t first_level;
+    uint32_t levels;
+    iv_descriptor descriptor;   /* out */
+} iv_texture_view_create_params;
+
+enum { IV_ADDRESS_WRAP = 1, IV_ADDRESS_MIRROR = 2, IV_ADDRESS_CLAMP = 3 }; /* the numbers of D3D12_TEXTURE_ADDRESS_MODE */
+
+/* Samplers live as long as the device. Equal ones are shared. */
+typedef struct {
+    iv_object device;
+    uint32_t linear_min, linear_mag, linear_mip;
+    uint32_t anisotropy;        /* 1: none */
+    uint32_t address_u, address_v, address_w;
+    float min_lod, max_lod, lod_bias;
+    iv_descriptor descriptor;   /* out */
+} iv_sampler_create_params;
+
+/* Where the arguments of each root parameter are in the block of memory that shaders read them from. A root signature with
+ * static samplers has one more place at the end, for the address of a table with an iv_descriptor for each of them. */
+enum { IV_MAX_ROOT_PARAMETERS = 65, IV_MAX_ROOT_SIZE = 512 };
+typedef struct {
+    iv_address blob;            /* a serialized root signature */
+    uint64_t blob_size;
+    uint32_t count;             /* out */
+    uint32_t size;              /* out: of the whole block, in bytes */
+    struct { uint32_t offset, size; } parameters[IV_MAX_ROOT_PARAMETERS]; /* out */
+} iv_root_signature_layout_params;
+
 enum { IV_CULL_NONE = 1, IV_CULL_FRONT = 2, IV_CULL_BACK = 3 }; /* the numbers of D3D12_CULL_MODE */
+
+/* One value that a vertex shader reads from a vertex buffer. */
+typedef struct {
+    char name[60];              /* the semantic in lower case with its number, such as texcoord0 */
+    uint32_t format;
+    uint32_t slot;
+    uint32_t offset;
+} iv_input_element;
 
 typedef struct {
     iv_object device;
@@ -113,7 +172,12 @@ typedef struct {
     uint32_t cull_mode;
     uint32_t front_counter_clockwise;
     uint32_t depth_clip;
-    uint32_t reserved;
+    uint32_t depth_format;      /* 0: no depth buffer */
+    uint32_t depth_test;
+    uint32_t depth_write;
+    uint32_t depth_compare;     /* a D3D12_COMPARISON_FUNC number */
+    uint32_t input_count;
+    iv_address inputs;          /* iv_input_element[input_count] */
     iv_object pipeline;         /* out */
     char message[256];          /* out: why it failed */
 } iv_pipeline_create_params;
@@ -186,7 +250,14 @@ enum iv_command_type {
     IV_CMD_SET_SCISSOR,
     IV_CMD_SET_TOPOLOGY,
     IV_CMD_DRAW,
-    IV_CMD_COPY_TEXTURE_TO_BUFFER
+    IV_CMD_COPY_TEXTURE_TO_BUFFER,
+    IV_CMD_CLEAR_DEPTH,
+    IV_CMD_SET_ROOT_ARGUMENTS,
+    IV_CMD_SET_VERTEX_BUFFER,
+    IV_CMD_SET_INDEX_BUFFER,
+    IV_CMD_DRAW_INDEXED,
+    IV_CMD_COPY_BUFFER,
+    IV_CMD_COPY_BUFFER_TO_TEXTURE
 };
 
 /* Every command starts with this. The size is that of the whole struct, always a multiple of 8. */
@@ -195,7 +266,7 @@ typedef struct {
     uint32_t size;
 } iv_cmd_header;
 
-typedef struct { iv_cmd_header header; iv_object texture; } iv_cmd_set_target;  /* 0: no target */
+typedef struct { iv_cmd_header header; iv_object texture; iv_object depth; } iv_cmd_set_target;  /* 0: none */
 typedef struct { iv_cmd_header header; iv_object texture; float color[4]; } iv_cmd_clear_target;
 typedef struct { iv_cmd_header header; iv_object pipeline; } iv_cmd_set_pipeline;
 typedef struct { iv_cmd_header header; float x, y, width, height, min_depth, max_depth; } iv_cmd_set_viewport;
@@ -205,22 +276,52 @@ typedef struct {
     iv_cmd_header header;
     uint32_t vertex_count, instance_count, first_vertex, first_instance;
 } iv_cmd_draw;
+typedef struct { iv_cmd_header header; iv_object texture; float depth; uint32_t reserved; } iv_cmd_clear_depth;
+typedef struct {
+    iv_cmd_header header;
+    uint32_t size, reserved;
+    uint8_t bytes[IV_MAX_ROOT_SIZE];
+} iv_cmd_set_root_arguments;
+typedef struct {
+    iv_cmd_header header;
+    iv_object buffer;           /* 0: none */
+    uint64_t offset;
+    uint32_t slot, stride;
+} iv_cmd_set_vertex_buffer;
+typedef struct {
+    iv_cmd_header header;
+    iv_object buffer;           /* 0: none */
+    uint64_t offset;
+    uint32_t size;              /* bytes of indices from the offset on */
+    uint32_t index_size;        /* 2 or 4 */
+} iv_cmd_set_index_buffer;
+typedef struct {
+    iv_cmd_header header;
+    uint32_t index_count, instance_count, first_index;
+    int32_t base_vertex;
+    uint32_t first_instance, reserved;
+} iv_cmd_draw_indexed;
+typedef struct { iv_cmd_header header; iv_object to; uint64_t to_offset; iv_object from; uint64_t from_offset, size; } iv_cmd_copy_buffer;
+/* For both directions between a texture and a buffer. */
 typedef struct {
     iv_cmd_header header;
     iv_object texture;
     iv_object buffer;
     uint64_t buffer_offset;
     uint32_t row_pitch;         /* bytes from one row to the next in the buffer */
-    uint32_t x, y, width, height;
-    uint32_t reserved;
-} iv_cmd_copy_texture_to_buffer;
+    uint32_t level;
+    uint32_t x, y, width, height; /* in the texture */
+} iv_cmd_copy_texture_to_buffer, iv_cmd_copy_buffer_to_texture;
 
 #ifdef __cplusplus
 }
 
 /* A changed size means that Windows and macOS would read different things. */
-static_assert(sizeof(iv_device_create_params) == 88 && sizeof(iv_buffer_create_params) == 40);
-static_assert(sizeof(iv_texture_create_params) == 32 && sizeof(iv_pipeline_create_params) == 344);
+static_assert(sizeof(iv_device_create_params) == 88 && sizeof(iv_buffer_create_params) == 48);
+static_assert(sizeof(iv_texture_create_params) == 40 && sizeof(iv_pipeline_create_params) == 368);
+static_assert(sizeof(iv_descriptor) == 24 && sizeof(iv_texture_view_create_params) == 40 && sizeof(iv_sampler_create_params) == 72);
+static_assert(sizeof(iv_root_signature_layout_params) == 544 && sizeof(iv_input_element) == 72);
+static_assert(sizeof(iv_cmd_set_root_arguments) == 528 && sizeof(iv_cmd_draw_indexed) == 32 && sizeof(iv_cmd_set_index_buffer) == 32);
 static_assert(sizeof(iv_queue_signal_params) == 24 && sizeof(iv_swapchain_create_params) == 40);
 static_assert(sizeof(iv_swapchain_present_params) == 24 && sizeof(iv_queue_submit_params) == 24);
 static_assert(sizeof(iv_cmd_clear_target) == 32 && sizeof(iv_cmd_set_viewport) == 32 && sizeof(iv_cmd_draw) == 24);

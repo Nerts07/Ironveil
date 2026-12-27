@@ -1,11 +1,29 @@
 #pragma once
+#include <map>
+#include <shared_mutex>
+
 #include "../common/bridge_object.h"
 #include "../common/com.h"
 
 namespace ironveil {
 
+// Finds the buffer behind an address. Direct3D gives vertices, indices and constants only by their address on the GPU,
+// and Metal wants to know the buffer.
+class BufferMap {
+public:
+    struct Buffer { iv_object handle; uint64_t size; };
+    struct Place { iv_object handle; uint64_t offset, left; };  // the handle is 0 when no buffer is there
+    void Add(uint64_t address, Buffer buffer);
+    void Remove(uint64_t address);
+    Place Find(uint64_t address) const;
+
+private:
+    mutable std::shared_mutex mutex_;  // protects the map: any thread makes, releases and uses buffers
+    std::map<uint64_t, Buffer> buffers_;
+};
+
 // The GPU as the program sees it. It makes all other objects.
-// Any thread may call it. It has no state that changes, apart from the private data, which has a lock.
+// Any thread may call it. What changes in it has locks of its own: the private data and the map of buffers.
 class Device final : public ComObject<ID3D12Device, ID3D12Object> {
 public:
     // Direct3D 12 has one device for each GPU in a program. Asking again gives the same one. While that device is
@@ -13,6 +31,8 @@ public:
     static HRESULT Create(REFIID riid, void** result);
 
     iv_object Handle() const { return handle_.Get(); }
+    BufferMap& Buffers() { return buffers_; }
+    HRESULT MakeSampler(const D3D12_SAMPLER_DESC& desc, iv_descriptor& descriptor);
 
     // ID3D12Object
     HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID name, UINT* size, void* data) override { return private_.Get(name, size, data); }
@@ -79,6 +99,7 @@ private:
 
     BridgeObject handle_;
     LUID luid_;
+    BufferMap buffers_;
     PrivateData private_;
 };
 

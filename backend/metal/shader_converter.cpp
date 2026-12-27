@@ -2,6 +2,7 @@
 
 #include <metal_irconverter/metal_irconverter.h>
 
+#include <algorithm>
 #include <cstring>
 #include <memory>
 
@@ -128,6 +129,8 @@ MetalShader ConvertShader(std::span<const uint8_t> bytecode, ShaderStage stage, 
     // The oldest system and GPU we support: macOS 15 on an M1.
     IRCompilerSetMinimumDeploymentTarget(compiler.get(), IROperatingSystem_macOS, "15.0.0");
     IRCompilerSetMinimumGPUFamily(compiler.get(), IRGPUFamilyApple7);
+    // Without this, shaders ignore the bias of a sampler. Each of these flags costs speed, so take only what has a test.
+    IRCompilerSetCompatibilityFlags(compiler.get(), IRCompatibilityFlagSamplerLODBias);
 
     const Object dxil(IRObjectCreateFromDXIL(bytecode.data(), bytecode.size(), IRBytecodeOwnershipNone));
     if (!dxil) return Failure("the converter could not read the shader");
@@ -153,9 +156,24 @@ MetalShader ConvertShader(std::span<const uint8_t> bytecode, ShaderStage stage, 
         if (!IRShaderReflectionCopyVertexInfo(reflection.get(), IRReflectionVersion_1_0, &info))
             return Failure("the converter gave no description of the vertex shader");
         shader.needs_draw_params = info.info_1_0.needs_draw_params;
+        for (size_t i = 0; i < info.info_1_0.num_vertex_inputs; ++i)
+            shader.inputs.push_back({info.info_1_0.vertex_inputs[i].name, info.info_1_0.vertex_inputs[i].attributeIndex});
         IRShaderReflectionReleaseVertexInfo(&info);
     }
     return shader;
+}
+
+RootLayout LayoutRootSignature(std::span<const uint8_t> root_signature) {
+    RootLayout layout;
+    const RootSignature signature = MakeRootSignature(root_signature, layout.error);
+    if (!signature) return layout;
+    std::vector<IRResourceLocation> locations(IRRootSignatureGetResourceCount(signature.get()));
+    IRRootSignatureGetResourceLocations(signature.get(), locations.data());
+    for (const auto& location : locations) {
+        layout.parameters.push_back({location.topLevelOffset, static_cast<uint32_t>(location.sizeBytes)});
+        layout.size = std::max(layout.size, location.topLevelOffset + static_cast<uint32_t>(location.sizeBytes));
+    }
+    return layout;
 }
 
 }  // namespace ironveil

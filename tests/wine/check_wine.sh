@@ -1,9 +1,10 @@
 #!/bin/bash
 # Runs a Windows program on our own DLLs in Wine, with Metal validation on.
-# Usage: check_wine.sh build|triangle|test|close FOLDER_WITH_NATIVE_TESTS [seconds]    (default 8). Status 2: no Wine here
+# Usage: check_wine.sh build|triangle|cube|test|scene_test|close FOLDER_WITH_NATIVE_TESTS [seconds]    (default 8). Status 2: no Wine here
 #   build      makes the .exe and .dll files. The others need it to have run
 #   triangle   draws, resizes, and compares the back buffer and the real window with what they must show
-#   test       the checks of d3d12_test, as a Windows program
+#   cube       draws the textured cube and compares three back buffers and the real window with the reference
+#   test       the checks of d3d12_test, as a Windows program. The same for scene_test
 #   close      asks the program to close its window, as the red button does
 set -uo pipefail
 case="$1"; native="$2"; seconds="${3:-8}"
@@ -36,8 +37,16 @@ triangle)
   fps=$(sed -n 's/.*fps=\([0-9]*\).*/\1/p' "$log")
   [ "$fps" -ge 50 ] && [ "$fps" -le 65 ] || fail "$fps frames per second on a display with 60"
   ;;
-test)
-  scripts/run-on-engine.sh "${common[@]}" d3d12_test.exe >"$log" 2>&1 || fail "the program ended with status $?"
+cube)
+  rm -f build/engine-cube-*.bmp
+  scripts/run-on-engine.sh "${common[@]}" cube.exe "${shaders[@]}" --seconds "$seconds" --save 'G:\build\engine-cube' >"$log" 2>&1 || fail "the program ended with status $?"
+  for i in 1 2 3; do "$native/compare_images" "tests/reference/cube-$i.png" "build/engine-cube-$i.bmp" || fail "picture $i is not the reference"; done
+  "$native/check_snapshot" "$snapshot" tests/reference/cube-1.png || fail "the window does not show the scene"
+  fps=$(sed -n 's/.*fps=\([0-9]*\).*/\1/p' "$log")
+  [ "$fps" -ge 50 ] && [ "$fps" -le 65 ] || fail "$fps frames per second on a display with 60"
+  ;;
+test | scene_test)
+  scripts/run-on-engine.sh "${common[@]}" "d3d12_$case.exe" >"$log" 2>&1 || fail "the program ended with status $?"
   ;;
 close)
   scripts/run-on-engine.sh "${common[@]}" triangle.exe "${shaders[@]}" >"$log" 2>&1 & program=$!
@@ -56,12 +65,14 @@ close)
 esac
 
 grep -aq '^DONE' "$log" || fail "the program did not finish"
-for dll in d3d12 dxgi ironveil; do
+dlls=(d3d12 dxgi ironveil)
+[ "$case" = scene_test ] && dlls=(d3d12 ironveil)  # it has no window, so it never needs DXGI
+for dll in "${dlls[@]}"; do
   grep -aqiE "Loaded L\"G:[^\"]*engine-test[^\"]*\\\\$dll\.dll\" at [0-9A-F]+: native" "$log" || fail "our $dll.dll was not loaded"
 done
 grep -aqiE 'Loaded .*(winemetal|d3d12core)\.dll' "$log" && fail "Mullion was loaded too"
 grep -aq 'Metal API Validation Enabled' "$log" || fail "Metal's API validation was not on"
 grep -aqE 'failed assertion' "$log" && fail "Metal reported a problem"
-[ "$case" = test ] || { grep -aE '^ironveil: (warn|error)' "$log" && fail "the engine logged a problem"; }
+[[ "$case" = *test ]] || { grep -aE '^ironveil: (warn|error)' "$log" && fail "the engine logged a problem"; }
 grep -aE '^(frames|DONE)' "$log" | tr -d '\r'
 exit 0

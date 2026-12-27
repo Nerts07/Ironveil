@@ -1,8 +1,10 @@
 // The Metal side of the bridge. Everything here is private to the backend, except Dispatch.
 #pragma once
 #include <atomic>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <vector>
 
 #include <Foundation/Foundation.hpp>
 #include <Metal/Metal.hpp>
@@ -54,6 +56,18 @@ struct Device final : Object {
     NS::SharedPtr<MTL::Device> metal;
     SharedStatus status = std::make_shared<std::atomic<iv_status>>(IV_OK);
 
+    // Shaders find textures and buffers through descriptors, where Metal cannot see them. So everything that is made goes
+    // into this set, which keeps it ready for the GPU.
+    void AddToGpu(const MTL::Allocation* allocation);
+    void RemoveFromGpu(const MTL::Allocation* allocation);
+    void CommitToGpu();  // before every submission
+    NS::SharedPtr<MTL::ResidencySet> resident;
+    std::mutex resident_mutex;  // protects the set and the flag: resources are made on many threads
+    bool resident_changed = false;
+
+    std::mutex samplers_mutex;  // protects the samplers
+    std::map<std::vector<uint32_t>, NS::SharedPtr<MTL::SamplerState>> samplers;
+
     // Made when first needed. The flag makes that safe when two threads need it at once.
     std::once_flag present_once;
     NS::SharedPtr<MTL::RenderPipelineState> present_pipeline;
@@ -64,18 +78,25 @@ struct Queue final : Object {
     Queue() : Object(kKind) {}
     Device* device = nullptr;
     NS::SharedPtr<MTL::CommandQueue> metal;
+    NS::SharedPtr<MTL::Fence> order;  // see command_encoder.cpp
 };
 
 struct Buffer final : Object {
     static constexpr Kind kKind = Kind::kBuffer;
-    Buffer() : Object(kKind) {}
+    explicit Buffer(Device& d) : Object(kKind), device(d) {}
+    ~Buffer() override { if (metal) device.RemoveFromGpu(metal.get()); }
+    Device& device;
     NS::SharedPtr<MTL::Buffer> metal;
 };
 
 struct Texture final : Object {
     static constexpr Kind kKind = Kind::kTexture;
-    Texture() : Object(kKind) {}
+    explicit Texture(Device& d) : Object(kKind), device(d) {}
+    ~Texture() override { if (metal) device.RemoveFromGpu(metal.get()); }
+    Device& device;
     NS::SharedPtr<MTL::Texture> metal;
+    std::mutex views_mutex;  // protects the views, by first level and number of levels
+    std::map<std::pair<uint32_t, uint32_t>, NS::SharedPtr<MTL::Texture>> views;
 };
 
 // Direct3D keeps the cull mode and similar settings in the pipeline. Metal sets them while drawing.
@@ -88,6 +109,10 @@ struct Pipeline final : Object {
     MTL::Winding front = MTL::WindingClockwise;
     MTL::DepthClipMode depth_clip = MTL::DepthClipModeClip;
     bool needs_draw_params = false;
+    MTL::PixelFormat depth_format = MTL::PixelFormatInvalid;  // invalid: draws without a depth buffer
+    NS::SharedPtr<MTL::DepthStencilState> depth;
+    bool vertex_arguments = false, pixel_arguments = false;   // whether each shader reads root arguments
+    uint32_t vertex_slots = 0;                                // one bit for each vertex buffer it reads
 };
 
 struct Fence final : Object {
@@ -112,12 +137,14 @@ inline NS::String* Text(const char* text) { return NS::String::string(text, NS::
 
 // PixelFormatInvalid for a DXGI_FORMAT that has no test yet.
 MTL::PixelFormat ToMetalFormat(uint32_t dxgi_format);
+inline bool IsDepth(MTL::PixelFormat format) { return format == MTL::PixelFormatDepth32Float; }
+inline MTL::CompareFunction ToMetalCompare(uint32_t d3d12) { return static_cast<MTL::CompareFunction>(d3d12 - 1); }  // same order, from 1
 
 // Watches a command buffer for GPU errors, which make the device lost.
 void Watch(Device& device, MTL::CommandBuffer* commands);
 
 iv_status CreatePipeline(iv_pipeline_create_params& params);
-iv_status EncodeLists(const iv_queue_submit_params& params, MTL::CommandBuffer* commands);
+iv_status EncodeLists(const iv_queue_submit_params& params, MTL::CommandBuffer* commands, MTL::Fence* order);
 iv_status CreateSwapChain(iv_swapchain_create_params& params);
 iv_status Present(const iv_swapchain_present_params& params);
 

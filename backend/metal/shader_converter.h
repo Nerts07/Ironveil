@@ -18,6 +18,9 @@ struct MetalShader {
     std::string error;              // why it failed, or empty
     // A vertex shader that reads the draw's own numbers. Draw it with IRRuntimeDrawPrimitives, which supplies them.
     bool needs_draw_params = false;
+    // What a vertex shader reads from vertex buffers: a name such as texcoord0, and the number Metal gives it.
+    struct Input { std::string name; uint32_t attribute; };
+    std::vector<Input> inputs;
 
     explicit operator bool() const { return error.empty(); }
 };
@@ -29,5 +32,14 @@ struct MetalShader {
 // the shader may not use any resources.
 MetalShader ConvertShader(std::span<const uint8_t> bytecode, ShaderStage stage,
                           std::span<const uint8_t> root_signature = {});
+
+// Where each root parameter lies in the memory that shaders read their arguments from.
+struct RootLayout {
+    struct Parameter { uint32_t offset, size; };
+    std::vector<Parameter> parameters;
+    uint32_t size = 0;
+    std::string error;
+};
+RootLayout LayoutRootSignature(std::span<const uint8_t> root_signature);
 
 }  // namespace ironveil

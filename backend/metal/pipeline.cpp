@@ -2,9 +2,12 @@
 
 #include <pthread.h>
 
+#include <algorithm>
 #include <cstring>
 #include <functional>
 #include <string>
+
+#include <metal_irconverter_runtime/metal_irconverter_runtime.h>
 
 #include "shader_converter.h"
 
@@ -44,6 +47,26 @@ void WithLargeStack(const std::function<void()>& work) {
     pthread_attr_destroy(&attributes);
 }
 
+// The type and size of a vertex value, for the formats that have a test.
+MTL::VertexFormat ToVertexFormat(uint32_t dxgi_format) {
+    switch (dxgi_format) {
+    case 2: return MTL::VertexFormatFloat4;   // DXGI_FORMAT_R32G32B32A32_FLOAT
+    case 6: return MTL::VertexFormatFloat3;   // DXGI_FORMAT_R32G32B32_FLOAT
+    case 16: return MTL::VertexFormatFloat2;  // DXGI_FORMAT_R32G32_FLOAT
+    case 28: return MTL::VertexFormatUChar4Normalized;  // DXGI_FORMAT_R8G8B8A8_UNORM
+    default: return MTL::VertexFormatInvalid;
+    }
+}
+
+// Whether a shader reads the block of root arguments. Metal's validation complains about giving it to one that does not.
+bool ReadsArguments(const NS::Array* bindings) {
+    for (NS::UInteger i = 0; bindings && i < bindings->count(); ++i) {
+        const auto* binding = bindings->object<MTL::Binding>(i);
+        if (binding->type() == MTL::BindingTypeBuffer && binding->index() == kIRArgumentBufferBindPoint && binding->used()) return true;
+    }
+    return false;
+}
+
 MTL::ColorWriteMask ToWriteMask(uint32_t mask) {
     MTL::ColorWriteMask result = MTL::ColorWriteMaskNone;
     if (mask & 1) result |= MTL::ColorWriteMaskRed;
@@ -65,7 +88,7 @@ iv_status CreatePipeline(iv_pipeline_create_params& params) {
 
     auto pipeline = std::make_unique<Pipeline>();
     pipeline->target_format = ToMetalFormat(params.target_format);
-    if (pipeline->target_format == MTL::PixelFormatInvalid) return fail(IV_ERROR_UNSUPPORTED, "the render target format");
+    if (pipeline->target_format == MTL::PixelFormatInvalid || IsDepth(pipeline->target_format)) return fail(IV_ERROR_UNSUPPORTED, "the render target format");
     switch (params.cull_mode) {
     case IV_CULL_NONE: pipeline->cull_mode = MTL::CullModeNone; break;
     case IV_CULL_FRONT: pipeline->cull_mode = MTL::CullModeFront; break;
@@ -103,10 +126,47 @@ iv_status CreatePipeline(iv_pipeline_create_params& params) {
     auto* target = descriptor->colorAttachments()->object(0);
     target->setPixelFormat(pipeline->target_format);
     target->setWriteMask(ToWriteMask(params.write_mask));
+
+    if (params.depth_format) {
+        pipeline->depth_format = ToMetalFormat(params.depth_format);
+        if (!IsDepth(pipeline->depth_format)) return fail(IV_ERROR_UNSUPPORTED, "the depth format");
+        if (params.depth_test && (params.depth_compare < 1 || params.depth_compare > 8)) return fail(IV_ERROR_INVALID, "the depth comparison");
+        descriptor->setDepthAttachmentPixelFormat(pipeline->depth_format);
+        const auto depth = Own(MTL::DepthStencilDescriptor::alloc()->init());
+        depth->setDepthCompareFunction(params.depth_test ? ToMetalCompare(params.depth_compare) : MTL::CompareFunctionAlways);
+        depth->setDepthWriteEnabled(params.depth_test && params.depth_write);
+        pipeline->depth = Own(device->metal->newDepthStencilState(depth.get()));
+        if (!pipeline->depth) return fail(IV_ERROR_OUT_OF_MEMORY, "the depth state");
+    }
+
+    // Direct3D joins vertex buffers and shader by name, Metal by number. The converter knows the numbers.
+    const auto* elements = reinterpret_cast<const iv_input_element*>(params.inputs);
+    const auto layout = Own(MTL::VertexDescriptor::alloc()->init());
+    for (const auto& input : vertex.inputs) {
+        const auto* end = elements + params.input_count;
+        const auto* element = std::find_if(elements, end, [&](const iv_input_element& e) { return input.name == e.name; });
+        if (element == end) return fail(IV_ERROR_INVALID, "the vertex shader reads " + input.name + ", which is not in the input layout");
+        const MTL::VertexFormat format = ToVertexFormat(element->format);
+        if (format == MTL::VertexFormatInvalid) return fail(IV_ERROR_UNSUPPORTED, "the vertex format of " + input.name);
+        if (element->slot >= 16) return fail(IV_ERROR_INVALID, "the vertex buffer slot of " + input.name);
+        const NS::UInteger buffer = kIRVertexBufferBindPoint + element->slot;
+        auto* attribute = layout->attributes()->object(kIRStageInAttributeStartIndex + input.attribute);
+        attribute->setFormat(format);
+        attribute->setOffset(element->offset);
+        attribute->setBufferIndex(buffer);
+        // Direct3D gives the distance between vertices with the buffer, not with the pipeline.
+        layout->layouts()->object(buffer)->setStride(MTL::BufferLayoutStrideDynamic);
+        pipeline->vertex_slots |= 1u << element->slot;
+    }
+    if (!vertex.inputs.empty()) descriptor->setVertexDescriptor(layout.get());
+
     NS::Error* error = nullptr;
-    pipeline->metal = Own(device->metal->newRenderPipelineState(descriptor.get(), &error));
+    MTL::RenderPipelineReflection* reflection = nullptr;
+    pipeline->metal = Own(device->metal->newRenderPipelineState(descriptor.get(), MTL::PipelineOptionBindingInfo, &reflection, &error));
     if (!pipeline->metal)
         return fail(IV_ERROR_FAILED, std::string("Metal: ") + (error ? error->localizedDescription()->utf8String() : "?"));
+    pipeline->vertex_arguments = ReadsArguments(reflection->vertexBindings());
+    pipeline->pixel_arguments = ReadsArguments(reflection->fragmentBindings());
     params.pipeline = ToHandle(pipeline.release());
     return IV_OK;
 }

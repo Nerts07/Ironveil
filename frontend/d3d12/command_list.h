@@ -23,9 +23,9 @@ public:
     HRESULT STDMETHODCALLTYPE Reset(ID3D12CommandAllocator* allocator, ID3D12PipelineState* pipeline) override;
     void STDMETHODCALLTYPE ClearState(ID3D12PipelineState*) override { Missing("ClearState"); }
     void STDMETHODCALLTYPE DrawInstanced(UINT vertices, UINT instances, UINT first_vertex, UINT first_instance) override;
-    void STDMETHODCALLTYPE DrawIndexedInstanced(UINT, UINT, UINT, INT, UINT) override { Missing("DrawIndexedInstanced"); }
+    void STDMETHODCALLTYPE DrawIndexedInstanced(UINT indices, UINT instances, UINT first_index, INT base_vertex, UINT first_instance) override;
     void STDMETHODCALLTYPE Dispatch(UINT, UINT, UINT) override { Missing("Dispatch"); }
-    void STDMETHODCALLTYPE CopyBufferRegion(ID3D12Resource*, UINT64, ID3D12Resource*, UINT64, UINT64) override { Missing("CopyBufferRegion"); }
+    void STDMETHODCALLTYPE CopyBufferRegion(ID3D12Resource* to, UINT64 to_offset, ID3D12Resource* from, UINT64 from_offset, UINT64 size) override;
     void STDMETHODCALLTYPE CopyTextureRegion(const D3D12_TEXTURE_COPY_LOCATION* to, UINT x, UINT y, UINT z, const D3D12_TEXTURE_COPY_LOCATION* from, const D3D12_BOX* box) override;
     void STDMETHODCALLTYPE CopyResource(ID3D12Resource*, ID3D12Resource*) override { Missing("CopyResource"); }
     void STDMETHODCALLTYPE CopyTiles(ID3D12Resource*, const D3D12_TILED_RESOURCE_COORDINATE*, const D3D12_TILE_REGION_SIZE*, ID3D12Resource*, UINT64, D3D12_TILE_COPY_FLAGS) override { Missing("CopyTiles"); }
@@ -38,26 +38,26 @@ public:
     void STDMETHODCALLTYPE SetPipelineState(ID3D12PipelineState* pipeline) override;
     void STDMETHODCALLTYPE ResourceBarrier(UINT count, const D3D12_RESOURCE_BARRIER* barriers) override;
     void STDMETHODCALLTYPE ExecuteBundle(ID3D12GraphicsCommandList*) override { Missing("ExecuteBundle"); }
-    void STDMETHODCALLTYPE SetDescriptorHeaps(UINT, ID3D12DescriptorHeap* const*) override { Missing("SetDescriptorHeaps"); }
+    void STDMETHODCALLTYPE SetDescriptorHeaps(UINT count, ID3D12DescriptorHeap* const* heaps) override;
     void STDMETHODCALLTYPE SetComputeRootSignature(ID3D12RootSignature*) override { Missing("SetComputeRootSignature"); }
     void STDMETHODCALLTYPE SetGraphicsRootSignature(ID3D12RootSignature* signature) override;
     void STDMETHODCALLTYPE SetComputeRootDescriptorTable(UINT, D3D12_GPU_DESCRIPTOR_HANDLE) override { Missing("SetComputeRootDescriptorTable"); }
-    void STDMETHODCALLTYPE SetGraphicsRootDescriptorTable(UINT, D3D12_GPU_DESCRIPTOR_HANDLE) override { Missing("SetGraphicsRootDescriptorTable"); }
+    void STDMETHODCALLTYPE SetGraphicsRootDescriptorTable(UINT parameter, D3D12_GPU_DESCRIPTOR_HANDLE table) override;
     void STDMETHODCALLTYPE SetComputeRoot32BitConstant(UINT, UINT, UINT) override { Missing("SetComputeRoot32BitConstant"); }
-    void STDMETHODCALLTYPE SetGraphicsRoot32BitConstant(UINT, UINT, UINT) override { Missing("SetGraphicsRoot32BitConstant"); }
+    void STDMETHODCALLTYPE SetGraphicsRoot32BitConstant(UINT parameter, UINT value, UINT offset) override { SetGraphicsRoot32BitConstants(parameter, 1, &value, offset); }
     void STDMETHODCALLTYPE SetComputeRoot32BitConstants(UINT, UINT, const void*, UINT) override { Missing("SetComputeRoot32BitConstants"); }
-    void STDMETHODCALLTYPE SetGraphicsRoot32BitConstants(UINT, UINT, const void*, UINT) override { Missing("SetGraphicsRoot32BitConstants"); }
+    void STDMETHODCALLTYPE SetGraphicsRoot32BitConstants(UINT parameter, UINT count, const void* values, UINT offset) override;
     void STDMETHODCALLTYPE SetComputeRootConstantBufferView(UINT, D3D12_GPU_VIRTUAL_ADDRESS) override { Missing("SetComputeRootConstantBufferView"); }
-    void STDMETHODCALLTYPE SetGraphicsRootConstantBufferView(UINT, D3D12_GPU_VIRTUAL_ADDRESS) override { Missing("SetGraphicsRootConstantBufferView"); }
+    void STDMETHODCALLTYPE SetGraphicsRootConstantBufferView(UINT parameter, D3D12_GPU_VIRTUAL_ADDRESS address) override;
     void STDMETHODCALLTYPE SetComputeRootShaderResourceView(UINT, D3D12_GPU_VIRTUAL_ADDRESS) override { Missing("SetComputeRootShaderResourceView"); }
     void STDMETHODCALLTYPE SetGraphicsRootShaderResourceView(UINT, D3D12_GPU_VIRTUAL_ADDRESS) override { Missing("SetGraphicsRootShaderResourceView"); }
     void STDMETHODCALLTYPE SetComputeRootUnorderedAccessView(UINT, D3D12_GPU_VIRTUAL_ADDRESS) override { Missing("SetComputeRootUnorderedAccessView"); }
     void STDMETHODCALLTYPE SetGraphicsRootUnorderedAccessView(UINT, D3D12_GPU_VIRTUAL_ADDRESS) override { Missing("SetGraphicsRootUnorderedAccessView"); }
-    void STDMETHODCALLTYPE IASetIndexBuffer(const D3D12_INDEX_BUFFER_VIEW*) override { Missing("IASetIndexBuffer"); }
-    void STDMETHODCALLTYPE IASetVertexBuffers(UINT, UINT, const D3D12_VERTEX_BUFFER_VIEW*) override { Missing("IASetVertexBuffers"); }
+    void STDMETHODCALLTYPE IASetIndexBuffer(const D3D12_INDEX_BUFFER_VIEW* view) override;
+    void STDMETHODCALLTYPE IASetVertexBuffers(UINT first, UINT count, const D3D12_VERTEX_BUFFER_VIEW* views) override;
     void STDMETHODCALLTYPE SOSetTargets(UINT, UINT, const D3D12_STREAM_OUTPUT_BUFFER_VIEW*) override { Missing("SOSetTargets"); }
     void STDMETHODCALLTYPE OMSetRenderTargets(UINT count, const D3D12_CPU_DESCRIPTOR_HANDLE* targets, BOOL single_range, const D3D12_CPU_DESCRIPTOR_HANDLE* depth) override;
-    void STDMETHODCALLTYPE ClearDepthStencilView(D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CLEAR_FLAGS, FLOAT, UINT8, UINT, const D3D12_RECT*) override { Missing("ClearDepthStencilView"); }
+    void STDMETHODCALLTYPE ClearDepthStencilView(D3D12_CPU_DESCRIPTOR_HANDLE target, D3D12_CLEAR_FLAGS flags, FLOAT depth, UINT8 stencil, UINT count, const D3D12_RECT* rects) override;
     void STDMETHODCALLTYPE ClearRenderTargetView(D3D12_CPU_DESCRIPTOR_HANDLE target, const FLOAT* color, UINT count, const D3D12_RECT* rects) override;
     void STDMETHODCALLTYPE ClearUnorderedAccessViewUint(D3D12_GPU_DESCRIPTOR_HANDLE, D3D12_CPU_DESCRIPTOR_HANDLE, ID3D12Resource*, const UINT*, UINT, const D3D12_RECT*) override { Missing("ClearUnorderedAccessViewUint"); }
     void STDMETHODCALLTYPE ClearUnorderedAccessViewFloat(D3D12_GPU_DESCRIPTOR_HANDLE, D3D12_CPU_DESCRIPTOR_HANDLE, ID3D12Resource*, const FLOAT*, UINT, const D3D12_RECT*) override { Missing("ClearUnorderedAccessViewFloat"); }
@@ -77,13 +77,22 @@ private:
     void Record(iv_command_type type, Command command);
     void Fail(HRESULT error, const char* why);  // the program made a mistake
     void Missing(const char* what);             // we cannot do this yet
+    bool ReadyToDraw();                         // also records the root arguments when they have changed
+    // Where a root argument goes, or nullptr when the program gives the wrong kind.
+    uint8_t* Argument(UINT parameter, D3D12_ROOT_PARAMETER_TYPE type, const char* mistake);
 
     D3D12_COMMAND_LIST_TYPE type_;
     ComPtr<CommandAllocator> allocator_;
     CommandAllocator::Stream* stream_ = nullptr;
     uint64_t generation_ = 0;
     bool recording_ = false;
-    bool has_root_signature_ = false;
+    // What the program has set since Reset. The program must keep these objects alive, as in Direct3D itself.
+    struct State {
+        const PipelineState* pipeline = nullptr;
+        const RootSignature* root = nullptr;
+        bool has_target = false, has_depth = false, arguments_changed = false;
+        iv_cmd_set_root_arguments arguments = {};
+    } state_;
     HRESULT error_ = S_OK;  // the first problem since Reset
 };
 

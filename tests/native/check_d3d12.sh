@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs a Direct3D 12 test with Metal validation on. Usage: check_d3d12.sh triangle|test FOLDER_WITH_PROGRAMS
+# Runs a Direct3D 12 test with Metal validation on. Usage: check_d3d12.sh triangle|cube|test|scene_test FOLDER_WITH_PROGRAMS
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 case="$1"; folder="$2"; log="$folder/d3d12-$1.log"
@@ -14,8 +14,15 @@ if [ "$case" = triangle ]; then
   # The program uses only what works, so the engine must have nothing to complain about.
   grep -E '^ironveil: (warn|error)' "$log" && fail "the engine logged a problem"
   "$folder/compare_images" "$here/../reference/triangle.png" "$folder/d3d12-triangle.bmp" || fail "the picture is not the reference"
+elif [ "$case" = cube ]; then
+  rm -f "$folder"/d3d12-cube-*.bmp
+  IRONVEIL_LOG=info "$folder/d3d12_cube" --frames 150 --save "$folder/d3d12-cube" >"$log" 2>&1 || fail "the program ended with status $?"
+  grep -E '^ironveil: (warn|error)' "$log" && fail "the engine logged a problem"
+  for i in 1 2 3; do
+    "$folder/compare_images" "$here/../reference/cube-$i.png" "$folder/d3d12-cube-$i.bmp" || fail "picture $i is not the reference"
+  done
 else
-  "$folder/d3d12_test" >"$log" 2>&1 || fail "the program ended with status $?"
+  "$folder/d3d12_$case" >"$log" 2>&1 || fail "the program ended with status $?"
 fi
 grep -q 'Metal API Validation Enabled' "$log" || fail "Metal's API validation was not on"
 grep -E 'failed assertion' "$log" && fail "Metal reported a problem"
