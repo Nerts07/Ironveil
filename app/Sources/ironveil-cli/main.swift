@@ -6,7 +6,7 @@ let usage = """
 usage: ironveil-cli install
        ironveil-cli storage
        ironveil-cli inspect <file.exe>
-       ironveil-cli run [--fps <n|off>] [--env NAME=VALUE]... <file.exe> [arguments]
+       ironveil-cli run [--fps <n|off>] [--env NAME=VALUE]... [--share <folder>] <file.exe> [arguments]
 """
 
 func fail(_ message: String) -> Never {
@@ -18,6 +18,7 @@ func run(_ words: [String]) async throws {
     var words = words[...]
     var settings = GameSettings()
     var environment: [String: String] = [:]
+    var share: URL?
     while let word = words.first, word.hasPrefix("--") {
         words.removeFirst()
         guard let value = words.popFirst() else { fail(usage) }
@@ -27,6 +28,7 @@ func run(_ words: [String]) async throws {
             let pair = value.split(separator: "=", maxSplits: 1)
             guard pair.count == 2 else { fail(usage) }
             environment[String(pair[0])] = String(pair[1])
+        case "--share": share = URL(filePath: value, directoryHint: .isDirectory).standardizedFileURL
         default: fail(usage)
         }
     }
@@ -43,6 +45,7 @@ func run(_ words: [String]) async throws {
     let executable = URL(filePath: path).standardizedFileURL
     var game = try games.first { $0.executable == executable } ?? Game.open(executable).game
     game.settings = settings
+    if let share { game.sharedFolder = share }  // the program sees this folder as G:
     games.removeAll { $0.id == game.id }
     try store.save(games + [game])
 
