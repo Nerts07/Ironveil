@@ -48,6 +48,7 @@ final class AppModel {
     @ObservationIgnored private let prefixes: PrefixManager
     @ObservationIgnored private let shortcuts: ShortcutBuilder
     @ObservationIgnored private var manager: RuntimeManager?
+    @ObservationIgnored private var stopped: Set<UUID> = []
     @ObservationIgnored private var icons: [UUID: NSImage] = [:]
 
     init(paths: AppPaths = .standard(), shortcuts: ShortcutBuilder = ShortcutBuilder()) {
@@ -141,22 +142,21 @@ final class AppModel {
             return
         }
         guard running.insert(game.id).inserted else { return }
+        stopped.remove(game.id)
         let runner = GameRunner(paths: paths, runtime: runtime, prefixes: prefixes)
         let folder = paths.folder(for: game.id)
         Task {
             let started = Date.now
-            let before = await Self.programs(in: folder)
             do {
-                let status = try await runner.run(game)
-                // Many games end with a strange status, so only a quick exit is worth reporting.
-                if status != 0, Date.now.timeIntervalSince(started) < 15 {
+                let outcome = try await runner.run(game)
+                // Many games end with a strange status, so only a quick exit the player did not ask for is reported.
+                if outcome.status != 0, !stopped.contains(game.id), Date.now.timeIntervalSince(started) < 15 {
                     problem = Problem(
                         title: "\(game.name) closed right after starting",
-                        message: "It ended with code \(status). The log may say why.", log: folder.wineLog)
+                        message: "It ended with code \(outcome.status). The log may say why.", log: folder.wineLog)
                 }
-                let new = await Self.programs(in: folder).subtracting(before)
-                if !new.isEmpty {
-                    choice = Choice(game: game, programs: new.sorted { $0.path < $1.path })
+                if !outcome.newPrograms.isEmpty {
+                    choice = Choice(game: game, programs: outcome.newPrograms.sorted { $0.path < $1.path })
                 }
             } catch {
                 report("\(game.name) could not start", error)
@@ -168,6 +168,7 @@ final class AppModel {
 
     func stop(_ game: Game) {
         guard let runtime = manager?.installed else { return }
+        stopped.insert(game.id)
         let runner = GameRunner(paths: paths, runtime: runtime, prefixes: prefixes)
         Task {
             do { try await runner.stop(game) } catch { report("\(game.name) could not be stopped", error) }
@@ -177,11 +178,10 @@ final class AppModel {
     func stopAll() async {
         guard let runtime = manager?.installed else { return }
         let runner = GameRunner(paths: paths, runtime: runtime, prefixes: prefixes)
-        for game in games where running.contains(game.id) { try? await runner.stop(game) }
-    }
-
-    private nonisolated static func programs(in folder: GameFolder) async -> Set<URL> {
-        InstalledPrograms.find(in: folder)
+        for game in games where running.contains(game.id) {
+            stopped.insert(game.id)
+            try? await runner.stop(game)
+        }
     }
 
     // MARK: Changing games

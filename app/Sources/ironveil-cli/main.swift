@@ -45,11 +45,12 @@ func run(_ words: [String]) async throws {
     games.removeAll { $0.id == game.id }
     try store.save(games + [game])
 
-    let status = try await GameRunner(paths: paths, runtime: runtime, prefixes: PrefixManager(paths: paths))
+    let outcome = try await GameRunner(paths: paths, runtime: runtime, prefixes: PrefixManager(paths: paths))
         .run(game, extraEnvironment: environment)
     let log = try Data(contentsOf: paths.folder(for: game.id).wineLog)
     FileHandle.standardOutput.write(log)
-    exit(status)
+    for program in outcome.newPrograms { print("NEW PROGRAM \(program.path)") }
+    exit(outcome.status)
 }
 
 do {

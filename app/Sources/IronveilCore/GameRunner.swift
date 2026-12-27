@@ -4,6 +4,12 @@ public struct GameRunner: Sendable {
     /// Metal's pipeline cache for all games together, in MB. Mullion's own default is 8192, too much for a 256 GB Mac.
     static let metalCacheLimit = 1024
 
+    public struct Outcome: Sendable {
+        public let status: Int32
+        /// Programs that appeared on the game's C: drive while it ran, which means it was a setup program.
+        public let newPrograms: Set<URL>
+    }
+
     private let paths: AppPaths
     private let runtime: Runtime
     private let prefixes: PrefixManager
@@ -14,13 +20,15 @@ public struct GameRunner: Sendable {
         self.prefixes = prefixes
     }
 
-    /// Runs the game and returns its exit status, once every Windows process it started has ended.
-    public func run(_ game: Game, extraEnvironment: [String: String] = [:]) async throws -> Int32 {
+    /// Runs the game, and returns once every Windows process it started has ended.
+    public func run(_ game: Game, extraEnvironment: [String: String] = [:]) async throws -> Outcome {
         guard FileManager.default.fileExists(atPath: game.executable.path) else {
             throw IronveilError.fileMissing(path: game.executable.path)
         }
         try await prefixes.prepare(game, runtime: runtime)
         let folder = paths.folder(for: game.id)
+        // Looked up after the prefix exists, because Wine's own programs are not new.
+        let before = InstalledPrograms.find(in: folder)
         FileManager.default.createFile(atPath: folder.wineLog.path, contents: nil)
         let log = try FileHandle(forWritingTo: folder.wineLog)
         defer { try? log.close() }
@@ -31,7 +39,7 @@ public struct GameRunner: Sendable {
             currentDirectory: game.executable.deletingLastPathComponent(), output: log)
         // A launcher may start the real game and close. The server ends only after the last Windows process.
         _ = try await Tool.run(runtime.wineserver, ["-w"], environment: WineEnvironment.base(prefix: folder.prefix))
-        return status
+        return Outcome(status: status, newPrograms: InstalledPrograms.find(in: folder).subtracting(before))
     }
 
     /// Ends every Windows process of this game, and of no other.
