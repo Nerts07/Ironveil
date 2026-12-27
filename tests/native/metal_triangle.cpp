@@ -10,7 +10,6 @@
 #include <ImageIO/ImageIO.h>
 
 #include <atomic>
-#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -24,14 +23,14 @@
 #include <QuartzCore/QuartzCore.hpp>
 #include <metal_irconverter_runtime/metal_irconverter_runtime.h>
 
+#include "../common/expected_triangle.h"
 #include "shader_converter.h"
 #include "window.h"
 
 namespace {
 
 constexpr MTL::PixelFormat kFormat = MTL::PixelFormatBGRA8Unorm;
-constexpr int kClear[3] = {51, 102, 153};
-constexpr int kTriangle[3] = {255, 128, 0};
+using expected::kClear;
 
 // Metal calls completion handlers on a thread of its own, so this is atomic. It is global because a handler may still
 // be running while main ends.
@@ -164,38 +163,6 @@ NS::SharedPtr<MTL::Buffer> CopyToCpu(MTL::Device* device, MTL::CommandBuffer* co
     return buffer;
 }
 
-// Works out from the corners alone which pixels must be triangle. Pixels closer than one pixel to an edge may be either.
-bool CheckPicture(const Image& image) {
-    const double w = static_cast<double>(image.width), h = static_cast<double>(image.height);
-    const double x[3] = {0.5 * w, 0.875 * w, 0.125 * w}, y[3] = {0.125 * h, 0.875 * h, 0.875 * h};
-    size_t wrong = 0, inside_count = 0, skipped = 0;
-    for (size_t row = 0; row < image.height; ++row) {
-        for (size_t column = 0; column < image.width; ++column) {
-            const double px = static_cast<double>(column) + 0.5, py = static_cast<double>(row) + 0.5;
-            double nearest = 1e9;  // distance to the closest edge line, positive inside
-            for (int i = 0; i < 3; ++i) {
-                const int j = (i + 1) % 3;
-                const double ex = x[j] - x[i], ey = y[j] - y[i];
-                nearest = std::min(nearest, (ex * (py - y[i]) - ey * (px - x[i])) / std::hypot(ex, ey));
-            }
-            if (std::abs(nearest) < 1) { ++skipped; continue; }
-            const int* expected = nearest > 0 ? kTriangle : kClear;
-            inside_count += nearest > 0;
-            const uint8_t* pixel = &image.bgra[row * image.pitch + column * 4];
-            for (int channel = 0; channel < 3; ++channel) {
-                if (std::abs(pixel[2 - channel] - expected[channel]) <= 1) continue;
-                if (!wrong++)
-                    fprintf(stderr, "first wrong pixel at %zu,%zu: got %d,%d,%d expected %d,%d,%d\n", column, row, pixel[2],
-                            pixel[1], pixel[0], expected[0], expected[1], expected[2]);
-                break;
-            }
-        }
-    }
-    printf("%s picture %zux%zu: %zu wrong pixels, %zu in the triangle, %zu on its edge\n", wrong ? "FAIL" : "PASS",
-           image.width, image.height, wrong, inside_count, skipped);
-    return wrong == 0 && inside_count > 0;
-}
-
 void SavePng(const Image& image, const char* path) {
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGDataProviderRef data = CGDataProviderCreateWithData(nullptr, image.bgra.data(), image.bgra.size(), nullptr);
@@ -274,7 +241,7 @@ int main(int argc, char** argv) {
         if (copy) {
             const auto* bytes = static_cast<const uint8_t*>(copy->contents());
             image.bgra.assign(bytes, bytes + copy->length());
-            ok = CheckPicture(image);
+            ok = expected::CheckTriangle(image.bgra.data(), image.pitch, image.width, image.height, expected::Order::kBgra);
             if (options.save) SavePng(image, options.save);
         }
         break;

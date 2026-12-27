@@ -1,0 +1,120 @@
+#include "factory.h"
+
+#include "../common/bridge_object.h"
+#include "../d3d12/command_list.h"
+#include "swapchain.h"
+
+namespace ironveil {
+
+HRESULT Adapter::Create(Factory& factory, Adapter** result) {
+    iv_device_create_params params = {};
+    if (const iv_status status = iv_call(IV_DEVICE_CREATE, &params); status != IV_OK) return ToHresult(status);
+    const BridgeObject handle(params.device);  // only needed for its description
+    auto* adapter = new Adapter(factory);
+    DXGI_ADAPTER_DESC1& desc = adapter->desc_;
+    for (size_t i = 0; i + 1 < std::size(desc.Description) && params.name[i]; ++i)
+        desc.Description[i] = static_cast<wchar_t>(static_cast<unsigned char>(params.name[i]));  // GPU names are plain ASCII
+    desc.VendorId = 0x106b;  // Apple
+    // Apple's GPU shares the memory of the CPU and has none of its own. But programs judge a GPU by this number, and
+    // choose poor textures when it is small, so give the amount that the GPU may use.
+    desc.DedicatedVideoMemory = static_cast<SIZE_T>(params.memory_size);
+    desc.AdapterLuid = {static_cast<DWORD>(params.adapter_id), static_cast<LONG>(params.adapter_id >> 32)};
+    *result = adapter;
+    return S_OK;
+}
+
+HRESULT Adapter::GetDesc1(DXGI_ADAPTER_DESC1* desc) {
+    if (!desc) return E_INVALIDARG;
+    *desc = desc_;
+    return S_OK;
+}
+
+HRESULT Adapter::GetDesc(DXGI_ADAPTER_DESC* desc) {
+    if (!desc) return E_INVALIDARG;
+    static_assert(offsetof(DXGI_ADAPTER_DESC1, Flags) >= offsetof(DXGI_ADAPTER_DESC, AdapterLuid) + sizeof(LUID));
+    memcpy(static_cast<void*>(desc), &desc_, offsetof(DXGI_ADAPTER_DESC1, Flags));  // the newer one only adds the flags
+    return S_OK;
+}
+
+HRESULT Factory::EnumAdapters1(UINT index, IDXGIAdapter1** result) {
+    if (!result) return DXGI_ERROR_INVALID_CALL;
+    *result = nullptr;
+    if (index) return DXGI_ERROR_NOT_FOUND;  // a Mac with Apple silicon has one GPU
+    return Guard([&] {
+        Adapter* adapter = nullptr;
+        if (const HRESULT hr = Adapter::Create(*this, &adapter); FAILED(hr)) return hr;
+        *result = adapter;
+        return S_OK;
+    });
+}
+
+HRESULT Factory::EnumAdapters(UINT index, IDXGIAdapter** result) {
+    IDXGIAdapter1* adapter = nullptr;
+    const HRESULT hr = EnumAdapters1(index, result ? &adapter : nullptr);
+    if (result) *result = adapter;
+    return hr;
+}
+
+HRESULT Factory::EnumAdapterByLuid(LUID luid, REFIID riid, void** result) {
+    if (!result) return DXGI_ERROR_INVALID_CALL;
+    *result = nullptr;
+    ComPtr<IDXGIAdapter1> adapter;
+    if (const HRESULT hr = EnumAdapters1(0, &adapter); FAILED(hr)) return hr;
+    const LUID& known = static_cast<Adapter*>(adapter.Get())->Desc().AdapterLuid;
+    if (known.LowPart != luid.LowPart || known.HighPart != luid.HighPart) return DXGI_ERROR_NOT_FOUND;
+    return adapter->QueryInterface(riid, result);
+}
+
+HRESULT Factory::MakeWindowAssociation(HWND window, UINT flags) {
+    if (flags & ~UINT{DXGI_MWA_VALID}) return DXGI_ERROR_INVALID_CALL;
+    // DXGI switches to full screen on Alt+Enter unless it is told not to. We never do, so only that wish is fulfilled.
+    if (window && !(flags & (DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES))) return NotImplemented("full screen with Alt+Enter");
+    window_ = window;
+    return S_OK;
+}
+
+HRESULT Factory::GetWindowAssociation(HWND* window) {
+    if (!window) return DXGI_ERROR_INVALID_CALL;
+    *window = window_;
+    return S_OK;
+}
+
+HRESULT Factory::CreateSwapChain(IUnknown* device, DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** swapchain) {
+    if (!desc || !swapchain) return DXGI_ERROR_INVALID_CALL;
+    *swapchain = nullptr;
+    if (!desc->Windowed) return NotImplemented("an exclusive full screen swap chain");
+    const DXGI_SWAP_CHAIN_DESC1 newer = {desc->BufferDesc.Width, desc->BufferDesc.Height, desc->BufferDesc.Format, FALSE, desc->SampleDesc, desc->BufferUsage,
+                                         desc->BufferCount, DXGI_SCALING_STRETCH, desc->SwapEffect, DXGI_ALPHA_MODE_UNSPECIFIED, desc->Flags};
+    IDXGISwapChain1* made = nullptr;
+    const HRESULT hr = CreateSwapChainForHwnd(device, desc->OutputWindow, &newer, nullptr, nullptr, &made);
+    *swapchain = made;
+    return hr;
+}
+
+HRESULT Factory::CreateSwapChainForHwnd(IUnknown* device, HWND window, const DXGI_SWAP_CHAIN_DESC1* desc, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreen,
+                                        IDXGIOutput* output, IDXGISwapChain1** swapchain) {
+    if (!device || !window || !desc || !swapchain) return DXGI_ERROR_INVALID_CALL;
+    *swapchain = nullptr;
+    if (output) return NotImplemented("a swap chain for one display only");
+    if (fullscreen && !fullscreen->Windowed) return NotImplemented("an exclusive full screen swap chain");
+    // Direct3D 12 passes its queue here, not its device.
+    ComPtr<ID3D12CommandQueue> queue;
+    if (FAILED(device->QueryInterface(IID_PPV_ARGS(&queue)))) return DXGI_ERROR_INVALID_CALL;
+    return Guard([&] {
+        SwapChain* made = nullptr;
+        if (const HRESULT hr = SwapChain::Create(*this, *static_cast<CommandQueue*>(queue.Get()), window, *desc, &made); FAILED(hr)) return hr;
+        *swapchain = made;
+        return S_OK;
+    });
+}
+
+}  // namespace ironveil
+
+// ---- What dxgi.dll exports ----
+
+EXTERN_C HRESULT CreateDXGIFactory2(UINT flags, REFIID riid, void** factory) {
+    if (!factory) return DXGI_ERROR_INVALID_CALL;
+    if (flags & ~UINT{DXGI_CREATE_FACTORY_DEBUG}) return DXGI_ERROR_INVALID_CALL;
+    return ironveil::Guard([&] { return ironveil::Hand(new ironveil::Factory(flags), riid, factory); });
+}
+EXTERN_C HRESULT CreateDXGIFactory1(REFIID riid, void** factory) { return CreateDXGIFactory2(0, riid, factory); }

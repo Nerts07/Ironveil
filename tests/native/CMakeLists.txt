@@ -19,10 +19,27 @@ foreach(case draws converted notices_mistakes)
 endforeach()
 
 add_executable(shader_converter_test shader_converter_test.cpp)
-target_link_libraries(shader_converter_test PRIVATE ironveil_shaders)
+target_link_libraries(shader_converter_test PRIVATE ironveil_shaders ironveil_common)
 add_test(NAME shader_converter COMMAND shader_converter_test ${dxil_folder})
 set_tests_properties(shader_converter PROPERTIES TIMEOUT 60)
 
 # The compiled shaders in the repository must match their source. Skipped on a Mac without DXC or Wine.
 add_test(NAME compiled_shaders_are_current COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/check_compiled_shaders.sh)
 set_tests_properties(compiled_shaders_are_current PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 2)
+
+# Milestone 3: a program with only Direct3D 12 and DXGI calls, answered by our frontend, bridge and backend.
+add_executable(d3d12_triangle ../triangle/d3d12_triangle.cpp ../triangle/platform_native.cpp)
+target_compile_definitions(d3d12_triangle PRIVATE TRIANGLE_DXIL_FOLDER="${dxil_folder}")
+target_link_libraries(d3d12_triangle PRIVATE native_window ironveil_frontend ironveil_bridge_native)
+
+add_executable(compare_images compare_images.cpp)
+target_link_libraries(compare_images PRIVATE "-framework CoreGraphics" "-framework ImageIO" "-framework CoreFoundation")
+
+add_executable(d3d12_test d3d12_test.cpp ../triangle/platform_native.cpp)
+target_compile_definitions(d3d12_test PRIVATE TRIANGLE_DXIL_FOLDER="${dxil_folder}")
+target_link_libraries(d3d12_test PRIVATE native_window ironveil_frontend ironveil_bridge_native)
+
+foreach(case triangle test)
+  add_test(NAME d3d12_${case} COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/check_d3d12.sh ${case} ${CMAKE_CURRENT_BINARY_DIR})
+  set_tests_properties(d3d12_${case} PROPERTIES TIMEOUT 60)
+endforeach()

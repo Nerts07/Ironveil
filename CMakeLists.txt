@@ -41,5 +41,8 @@ function(ironveil_add_metal_library target source)
 endfunction()
 
 enable_testing()
+add_subdirectory(common)
 add_subdirectory(backend)
+add_subdirectory(bridge)
+add_subdirectory(frontend)
 add_subdirectory(tests/native)

@@ -80,12 +80,28 @@ std::string Describe(const char* what, const IRError* error) {
     return std::string(what) + reason + " (converter error " + std::to_string(code) + ")";
 }
 
-RootSignature EmptyRootSignature(std::string& problem) {
-    IRVersionedRootSignatureDescriptor descriptor = {};
-    descriptor.version = IRRootSignatureVersion_1_1;
-    descriptor.desc_1_1.Flags = IRRootSignatureFlagNone;
+RootSignature MakeRootSignature(std::span<const uint8_t> blob, std::string& problem) {
+    IRVersionedRootSignatureDescriptor empty = {};
+    empty.version = IRRootSignatureVersion_1_1;
+    empty.desc_1_1.Flags = IRRootSignatureFlagNone;
+
     IRError* raw = nullptr;
-    RootSignature signature(IRRootSignatureCreateFromDescriptor(&descriptor, &raw));
+    std::unique_ptr<IRVersionedRootSignatureDescriptor, Free<IRVersionedRootSignatureDescriptorRelease>> parsed;
+    if (!blob.empty()) {
+        // The same reason as for shaders: damaged input must not reach the converter.
+        if (!ShaderChecksumMatches(blob)) {
+            problem = "the root signature is damaged: its checksum is wrong";
+            return nullptr;
+        }
+        parsed.reset(IRVersionedRootSignatureDescriptorCreateFromBlob(blob.data(), static_cast<uint32_t>(blob.size()), &raw));
+        const Error error(raw);
+        if (!parsed) {
+            problem = Describe("could not read the root signature", error.get());
+            return nullptr;
+        }
+        raw = nullptr;
+    }
+    RootSignature signature(IRRootSignatureCreateFromDescriptor(parsed ? parsed.get() : &empty, &raw));
     const Error error(raw);
     if (!signature) problem = Describe("could not make the root signature", error.get());
     return signature;
@@ -99,11 +115,11 @@ MetalShader Failure(std::string reason) {
 
 }  // namespace
 
-MetalShader ConvertShader(std::span<const uint8_t> bytecode, ShaderStage stage) {
+MetalShader ConvertShader(std::span<const uint8_t> bytecode, ShaderStage stage, std::span<const uint8_t> root_signature) {
     if (std::string problem = CheckContainer(bytecode, stage); !problem.empty()) return Failure(std::move(problem));
 
     std::string problem;
-    const RootSignature signature = EmptyRootSignature(problem);
+    const RootSignature signature = MakeRootSignature(root_signature, problem);
     if (!signature) return Failure(std::move(problem));
 
     const Compiler compiler(IRCompilerCreate());

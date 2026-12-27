@@ -1,0 +1,6 @@
+add_library(ironveil_bridge INTERFACE)
+target_include_directories(ironveil_bridge INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
+
+add_library(ironveil_bridge_native STATIC native/bridge_native.cpp)
+target_include_directories(ironveil_bridge_native PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/native)
+target_link_libraries(ironveil_bridge_native PUBLIC ironveil_bridge ironveil_backend)

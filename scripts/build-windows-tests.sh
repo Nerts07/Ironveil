@@ -20,6 +20,9 @@ x86_64-w64-mingw32-g++ -O2 -Wall -Wextra -static -mwindows tests/windows/sample_
   -o "$out/sample_setup.exe" & jobs+=($!)
 x86_64-w64-mingw32-g++ -O2 -Wall -Wextra -static -mwindows tests/windows/play_keys.cpp \
   -o "$out/play_keys.exe" & jobs+=($!)
+# The same source as the native triangle of engine milestone 3.
+x86_64-w64-mingw32-g++ -std=c++20 -O2 -Wall -Wextra -static -mwindows tests/triangle/d3d12_triangle.cpp tests/triangle/platform_windows.cpp \
+  -o "$out/triangle.exe" -ld3d12 -ldxgi -ldxguid -luuid & jobs+=($!)
 x86_64-w64-mingw32-g++ -O2 -Wall -Wextra -static -mwindows tests/windows/compile_shader.cpp \
   -o "$out/compile_shader.exe" -ld3dcompiler_47 & jobs+=($!)
 failed=0

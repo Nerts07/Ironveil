@@ -1,0 +1,23 @@
+#!/bin/bash
+# Runs a Direct3D 12 test with Metal validation on. Usage: check_d3d12.sh triangle|test FOLDER_WITH_PROGRAMS
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+case="$1"; folder="$2"; log="$folder/d3d12-$1.log"
+export MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1
+export MTL_DEBUG_LAYER_ERROR_MODE=assert MTL_DEBUG_LAYER_WARNING_MODE=assert  # warnings are ignored by default
+
+fail() { echo "FAIL $1"; cat "$log"; exit 1; }
+
+if [ "$case" = triangle ]; then
+  IRONVEIL_LOG=info "$folder/d3d12_triangle" --frames 90 --resize --save "$folder/d3d12-triangle.bmp" >"$log" 2>&1 || fail "the program ended with status $?"
+  [ "$(grep -c '^PASS picture' "$log")" = 2 ] || fail "the picture was not checked twice"
+  # The program uses only what works, so the engine must have nothing to complain about.
+  grep -E '^ironveil: (warn|error)' "$log" && fail "the engine logged a problem"
+  "$folder/compare_images" "$here/../reference/triangle.png" "$folder/d3d12-triangle.bmp" || fail "the picture is not the reference"
+else
+  "$folder/d3d12_test" >"$log" 2>&1 || fail "the program ended with status $?"
+fi
+grep -q 'Metal API Validation Enabled' "$log" || fail "Metal's API validation was not on"
+grep -E 'failed assertion' "$log" && fail "Metal reported a problem"
+grep -E '^(PASS picture 6|PASS picture 8|frames|DONE)' "$log"
+exit 0

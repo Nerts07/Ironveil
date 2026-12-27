@@ -1,0 +1,27 @@
+// The little that a Direct3D program needs from its system: a window and a clock. Everything else in the triangle test
+// is Direct3D 12 and DXGI, so the same source runs natively on the Mac and as a Windows program.
+#pragma once
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#define WIDL_EXPLICIT_AGGREGATE_RETURNS  // GCC and MSVC return small structs differently; this picks the MSVC way
+#include <windows.h>
+#include <d3d12.h>
+#include <dxgi1_4.h>
+#include <wrl/client.h>
+#else
+#include "common/windows_api.h"
+#endif
+
+namespace platform {
+
+// `background` keeps the window from taking the keyboard, for tests.
+bool OpenWindow(const char* title, UINT width, UINT height, bool background);
+HWND WindowHandle();
+bool PumpEvents();  // false once the window is closed
+void WindowSize(UINT& width, UINT& height);
+void ResizeWindow(UINT width, UINT height);
+void CloseWindow();
+double Seconds();
+
+}  // namespace platform

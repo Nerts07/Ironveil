@@ -21,6 +21,10 @@ public:
     // False when the window is minimized or completely covered, so there is no reason to draw.
     bool Visible() const;
 
+    // The size of the content, in points.
+    void Size(int& width, int& height) const;
+    void Resize(int width, int height);
+
     // Owned by the window. Its drawableSize follows the window's size.
     CA::MetalLayer* Layer() const;
 

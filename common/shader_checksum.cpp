@@ -1,6 +1,5 @@
 #include "shader_checksum.h"
 
-#include <array>
 #include <bit>
 #include <cstring>
 
@@ -52,8 +51,9 @@ void Mix(State& state, const uint8_t* bytes) {
 
 }  // namespace
 
-bool ShaderChecksumMatches(std::span<const uint8_t> container) {
-    if (container.size() <= kDataOffset) return false;
+std::array<uint8_t, 16> ComputeShaderChecksum(std::span<const uint8_t> container) {
+    std::array<uint8_t, kDigestSize> digest = {};
+    if (container.size() <= kDataOffset) return digest;
     const auto data = container.subspan(kDataOffset);
     State state = {0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476};
 
@@ -77,7 +77,13 @@ bool ShaderChecksumMatches(std::span<const uint8_t> container) {
     memcpy(last.data(), &bits, 4);
     memcpy(last.data() + 60, &tail, 4);
     Mix(state, last.data());
-    return memcmp(state.data(), container.data() + kDigestOffset, kDigestSize) == 0;
+    memcpy(digest.data(), state.data(), kDigestSize);
+    return digest;
+}
+
+bool ShaderChecksumMatches(std::span<const uint8_t> container) {
+    if (container.size() <= kDataOffset) return false;
+    return memcmp(ComputeShaderChecksum(container).data(), container.data() + kDigestOffset, kDigestSize) == 0;
 }
 
 }  // namespace ironveil

@@ -128,4 +128,12 @@ bool Window::PumpEvents(double seconds) {
 
 bool Window::Visible() const { return (state_->window.occlusionState & NSWindowOcclusionStateVisible) != 0; }
 
+void Window::Size(int& width, int& height) const {
+    const NSSize size = state_->view.bounds.size;
+    width = static_cast<int>(size.width);
+    height = static_cast<int>(size.height);
+}
+
+void Window::Resize(int width, int height) { [state_->window setContentSize:NSMakeSize(width, height)]; }
+
 CA::MetalLayer* Window::Layer() const { return (__bridge CA::MetalLayer*)state_->view.layer; }

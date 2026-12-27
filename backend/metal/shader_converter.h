@@ -25,7 +25,9 @@ struct MetalShader {
 // Safe to call from many threads at once, because each call uses a converter of its own.
 // A damaged shader gives an error. Its checksum is verified first, because Apple's converter can crash on damaged input.
 //
-// The shaders may not use any resources yet: the root signature is empty until milestone 3 brings the game's own.
-MetalShader ConvertShader(std::span<const uint8_t> bytecode, ShaderStage stage);
+// `root_signature` is the game's list of what its shaders use, as D3D12SerializeRootSignature writes it. Without one,
+// the shader may not use any resources.
+MetalShader ConvertShader(std::span<const uint8_t> bytecode, ShaderStage stage,
+                          std::span<const uint8_t> root_signature = {});
 
 }  // namespace ironveil
