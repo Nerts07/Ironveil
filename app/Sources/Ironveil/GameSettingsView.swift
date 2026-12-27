@@ -1,0 +1,82 @@
+import IronveilCore
+import SwiftUI
+
+struct GameSettingsView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let game: Game
+    let remove: () -> Void
+
+    @State private var name: String
+    @State private var frameCap: Int?
+    @State private var arguments: String
+    @State private var storage: AppModel.Storage?
+
+    init(game: Game, remove: @escaping () -> Void) {
+        self.game = game
+        self.remove = remove
+        _name = State(initialValue: game.name)
+        _frameCap = State(initialValue: game.settings.frameCap)
+        _arguments = State(initialValue: game.settings.arguments.joined(separator: " "))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Form {
+                Section {
+                    TextField("Name", text: $name)
+                    Picker("Frame rate", selection: $frameCap) {
+                        Text("30, longest battery life").tag(Int?.some(30))
+                        Text("60, recommended").tag(Int?.some(60))
+                        Text("120").tag(Int?.some(120))
+                        Text("No limit").tag(Int?.none)
+                    }
+                    TextField("Start options", text: $arguments, prompt: Text("-windowed"))
+                } footer: {
+                    Text("Changes apply the next time the game starts.").foregroundStyle(.secondary)
+                }
+                Section("Disk space") {
+                    LabeledContent("Windows drive and saves", value: text(storage?.windowsDrive))
+                    LabeledContent("Shader cache") {
+                        Text(text(storage?.shaderCache))
+                        Button("Clear") {
+                            model.clearShaderCache(game)
+                            Task { storage = await model.storage(of: game) }
+                        }
+                        .disabled(model.running.contains(game.id) || storage?.shaderCache ?? 0 == 0)
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            HStack {
+                Button("Make Mac App") { model.makeShortcut(game) }
+                    .help("Add \(game.name) to Spotlight and the Applications folder in your home folder")
+                Button("Remove…", role: .destructive, action: remove)
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save") {
+                    save()
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+            .padding([.horizontal, .bottom], 20)
+        }
+        .frame(width: 480, height: 390)
+        .task { storage = await model.storage(of: game) }
+    }
+
+    private func text(_ bytes: Int64?) -> String {
+        bytes.map { $0.formatted(.byteCount(style: .file)) } ?? "Measuring"
+    }
+
+    private func save() {
+        var changed = game
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { changed.name = trimmed }
+        changed.settings.frameCap = frameCap
+        // Quotes keep a value with spaces together, as they do in a Windows shortcut.
+        changed.settings.arguments = arguments.matches(of: /"([^"]*)"|(\S+)/).map { String($0.1 ?? $0.2 ?? "") }
+        model.update(changed)
+    }
+}

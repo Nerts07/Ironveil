@@ -35,5 +35,6 @@ public struct GameFolder: Sendable {
     public var driveC: URL { prefix.appending(path: "drive_c", directoryHint: .isDirectory) }
     public var shaderCache: URL { url.appending(path: "shader-cache", directoryHint: .isDirectory) }
     public var logs: URL { url.appending(path: "logs", directoryHint: .isDirectory) }
+    public var icon: URL { url.appending(path: "icon.ico") }
     public var wineLog: URL { logs.appending(path: "wine.log") }
 }

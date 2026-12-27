@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs the DX11 and DX12 test programs through the app's own code, each in a prefix of its own and at the same time.
+# Runs the DX11, DX12 and 32-bit DX11 test programs through the app's own code, each in a prefix of its own and at the same time.
 # Usage: scripts/test-runtime.sh [seconds]    (default 8)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -21,11 +21,12 @@ run() { # <name>
   local home="$work/home-$1"
   mkdir -p "$home"
   ln -sfn "$real/runtimes" "$home/runtimes"
+  ln -sfn "$real/templates" "$home/templates"
   IRONVEIL_HOME="$home" "$cli" run --env WINEDEBUG=+loaddll --env MTL_DEBUG_LAYER=1 \
     "build/windows-tests/$1.exe" --seconds "$seconds" --resize >"$work/$1.log" 2>&1
 }
 
-check() { # <name> <exit status> <dll>
+check() { # <name> <exit status> <dll> <processor>
   local log="$work/$1.log" bad=0 dll links
   [ "$2" = 0 ] || { echo "  exit status $2"; bad=1; }
   [ "$(grep -c '^PASS pixels' "$log")" -ge 2 ] || { echo "  expected two passing pixel checks"; bad=1; }
@@ -33,7 +34,7 @@ check() { # <name> <exit status> <dll>
   # winemetal.dll exists only in Mullion, and every loaded file must be byte-identical to the pinned release.
   for dll in winemetal dxgi "$3"; do
     grep -qiE "Loaded .*\\\\$dll\.dll" "$log" || { echo "  $dll.dll was not loaded"; bad=1; }
-    cmp -s "$runtime/graphics/x86_64-windows/$dll.dll" "$runtime/wine/lib/wine/x86_64-windows/$dll.dll" ||
+    cmp -s "$runtime/graphics/$4-windows/$dll.dll" "$runtime/wine/lib/wine/$4-windows/$dll.dll" ||
       { echo "  $dll.dll in the runtime is not Mullion's"; bad=1; }
   done
   if grep -qiE 'failed assertion|validation error' "$log"; then echo "  Metal validation reported an error"; bad=1; fi
@@ -44,13 +45,18 @@ check() { # <name> <exit status> <dll>
   return "$bad"
 }
 
+# Build the shared template once, not once for every test.
+"$cli" install >/dev/null
 run d3d11_triangle & first=$!
 run d3d12_triangle & second=$!
-first_status=0; second_status=0; failed=0
+run d3d11_triangle_32 & third=$!
+first_status=0; second_status=0; third_status=0; failed=0
 wait "$first" || first_status=$?
 wait "$second" || second_status=$?
-check d3d11_triangle "$first_status" d3d11 || failed=1
-check d3d12_triangle "$second_status" d3d12 || failed=1
+wait "$third" || third_status=$?
+check d3d11_triangle "$first_status" d3d11 x86_64 || failed=1
+check d3d12_triangle "$second_status" d3d12 x86_64 || failed=1
+check d3d11_triangle_32 "$third_status" d3d11 i386 || failed=1
 if pgrep -f "$runtime/wine/bin/wineserver" >/dev/null; then
   echo "note: another game is running, so leftover processes were not checked"
 fi

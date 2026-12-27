@@ -43,8 +43,21 @@ public actor PrefixManager {
         try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: shared.path)
     }
 
+    /// Building the template takes half a minute, so setup does it once and no game start has to wait for it.
+    public func prepareTemplate(for runtime: Runtime) async throws {
+        _ = try await template(for: runtime)
+    }
+
+    public nonisolated func hasTemplate(for runtime: Runtime) -> Bool {
+        FileManager.default.fileExists(atPath: templateURL(for: runtime).path)
+    }
+
+    private nonisolated func templateURL(for runtime: Runtime) -> URL {
+        paths.templates.appending(path: runtime.id, directoryHint: .isDirectory)
+    }
+
     private func template(for runtime: Runtime) async throws -> URL {
-        let url = paths.templates.appending(path: runtime.id, directoryHint: .isDirectory)
+        let url = templateURL(for: runtime)
         if FileManager.default.fileExists(atPath: url.path) { return url }
         if let task = building[runtime.id] { return try await task.value }
         let task = Task { try await Self.buildTemplate(at: url, runtime: runtime) }

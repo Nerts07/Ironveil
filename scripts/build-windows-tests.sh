@@ -4,12 +4,18 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 out=build/windows-tests
 mkdir -p "$out"
-flags=(-std=c++20 -O2 -Wall -Wextra -static -mwindows -Wl,--subsystem,windows)
-x86_64-w64-mingw32-g++ "${flags[@]}" tests/windows/d3d11_triangle.cpp -o "$out/d3d11_triangle.exe" \
-  -ld3d11 -ldxgi -ld3dcompiler_47 -ldxguid -luuid & first=$!
-x86_64-w64-mingw32-g++ "${flags[@]}" tests/windows/d3d12_triangle.cpp -o "$out/d3d12_triangle.exe" \
-  -ld3d12 -ldxgi -ld3dcompiler_47 -ldxguid -luuid & second=$!
+
+build() { # <processor> <source> <output> <product name> <library>
+  "$1-w64-mingw32-windres" -I tests/windows "-DPRODUCT=\\\"$4\\\"" tests/windows/test.rc -O coff -o "$out/$3.res"
+  "$1-w64-mingw32-g++" -std=c++20 -O2 -Wall -Wextra -static -mwindows "tests/windows/$2.cpp" "$out/$3.res" \
+    -o "$out/$3.exe" "-l$5" -ldxgi -ld3dcompiler_47 -ldxguid -luuid
+  rm "$out/$3.res"
+}
+
+jobs=()
+build x86_64 d3d11_triangle d3d11_triangle "DX11 Triangle" d3d11 & jobs+=($!)
+build x86_64 d3d12_triangle d3d12_triangle "DX12 Triangle" d3d12 & jobs+=($!)
+build i686 d3d11_triangle d3d11_triangle_32 "DX11 Triangle 32-bit" d3d11 & jobs+=($!)
 failed=0
-wait "$first" || failed=1
-wait "$second" || failed=1
+for job in "${jobs[@]}"; do wait "$job" || failed=1; done
 exit "$failed"

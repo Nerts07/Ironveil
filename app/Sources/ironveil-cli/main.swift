@@ -57,6 +57,7 @@ do {
     switch arguments.first {
     case "install":
         let runtime = try await RuntimeManager(paths: .standard(), manifest: .bundled()).install()
+        try await PrefixManager(paths: .standard()).prepareTemplate(for: runtime)
         print("installed \(runtime.url.path)")
     case "inspect" where arguments.count == 2:
         let url = URL(filePath: arguments[1])
