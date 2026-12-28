@@ -35,11 +35,16 @@ private:
     BridgeObject handle_;
 };
 
+// Whether the CPU can use memory with these properties. A program can choose one of three kinds, or describe a "custom" one by
+// what the CPU may do and where the memory is. Apple silicon has one memory for the CPU and the GPU, which is pool L0.
+HRESULT CheckMemory(const D3D12_HEAP_PROPERTIES& memory);  // E_INVALIDARG for what does not exist here
+bool CpuCanUse(const D3D12_HEAP_PROPERTIES& memory);
+
 // Memory for the GPU: a buffer or a texture.
 class Resource final : public DeviceChild<ID3D12Resource, ID3D12Pageable> {
 public:
     struct Place {
-        D3D12_HEAP_TYPE type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_HEAP_PROPERTIES memory = {D3D12_HEAP_TYPE_DEFAULT, D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_MEMORY_POOL_UNKNOWN, 1, 1};
         Heap* heap = nullptr;  // nullptr: memory of its own
         UINT64 offset = 0;
     };
@@ -62,9 +67,9 @@ public:
 
 private:
     static HRESULT CreateBuffer(Device& device, const D3D12_RESOURCE_DESC& desc, const Place& place, D3D12_RESOURCE_STATES state, bool has_clear, Resource** result);
-    Resource(Device& device, const D3D12_RESOURCE_DESC& desc, const Place& place) : DeviceChild(device), desc_(desc), type_(place.type), heap_(place.heap) {}
+    Resource(Device& device, const D3D12_RESOURCE_DESC& desc, const Place& place) : DeviceChild(device), desc_(desc), memory_(place.memory), heap_(place.heap) {}
     D3D12_RESOURCE_DESC desc_;
-    D3D12_HEAP_TYPE type_;
+    D3D12_HEAP_PROPERTIES memory_;
     ComPtr<Heap> heap_;  // must live longer than the handle
     BridgeObject handle_;
     void* cpu_address_ = nullptr;

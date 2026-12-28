@@ -84,6 +84,15 @@ MTL::VertexFormat ToVertexFormat(uint32_t dxgi_format) {
     case 50: return MTL::VertexFormatUChar2;
     case 51: return MTL::VertexFormatChar2Normalized;
     case 52: return MTL::VertexFormatChar2;
+    case 54: return MTL::VertexFormatHalf;
+    case 56: return MTL::VertexFormatUShortNormalized;
+    case 57: return MTL::VertexFormatUShort;
+    case 58: return MTL::VertexFormatShortNormalized;
+    case 59: return MTL::VertexFormatShort;
+    case 61: return MTL::VertexFormatUCharNormalized;
+    case 62: return MTL::VertexFormatUChar;
+    case 63: return MTL::VertexFormatCharNormalized;
+    case 64: return MTL::VertexFormatChar;
     case 87: return MTL::VertexFormatUChar4Normalized_BGRA;
     default: return MTL::VertexFormatInvalid;
     }

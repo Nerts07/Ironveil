@@ -91,7 +91,7 @@ HRESULT ReadInputLayout(const D3D12_INPUT_LAYOUT_DESC& layout, std::vector<iv_in
         input.per_instance = per_instance;
         input.step = element.InstanceDataStepRate;
         input.offset = element.AlignedByteOffset == D3D12_APPEND_ALIGNED_ELEMENT ? (next[element.InputSlot] + format.part - 1) / format.part * format.part : element.AlignedByteOffset;
-        if (input.offset % format.part) return E_INVALIDARG;
+        if (input.offset % format.part || input.offset > D3D12_REQ_MULTI_ELEMENT_STRUCTURE_SIZE_IN_BYTES - format.size) return E_INVALIDARG;
         next[element.InputSlot] = input.offset + format.size;
         inputs.push_back(input);
     }

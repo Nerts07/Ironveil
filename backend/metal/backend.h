@@ -84,6 +84,7 @@ struct Device final : Object {
     bool resident_changed = false;
 
     ShaderCache shaders;
+    NS::SharedPtr<MTL::Buffer> zeros;  // what a shader reads from a vertex buffer that is not there. Made with the device
 
     std::mutex samplers_mutex;  // protects the samplers
     std::map<std::vector<uint32_t>, NS::SharedPtr<MTL::SamplerState>> samplers;

@@ -460,6 +460,7 @@ void TestDxgi(Setup& setup) {
            "the driver has a version");
     const LUID luid = setup.device->GetAdapterLuid();
     Expect(luid.LowPart == desc.AdapterLuid.LowPart && luid.HighPart == desc.AdapterLuid.HighPart && desc.DedicatedVideoMemory > (1u << 30), "the adapter and the device are the same GPU");
+    Expect(desc.SharedSystemMemory > (1u << 30), "and it says how much memory it can share");
     Expect(SUCCEEDED(factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&same))), "an adapter can be found by its number");
     ComPtr<IDXGIFactory4> parent;
     Expect(SUCCEEDED(adapter->GetParent(IID_PPV_ARGS(&parent))) && parent.Get() == factory.Get(), "an adapter knows its factory");
@@ -635,6 +636,9 @@ void TestDxgi(Setup& setup) {
     Need(make(setup.queue.Get(), chain), "a swap chain that allows tearing");
     Need(swapchain.As(&newest), "IDXGISwapChain3");
     Expect(newest->Present(1, DXGI_PRESENT_ALLOW_TEARING) == DXGI_ERROR_INVALID_CALL && newest->ResizeBuffers(0, 320, 200, DXGI_FORMAT_UNKNOWN, 0) == DXGI_ERROR_INVALID_CALL, "tearing with a wait for the display, or lost at a resize");
+    // This flag matters only for full screen, and may come and go.
+    Expect(newest->ResizeBuffers(0, 320, 200, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING | DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH) == S_OK &&
+               newest->ResizeBuffers(0, 320, 200, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) == S_OK, "a swap chain that may change the resolution of the display");
     // The speed is no measure: macOS shows every new window at most 60 times a second for its first 20 seconds, and more
     // than 500 times later. So look at the switch that our engine sets.
     bool shown = true, right = true;

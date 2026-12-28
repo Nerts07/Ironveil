@@ -73,6 +73,13 @@ UINT SizeOfAnswers(D3D12_FEATURE feature) {
     case D3D12_FEATURE_D3D12_OPTIONS11: return sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS11);
     case D3D12_FEATURE_D3D12_OPTIONS12: return sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS12);
     case D3D12_FEATURE_D3D12_OPTIONS13: return sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS13);
+    case D3D12_FEATURE_D3D12_OPTIONS14: return sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS14);
+    case D3D12_FEATURE_D3D12_OPTIONS15: return sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS15);
+    case D3D12_FEATURE_D3D12_OPTIONS16: return sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS16);
+    case D3D12_FEATURE_D3D12_OPTIONS17: return sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS17);
+    case D3D12_FEATURE_D3D12_OPTIONS18: return sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS18);
+    case D3D12_FEATURE_D3D12_TIGHT_ALIGNMENT: return sizeof(D3D12_FEATURE_DATA_TIGHT_ALIGNMENT);
+    // Not 19 and 21: these also have limits and versions, where a zero would be wrong.
     default: return 0;
     }
 }
@@ -143,8 +150,15 @@ HRESULT Device::CheckFeatureSupport(D3D12_FEATURE feature, void* data, UINT size
         auto* levels = static_cast<D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS*>(data);
         if (size != sizeof *levels || !levels->SampleCount) return E_INVALIDARG;
         const Format format = FormatOf(levels->Format);
-        const bool drawn = (format.Can(kTarget) && !format.Can(kNoType)) || (format.size && DepthOf(levels->Format).draw == levels->Format);
+        // Programs also ask about a format without a type, when they make a texture that way. Its views then draw.
+        const bool drawn = format.Can(kTarget) || (format.Can(kDepth) && DepthOf(levels->Format).draw != DXGI_FORMAT_UNKNOWN);
         levels->NumQualityLevels = drawn && (levels->SampleCount == 1 || levels->SampleCount == 2 || levels->SampleCount == 4) ? 1 : 0;  // what Apple's GPUs have
+        return S_OK;
+    }
+    case D3D12_FEATURE_SHADER_CACHE: {
+        auto* cache = static_cast<D3D12_FEATURE_DATA_SHADER_CACHE*>(data);
+        if (size != sizeof *cache) return E_INVALIDARG;
+        cache->SupportFlags = D3D12_SHADER_CACHE_SUPPORT_SINGLE_PSO | D3D12_SHADER_CACHE_SUPPORT_LIBRARY;  // GetCachedBlob and pipeline libraries
         return S_OK;
     }
     case D3D12_FEATURE_D3D12_OPTIONS: {
@@ -284,10 +298,10 @@ HRESULT Device::CreateCommittedResource(const D3D12_HEAP_PROPERTIES* heap, D3D12
                                         D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear, REFIID riid, void** result) {
     if (!heap || !desc) return E_INVALIDARG;
     if (flags != D3D12_HEAP_FLAG_NONE) return NotImplemented("CreateCommittedResource with heap flags");
-    if (heap->Type != D3D12_HEAP_TYPE_DEFAULT && heap->Type != D3D12_HEAP_TYPE_UPLOAD && heap->Type != D3D12_HEAP_TYPE_READBACK) return NotImplemented("a resource in a custom heap");
+    if (const HRESULT hr = CheckMemory(*heap); FAILED(hr)) return hr;
     return Guard([&] {
         Resource* resource = nullptr;
-        const HRESULT hr = Resource::Create(*this, *desc, {heap->Type}, state, clear != nullptr, &resource);
+        const HRESULT hr = Resource::Create(*this, *desc, {*heap}, state, clear != nullptr, &resource);
         return FAILED(hr) ? hr : Hand(resource, riid, result);
     });
 }
@@ -306,7 +320,7 @@ HRESULT Device::CreatePlacedResource(ID3D12Heap* heap, UINT64 offset, const D3D1
     if (!place || !desc) return E_INVALIDARG;
     return Guard([&] {
         Resource* resource = nullptr;
-        const HRESULT hr = Resource::Create(*this, *desc, {place->Desc().Properties.Type, place, offset}, state, clear != nullptr, &resource);
+        const HRESULT hr = Resource::Create(*this, *desc, {place->Desc().Properties, place, offset}, state, clear != nullptr, &resource);
         return FAILED(hr) ? hr : Hand(resource, riid, result);
     });
 }
@@ -389,9 +403,18 @@ HRESULT Device::GetDeviceRemovedReason() {
     return ToHresult(iv_call(IV_DEVICE_STATUS, &params));
 }
 
+// The three kinds of memory, described as a custom one. These are Direct3D's answers for a computer whose CPU and GPU share
+// their memory and see each other's changes, which CheckFeatureSupport says of us.
+D3D12_HEAP_PROPERTIES Device::CustomHeap(D3D12_HEAP_TYPE type) {
+    if (type != D3D12_HEAP_TYPE_DEFAULT && type != D3D12_HEAP_TYPE_UPLOAD && type != D3D12_HEAP_TYPE_READBACK) {
+        Log(LogLevel::kError, "GetCustomHeapProperties for something that is not one of the three normal types");
+        return {};
+    }
+    return {D3D12_HEAP_TYPE_CUSTOM, type == D3D12_HEAP_TYPE_DEFAULT ? D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE : D3D12_CPU_PAGE_PROPERTY_WRITE_BACK, D3D12_MEMORY_POOL_L0, 1, 1};
+}
+
 // ---- What does not work yet ----
 
-D3D12_HEAP_PROPERTIES Device::CustomHeap() { NotImplemented("ID3D12Device::GetCustomHeapProperties"); return {}; }
 HRESULT Device::CreateReservedResource(const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**) { return NotImplemented("ID3D12Device::CreateReservedResource"); }
 HRESULT Device::CreateSharedHandle(ID3D12DeviceChild*, const SECURITY_ATTRIBUTES*, DWORD, LPCWSTR, HANDLE*) { return NotImplemented("ID3D12Device::CreateSharedHandle"); }
 HRESULT Device::OpenSharedHandle(HANDLE, REFIID, void**) { return NotImplemented("ID3D12Device::OpenSharedHandle"); }

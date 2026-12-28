@@ -453,6 +453,8 @@ void TestFeatures(Lab& lab) {
     barriers.EnhancedBarriersSupported = 77;
     Expect(Ask(lab.device, D3D12_FEATURE_D3D12_OPTIONS12, barriers) == S_OK && (barriers.EnhancedBarriersSupported == TRUE || barriers.EnhancedBarriersSupported == FALSE), "a newer question gets a clear answer");
     Expect(lab.device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS12, &barriers, 4) == E_INVALIDARG, "a question with the wrong size");
+    int tight = 77;  // 54: whether small resources can lie closer together. mingw-w64 does not know its name yet
+    Expect(lab.device->CheckFeatureSupport(static_cast<D3D12_FEATURE>(54), &tight, sizeof tight) == S_OK && (tight == 0 || tight == 1), "whether small resources can lie closer together");
 }
 
 struct Wave { uint32_t first, lane, lanes, sum, before, largest, all_odd, any_odd, votes, count, mixed, last; };
@@ -639,6 +641,65 @@ void TestLibraryFile(Lab& lab, const Bytes& file) {
     Expect(cached(draw, old) == static_cast<HRESULT>(0x887e0002) && !none, "and when it comes from another version, the program hears that");  // D3D12_ERROR_DRIVER_VERSION_MISMATCH
 }
 
+// ---- Custom memory ----
+
+// Memory that the program describes by itself: what the CPU may do with it, and in which pool it is.
+void TestCustomMemory(Lab& lab) {
+    ID3D12Device* device = lab.device;
+    const auto same = [&](D3D12_HEAP_TYPE type, D3D12_CPU_PAGE_PROPERTY cpu) {
+        const D3D12_HEAP_PROPERTIES p = device->GetCustomHeapProperties(0, type);
+        return p.Type == D3D12_HEAP_TYPE_CUSTOM && p.MemoryPoolPreference == D3D12_MEMORY_POOL_L0 && p.CPUPageProperty == cpu;
+    };
+    Expect(same(D3D12_HEAP_TYPE_DEFAULT, D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE) && same(D3D12_HEAP_TYPE_UPLOAD, D3D12_CPU_PAGE_PROPERTY_WRITE_BACK) &&
+           same(D3D12_HEAP_TYPE_READBACK, D3D12_CPU_PAGE_PROPERTY_WRITE_BACK), "the normal kinds of memory, described as custom ones");
+
+    const auto custom = [](D3D12_CPU_PAGE_PROPERTY cpu, D3D12_MEMORY_POOL pool) { return D3D12_HEAP_PROPERTIES{D3D12_HEAP_TYPE_CUSTOM, cpu, pool, 1, 1}; };
+    const auto heap = [&](const D3D12_HEAP_PROPERTIES& memory, ComPtr<ID3D12Heap>& result) {
+        D3D12_HEAP_DESC desc = {};
+        desc.SizeInBytes = 4 * kUnit;
+        desc.Properties = memory;
+        return device->CreateHeap(&desc, IID_PPV_ARGS(result.ReleaseAndGetAddressOf()));
+    };
+    ComPtr<ID3D12Heap> hidden, open, none;
+    Need(heap(custom(D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE, D3D12_MEMORY_POOL_L0), hidden), "a custom heap for the GPU");
+    Need(heap(custom(D3D12_CPU_PAGE_PROPERTY_WRITE_BACK, D3D12_MEMORY_POOL_L0), open), "a custom heap for both");
+    Expect(heap(custom(D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE, D3D12_MEMORY_POOL_L1), none) == E_INVALIDARG && heap(custom(D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_MEMORY_POOL_L0), none) == E_INVALIDARG &&
+           heap(custom(D3D12_CPU_PAGE_PROPERTY_WRITE_BACK, D3D12_MEMORY_POOL_UNKNOWN), none) == E_INVALIDARG && !none, "the memory of a graphics card does not exist here, and nothing may be left open");
+
+    // The CPU writes numbers, the GPU copies them to memory that only it can use and back, and the CPU reads them. Such memory
+    // has no fixed state, unlike that for uploads, so one buffer can be both ends.
+    constexpr UINT kCount = 4096;
+    const auto both = Place(device, open.Get(), kUnit, BufferDesc(kCount * 8)), distant = Place(device, hidden.Get(), 0, BufferDesc(kCount * 4));
+    uint32_t* numbers = nullptr;
+    Need(both->Map(0, nullptr, reinterpret_cast<void**>(&numbers)), "Map");
+    const Numbers wish = Noise(kCount, 99);
+    std::copy(wish.begin(), wish.end(), numbers);
+    std::fill_n(numbers + kCount, kCount, 0u);
+    const auto turn = [&](ID3D12Resource* resource, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+        D3D12_RESOURCE_BARRIER barrier = {};
+        barrier.Transition = {resource, 0, before, after};
+        lab.list->ResourceBarrier(1, &barrier);
+    };
+    lab.Do([&] {
+        lab.list->CopyBufferRegion(distant.Get(), 0, both.Get(), 0, kCount * 4);
+        turn(distant.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        turn(both.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+        lab.list->CopyBufferRegion(both.Get(), kCount * 4, distant.Get(), 0, kCount * 4);
+    });
+    Expect(std::equal(wish.begin(), wish.end(), numbers + kCount), "numbers go through both kinds of custom memory");
+    Expect(distant->Map(0, nullptr, nullptr) == E_INVALIDARG, "the CPU cannot use the memory of the GPU");
+
+    ComPtr<ID3D12Resource> texture;
+    Expect(TryPlace(device, hidden.Get(), kUnit, TextureDesc(64, 64), kCommon, texture) == S_OK && texture, "a texture in a custom heap");
+    D3D12_HEAP_PROPERTIES told = {};
+    D3D12_HEAP_FLAGS flags = {};
+    Expect(both->GetHeapProperties(&told, &flags) == S_OK && told.Type == D3D12_HEAP_TYPE_CUSTOM && told.CPUPageProperty == D3D12_CPU_PAGE_PROPERTY_WRITE_BACK &&
+           told.MemoryPoolPreference == D3D12_MEMORY_POOL_L0, "a buffer knows what memory it is in");
+
+    D3D12_FEATURE_DATA_SHADER_CACHE cache = {};
+    Expect(Ask(device, D3D12_FEATURE_SHADER_CACHE, cache) == S_OK && cache.SupportFlags & D3D12_SHADER_CACHE_SUPPORT_SINGLE_PSO && cache.SupportFlags & D3D12_SHADER_CACHE_SUPPORT_LIBRARY, "pipelines can be saved, alone and in libraries");
+}
+
 // ---- Mistakes ----
 
 void TestMistakes(Lab& lab) {
@@ -646,7 +707,7 @@ void TestMistakes(Lab& lab) {
     ComPtr<ID3D12Heap> no_heap;
     Expect(TryHeap(device, 0, D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_FLAG_NONE, no_heap) == E_INVALIDARG && !no_heap, "a heap without a size");
     Expect(TryHeap(device, kUnit, D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_FLAG_NONE, no_heap, 1000) == E_INVALIDARG && !no_heap, "a heap with a wrong alignment");
-    Expect(TryHeap(device, kUnit, D3D12_HEAP_TYPE_CUSTOM, D3D12_HEAP_FLAG_NONE, no_heap) == E_NOTIMPL && !no_heap, "a custom heap says it is missing");
+    Expect(TryHeap(device, kUnit, D3D12_HEAP_TYPE_CUSTOM, D3D12_HEAP_FLAG_NONE, no_heap) == E_INVALIDARG && !no_heap, "a custom heap that does not say what it is");
     Expect(TryHeap(device, kUnit, D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_FLAG_SHARED, no_heap) == E_NOTIMPL && !no_heap, "a shared heap says it is missing");
     const auto heap = MakeHeap(device, 4 * kUnit), upload = MakeHeap(device, 4 * kUnit, D3D12_HEAP_TYPE_UPLOAD);
     const auto textures = MakeHeap(device, 64 * kUnit, D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES), targets = MakeHeap(device, 64 * kUnit, D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES);
@@ -691,6 +752,7 @@ int main() {
         TestInterfaces(*lab);
         TestFeatures(*lab);
         TestWaves(*lab);
+        TestCustomMemory(*lab);
         TestMistakes(*lab);
     }
     setup.Finish();

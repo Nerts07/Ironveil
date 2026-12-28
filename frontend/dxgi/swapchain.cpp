@@ -32,7 +32,9 @@ uint64_t NumberOf(HWND window) {
 #endif
 }
 
-constexpr UINT kKnownFlags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING | DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+constexpr UINT kFixedFlags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING | DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;  // stay as they were made
+// The last one matters only when a window switches to full screen, which SetFullscreenState refuses.
+constexpr UINT kKnownFlags = kFixedFlags | DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
 
 HRESULT CheckDesc(const DXGI_SWAP_CHAIN_DESC1& desc) {
     if (desc.SwapEffect != DXGI_SWAP_EFFECT_FLIP_DISCARD && desc.SwapEffect != DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL) return DXGI_ERROR_INVALID_CALL;  // a rule of Direct3D 12
@@ -134,7 +136,7 @@ HRESULT SwapChain::ResizeBuffers(UINT count, UINT width, UINT height, DXGI_FORMA
     if (format != DXGI_FORMAT_UNKNOWN) desc.Format = format;
     desc.Width = width;
     desc.Height = height;
-    if (flags != desc.Flags && !(flags & ~kKnownFlags)) return DXGI_ERROR_INVALID_CALL;  // these two stay as they were made
+    if ((flags ^ desc.Flags) & kFixedFlags) return DXGI_ERROR_INVALID_CALL;
     desc.Flags = flags;
     if (const HRESULT hr = FillSize(window_, desc); FAILED(hr)) return hr;
     if (const HRESULT hr = CheckDesc(desc); FAILED(hr)) return hr;

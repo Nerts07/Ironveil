@@ -191,9 +191,9 @@ const std::vector<Plan>& Plans() {
         {PLAN(R16G16_FLOAT, R16G16_TYPELESS), 'f', {16, 16}}, {PLAN(R16G16_UNORM, R16G16_TYPELESS), 'n', {16, 16}}, {PLAN(R16G16_SNORM, R16G16_TYPELESS), 's', {16, 16}}, {PLAN(R16G16_UINT, R16G16_TYPELESS), 'u', {16, 16}}, {PLAN(R16G16_SINT, R16G16_TYPELESS), 'i', {16, 16}},
         {PLAN(R32_FLOAT, R32_TYPELESS), 'f', {32}}, {PLAN(R32_UINT, R32_TYPELESS), 'u', {32}}, {PLAN(R32_SINT, R32_TYPELESS), 'i', {32}},
         {PLAN(R8G8_UNORM, R8G8_TYPELESS), 'n', {8, 8}}, {PLAN(R8G8_SNORM, R8G8_TYPELESS), 's', {8, 8}}, {PLAN(R8G8_UINT, R8G8_TYPELESS), 'u', {8, 8}}, {PLAN(R8G8_SINT, R8G8_TYPELESS), 'i', {8, 8}},
-        {PLAN(R16_FLOAT, R16_TYPELESS), 'f', {16}, false, false, true, true, false}, {PLAN(R16_UNORM, R16_TYPELESS), 'n', {16}, false, false, true, true, false}, {PLAN(R16_SNORM, R16_TYPELESS), 's', {16}, false, false, true, true, false},
-        {PLAN(R16_UINT, R16_TYPELESS), 'u', {16}, false, false, true, true, false}, {PLAN(R16_SINT, R16_TYPELESS), 'i', {16}, false, false, true, true, false},
-        {PLAN(R8_UNORM, R8_TYPELESS), 'n', {8}, false, false, true, true, false}, {PLAN(R8_SNORM, R8_TYPELESS), 's', {8}, false, false, true, true, false}, {PLAN(R8_UINT, R8_TYPELESS), 'u', {8}, false, false, true, true, false}, {PLAN(R8_SINT, R8_TYPELESS), 'i', {8}, false, false, true, true, false},
+        {PLAN(R16_FLOAT, R16_TYPELESS), 'f', {16}}, {PLAN(R16_UNORM, R16_TYPELESS), 'n', {16}}, {PLAN(R16_SNORM, R16_TYPELESS), 's', {16}},
+        {PLAN(R16_UINT, R16_TYPELESS), 'u', {16}}, {PLAN(R16_SINT, R16_TYPELESS), 'i', {16}},
+        {PLAN(R8_UNORM, R8_TYPELESS), 'n', {8}}, {PLAN(R8_SNORM, R8_TYPELESS), 's', {8}}, {PLAN(R8_UINT, R8_TYPELESS), 'u', {8}}, {PLAN(R8_SINT, R8_TYPELESS), 'i', {8}},
         {PLAN(B8G8R8A8_UNORM, B8G8R8A8_TYPELESS), 'n', {8, 8, 8, 8}, true, false, true, false}, {PLAN(B8G8R8A8_UNORM_SRGB, B8G8R8A8_TYPELESS), 'n', {8, 8, 8, 8}, true, true, true, false, false},
     };
 #undef PLAN
@@ -1147,10 +1147,17 @@ void TestSamples(Basics& t) {
         const std::string name = to_string(samples) + " samples";
         D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS levels = {kColor, samples, {}, 0};
         Need(t.device->CheckFeatureSupport(D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &levels, sizeof levels), "CheckFeatureSupport");
-        auto desc = Texture(kColor, 40, 40, 2, 1, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+        // With 4 samples, the textures have no type, and only their views say what they are. Unity makes its targets like that.
+        const auto stored = samples == 4 ? DXGI_FORMAT_R8G8B8A8_TYPELESS : kColor;
+        const auto can = [&](DXGI_FORMAT format) {
+            D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS some = {format, samples, {}, 0};
+            return SUCCEEDED(t.device->CheckFeatureSupport(D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &some, sizeof some)) && some.NumQualityLevels;
+        };
+        Expect(can(DXGI_FORMAT_R8G8B8A8_TYPELESS) && can(DXGI_FORMAT_R16G16B16A16_TYPELESS) && can(DXGI_FORMAT_R32_TYPELESS) && can(DXGI_FORMAT_R32G8X24_TYPELESS) && !can(DXGI_FORMAT_BC1_TYPELESS), name + ": also for textures without a type");
+        auto desc = Texture(stored, 40, 40, 2, 1, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
         desc.SampleDesc.Count = samples;
         const auto target = t.Make(desc, kTargetState);
-        const auto flat = t.Make(Texture(kColor, 40, 40, 2, 1, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET), D3D12_RESOURCE_STATE_RESOLVE_DEST);
+        const auto flat = t.Make(Texture(stored, 40, 40, 2, 1, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET), D3D12_RESOURCE_STATE_RESOLVE_DEST);
         desc.Format = DXGI_FORMAT_D32_FLOAT;
         desc.DepthOrArraySize = 1;
         desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
@@ -1278,6 +1285,57 @@ void TestVertexData(Basics& t) {
         wrong += Compare(plan, t.lab.Get<std::array<uint32_t, 4>>(notes.Get(), 30), sample.seen);
     }
     Expect(wrong.empty(), "vertex shaders read values in " + to_string(plans.size()) + " formats" + wrong);
+
+    // Other distances between the vertices. With 0 they all read the same value, which is how programs fill in what a mesh does
+    // not have. A buffer also need not begin at a multiple of 4 bytes when its values are smaller.
+    {
+        const auto numbers = t.lab.Buffer([] { Bytes b(4096); for (size_t i = 0; i < b.size(); ++i) b[i] = static_cast<uint8_t>(i * 7 + i / 256); return b; }());
+        const auto byte = [](UINT i) { return static_cast<uint32_t>(static_cast<uint8_t>(i * 7 + i / 256)); };
+        const D3D12_INPUT_ELEMENT_DESC whole = {"VALUE", 0, DXGI_FORMAT_R8_UINT, 2, 1, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0};
+        const auto with = pipeline("value_uint_vs", whole, "for other distances");
+        std::string bad;
+        for (const auto& [stride, start] : {std::pair{0u, 0u}, std::pair{0u, 5u}, std::pair{1u, 0u}, std::pair{3u, 0u}, std::pair{7u, 2u}, std::pair{12u, 1u}, std::pair{0u, 64u}}) {
+            const D3D12_VERTEX_BUFFER_VIEW view = {numbers->GetGPUVirtualAddress() + start, stride ? 1024u : 16u, stride};
+            t.lab.Do([&] {
+                t.Start(with.Get(), 0, &depth_view);
+                t.list->SetGraphicsRootUnorderedAccessView(5, notes->GetGPUVirtualAddress());
+                t.list->SetGraphicsRoot32BitConstant(0, 30, 0);
+                t.list->IASetVertexBuffers(2, 1, &view);
+                t.list->DrawInstanced(30, 1, 0, 0);
+            });
+            const auto got = t.lab.Get<std::array<uint32_t, 4>>(notes.Get(), 30);
+            for (UINT i = 0; i < 30; ++i)
+                if (got[i][0] != byte(start + 1 + i * stride)) { bad += " stride " + to_string(stride) + " from " + to_string(start) + ": vertex " + to_string(i) + " reads " + to_string(got[i][0]) + " and not " + to_string(byte(start + 1 + i * stride)); break; }
+        }
+        Expect(bad.empty(), "vertex buffers with a distance of 0, or of any other number of bytes" + bad);
+    }
+
+    // A slot without a buffer: all vertices read zeros, also after another draw had one there. Whether a part that the format
+    // does not have is 0 or 1 then, implementations do not agree.
+    {
+        const Numbers numbers = Noise(120, 77);
+        const auto buffer = t.lab.Buffer(numbers);
+        const D3D12_VERTEX_BUFFER_VIEW view = {buffer->GetGPUVirtualAddress(), 480, 16}, nothing = {};
+        std::string bad;
+        for (const DXGI_FORMAT format : {DXGI_FORMAT_R32G32B32A32_UINT, DXGI_FORMAT_R8_UINT}) {
+            const D3D12_INPUT_ELEMENT_DESC element = {"VALUE", 0, format, 2, 2032, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0};
+            const auto with = pipeline("value_uint_vs", element, "for a slot without a buffer");
+            for (const int before : {0, 1, 2}) {  // nothing was there, or a buffer was taken away without or with a draw
+                t.lab.Do([&] {
+                    t.Start(with.Get(), 0, &depth_view);
+                    t.list->SetGraphicsRootUnorderedAccessView(5, notes->GetGPUVirtualAddress());
+                    t.list->SetGraphicsRoot32BitConstant(0, 30, 0);
+                    if (before) t.list->IASetVertexBuffers(2, 1, &view);
+                    if (before == 2) t.list->DrawInstanced(1, 1, 0, 0);
+                    if (before) t.list->IASetVertexBuffers(2, 1, &nothing);
+                    t.list->DrawInstanced(30, 1, 0, 0);
+                });
+                for (const auto& got : t.lab.Get<std::array<uint32_t, 4>>(notes.Get(), 30))
+                    if (got[0] || got[1] || got[2] || got[3] > (format == DXGI_FORMAT_R8_UINT ? 1u : 0u)) { bad += " case " + to_string(before) + " format " + to_string(static_cast<int>(format)) + " reads " + to_string(got[0]) + " " + to_string(got[3]); break; }
+            }
+        }
+        Expect(bad.empty(), "a vertex slot without a buffer gives zeros" + bad);
+    }
 
     // Data that belongs to instances. Every value is used by one, by two or by all of them.
     std::vector<std::array<uint32_t, 4>> values;

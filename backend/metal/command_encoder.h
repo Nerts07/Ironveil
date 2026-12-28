@@ -74,7 +74,8 @@ private:
     Ready Prepare(bool with_arguments = true);  // without, when each command brings its own
     static iv_status ToStatus(Ready ready);
     MTL::PrimitiveType Primitive() const;
-    void SetVerticesForGeometry(const Pipeline& pipeline);
+    void SetVerticesForGeometry(const Pipeline& pipeline, bool changed);
+    const MTL::Buffer* VerticesOf(const iv_cmd_set_vertex_buffer& vertices) const;
     MTL::IndexType IndexType() const;
     iv_status Draw(const iv_cmd_draw& draw);
     iv_status DrawIndexed(const iv_cmd_draw_indexed& draw);
@@ -147,6 +148,7 @@ private:
     Targets pass_targets_ = {};
     Place pass_depth_;
     State set_;                   // what the current pass has
+    std::array<iv_cmd_set_vertex_buffer, 16> slots_ = {};  // and in its vertex buffer slots, which stay when the pipeline changes
 
     MTL::ComputeCommandEncoder* compute_ = nullptr;
     MTL::ComputePipelineState* compute_pipeline_ = nullptr;  // what the current calculations have

@@ -1,10 +1,25 @@
 #include "factory.h"
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
 #include "../common/bridge_object.h"
 #include "../d3d12/command_list.h"
 #include "swapchain.h"
 
 namespace ironveil {
+namespace {
+uint64_t AllMemory() {
+#ifdef _WIN32
+    MEMORYSTATUSEX status = {};
+    status.dwLength = sizeof status;
+    return GlobalMemoryStatusEx(&status) ? status.ullTotalPhys : 0;
+#else
+    return static_cast<uint64_t>(sysconf(_SC_PHYS_PAGES)) * static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+#endif
+}
+}  // namespace
 
 HRESULT Adapter::Create(Factory& factory, Adapter** result) {
     iv_device_create_params params = {};
@@ -18,6 +33,8 @@ HRESULT Adapter::Create(Factory& factory, Adapter** result) {
     // Apple's GPU shares the memory of the CPU and has none of its own. But programs judge a GPU by this number, and
     // choose poor textures when it is small, so give the amount that the GPU may use.
     desc.DedicatedVideoMemory = static_cast<SIZE_T>(params.memory_size);
+    // Some programs, such as Unity, read this one instead when CPU and GPU share their memory. Windows says half of all memory.
+    desc.SharedSystemMemory = static_cast<SIZE_T>(AllMemory() / 2);
     desc.AdapterLuid = {static_cast<DWORD>(params.adapter_id), static_cast<LONG>(params.adapter_id >> 32)};
     *result = adapter;
     return S_OK;

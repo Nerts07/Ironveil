@@ -137,7 +137,11 @@ iv_status CreateDevice(iv_device_create_params& params) {
     const auto set = Own(MTL::ResidencySetDescriptor::alloc()->init());
     NS::Error* error = nullptr;
     device->resident = Own(device->metal->newResidencySet(set.get(), &error));
-    if (!device->resident) return IV_ERROR_FAILED;
+    // Twice as much as a vertex can have, wherever in it a value starts. Metal fills new shared memory with zeros.
+    device->zeros = Own(device->metal->newBuffer(4096, MTL::ResourceStorageModeShared));
+    if (!device->resident || !device->zeros) return IV_ERROR_FAILED;
+    device->resident->addAllocation(device->zeros.get());
+    device->resident_changed = true;
     params.adapter_id = device->metal->registryID();
     params.memory_size = device->metal->recommendedMaxWorkingSetSize();
     strlcpy(params.name, device->metal->name()->utf8String(), sizeof params.name);

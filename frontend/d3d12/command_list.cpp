@@ -266,7 +266,6 @@ void CommandList::IASetVertexBuffers(UINT first, UINT count, const D3D12_VERTEX_
             const D3D12_VERTEX_BUFFER_VIEW& view = views[i];
             const auto place = Parent().Buffers().Find(view.BufferLocation, view.SizeInBytes);
             if (!place.handle) return Fail(E_INVALIDARG, "IASetVertexBuffers outside of a buffer");
-            if (!view.StrideInBytes || view.StrideInBytes % 4 || place.offset % 4) return Missing("IASetVertexBuffers with a stride of 0 or no multiple of 4");
             command.buffer = place.handle;
             command.offset = place.offset;
             command.stride = view.StrideInBytes;

@@ -18,16 +18,33 @@ UINT16 FullChain(const D3D12_RESOURCE_DESC& desc) { return static_cast<UINT16>(s
 
 // ---- Heaps ----
 
+HRESULT CheckMemory(const D3D12_HEAP_PROPERTIES& memory) {
+    switch (memory.Type) {
+    case D3D12_HEAP_TYPE_DEFAULT:
+    case D3D12_HEAP_TYPE_UPLOAD:
+    case D3D12_HEAP_TYPE_READBACK: return S_OK;
+    case D3D12_HEAP_TYPE_CUSTOM: {
+        const D3D12_CPU_PAGE_PROPERTY cpu = memory.CPUPageProperty;
+        const bool known = cpu == D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE || cpu == D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE || cpu == D3D12_CPU_PAGE_PROPERTY_WRITE_BACK;
+        return known && memory.MemoryPoolPreference == D3D12_MEMORY_POOL_L0 ? S_OK : E_INVALIDARG;  // L1 is only for graphics cards
+    }
+    default: return NotImplemented("a heap of another type");
+    }
+}
+
+bool CpuCanUse(const D3D12_HEAP_PROPERTIES& memory) {
+    return memory.Type == D3D12_HEAP_TYPE_CUSTOM ? memory.CPUPageProperty != D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE : memory.Type != D3D12_HEAP_TYPE_DEFAULT;
+}
+
 HRESULT Heap::Create(Device& device, const D3D12_HEAP_DESC& wish, Heap** result) {
     D3D12_HEAP_DESC desc = wish;
-    const D3D12_HEAP_TYPE type = desc.Properties.Type;
-    if (type != D3D12_HEAP_TYPE_DEFAULT && type != D3D12_HEAP_TYPE_UPLOAD && type != D3D12_HEAP_TYPE_READBACK) return NotImplemented("a custom heap");
+    if (const HRESULT hr = CheckMemory(desc.Properties); FAILED(hr)) return hr;
     if (!desc.Alignment) desc.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
     if (!desc.SizeInBytes || (desc.Alignment != D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT && desc.Alignment != D3D12_DEFAULT_MSAA_RESOURCE_PLACEMENT_ALIGNMENT)) return E_INVALIDARG;
     // These say what will not be in the heap. The last one only says that the program does not need zeros.
     constexpr auto kKnown = D3D12_HEAP_FLAG_DENY_BUFFERS | D3D12_HEAP_FLAG_DENY_RT_DS_TEXTURES | D3D12_HEAP_FLAG_DENY_NON_RT_DS_TEXTURES | D3D12_HEAP_FLAG_CREATE_NOT_ZEROED;
     if (desc.Flags & ~kKnown) return NotImplemented("a heap for shared or special use");
-    iv_heap_create_params params = {device.Handle(), desc.SizeInBytes, type == D3D12_HEAP_TYPE_DEFAULT ? uint32_t{IV_MEMORY_GPU} : uint32_t{IV_MEMORY_SHARED}, 0, 0};
+    iv_heap_create_params params = {device.Handle(), desc.SizeInBytes, CpuCanUse(desc.Properties) ? uint32_t{IV_MEMORY_SHARED} : uint32_t{IV_MEMORY_GPU}, 0, 0};
     if (const iv_status status = iv_call(IV_HEAP_CREATE, &params); status != IV_OK) return ToHresult(status);
     BridgeObject handle(params.heap);
     *result = new Heap(device, desc, std::move(handle));
@@ -39,7 +56,8 @@ HRESULT Heap::Create(Device& device, const D3D12_HEAP_DESC& wish, Heap** result)
 HRESULT Resource::Create(Device& device, const D3D12_RESOURCE_DESC& desc, const Place& place, D3D12_RESOURCE_STATES state, bool has_clear, Resource** result) {
     const bool buffer = desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
     if (!desc.Width || !desc.Height || !desc.DepthOrArraySize || !desc.SampleDesc.Count) return E_INVALIDARG;
-    if (!buffer && place.type != D3D12_HEAP_TYPE_DEFAULT) return E_INVALIDARG;  // textures cannot be in memory that the CPU maps
+    if (!buffer && CpuCanUse(place.memory))  // textures cannot be in memory for uploads. Direct3D allows it in a custom heap
+        return place.memory.Type == D3D12_HEAP_TYPE_CUSTOM ? NotImplemented("a texture in memory that the CPU can use") : E_INVALIDARG;
     if (place.heap) {
         const D3D12_HEAP_FLAGS flags = place.heap->Desc().Flags;
         const bool target = desc.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
@@ -59,17 +77,18 @@ HRESULT Resource::CreateBuffer(Device& device, const D3D12_RESOURCE_DESC& desc, 
     if (desc.Height != 1 || desc.DepthOrArraySize != 1 || desc.MipLevels != 1 || desc.SampleDesc.Count != 1 || desc.Format != DXGI_FORMAT_UNKNOWN ||
         desc.Layout != D3D12_TEXTURE_LAYOUT_ROW_MAJOR || has_clear)
         return E_INVALIDARG;
-    if ((place.type == D3D12_HEAP_TYPE_UPLOAD && state != D3D12_RESOURCE_STATE_GENERIC_READ) || (place.type == D3D12_HEAP_TYPE_READBACK && state != D3D12_RESOURCE_STATE_COPY_DEST))
+    const D3D12_HEAP_TYPE type = place.memory.Type;
+    if ((type == D3D12_HEAP_TYPE_UPLOAD && state != D3D12_RESOURCE_STATE_GENERIC_READ) || (type == D3D12_HEAP_TYPE_READBACK && state != D3D12_RESOURCE_STATE_COPY_DEST))
         return E_INVALIDARG;  // the state of such memory is fixed
     if (desc.Flags & ~D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) return NotImplemented("a buffer for special uses");
-    if (desc.Flags && place.type != D3D12_HEAP_TYPE_DEFAULT) return E_INVALIDARG;  // shaders cannot write to memory that the CPU maps
+    if (desc.Flags && (type == D3D12_HEAP_TYPE_UPLOAD || type == D3D12_HEAP_TYPE_READBACK)) return E_INVALIDARG;  // shaders cannot write there
 
     iv_buffer_create_params params = {};
     params.device = device.Handle();
     params.heap = place.heap ? place.heap->Handle() : 0;
     params.heap_offset = place.offset;
     params.size = desc.Width;
-    params.memory = place.type == D3D12_HEAP_TYPE_DEFAULT ? IV_MEMORY_GPU : IV_MEMORY_SHARED;
+    params.memory = CpuCanUse(place.memory) ? IV_MEMORY_SHARED : IV_MEMORY_GPU;
     if (const iv_status status = iv_call(IV_BUFFER_CREATE, &params); status != IV_OK) return ToHresult(status);
     BridgeObject handle(params.buffer);
     ComPtr<Resource> resource;
@@ -177,13 +196,13 @@ Resource::~Resource() {
 }
 
 HRESULT Resource::Map(UINT subresource, const D3D12_RANGE*, void** data) {
-    if (subresource != 0 || !cpu_address_) return E_INVALIDARG;  // only memory in an upload or readback heap can be mapped
+    if (subresource != 0 || !cpu_address_) return E_INVALIDARG;  // only memory that the CPU can use
     if (data) *data = cpu_address_;
     return S_OK;
 }
 
 HRESULT Resource::GetHeapProperties(D3D12_HEAP_PROPERTIES* properties, D3D12_HEAP_FLAGS* flags) {
-    if (properties) *properties = {type_, D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_MEMORY_POOL_UNKNOWN, 1, 1};
+    if (properties) *properties = {memory_.Type, memory_.CPUPageProperty, memory_.MemoryPoolPreference, 1, 1};
     if (flags) *flags = heap_ ? heap_->Desc().Flags : D3D12_HEAP_FLAG_NONE;
     return S_OK;
 }

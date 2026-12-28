@@ -67,10 +67,10 @@ public:
     void STDMETHODCALLTYPE CopyDescriptorsSimple(UINT count, D3D12_CPU_DESCRIPTOR_HANDLE to, D3D12_CPU_DESCRIPTOR_HANDLE from, D3D12_DESCRIPTOR_HEAP_TYPE type) override;
 #ifdef _WIN32  // see IRONVEIL_RETURNS_STRUCT
     D3D12_RESOURCE_ALLOCATION_INFO* STDMETHODCALLTYPE GetResourceAllocationInfo(D3D12_RESOURCE_ALLOCATION_INFO* result, UINT, UINT count, const D3D12_RESOURCE_DESC* descs) override { *result = AllocationInfo(count, descs); return result; }
-    D3D12_HEAP_PROPERTIES* STDMETHODCALLTYPE GetCustomHeapProperties(D3D12_HEAP_PROPERTIES* result, UINT, D3D12_HEAP_TYPE) override { *result = CustomHeap(); return result; }
+    D3D12_HEAP_PROPERTIES* STDMETHODCALLTYPE GetCustomHeapProperties(D3D12_HEAP_PROPERTIES* result, UINT, D3D12_HEAP_TYPE type) override { *result = CustomHeap(type); return result; }
 #else
     D3D12_RESOURCE_ALLOCATION_INFO STDMETHODCALLTYPE GetResourceAllocationInfo(UINT, UINT count, const D3D12_RESOURCE_DESC* descs) override { return AllocationInfo(count, descs); }
-    D3D12_HEAP_PROPERTIES STDMETHODCALLTYPE GetCustomHeapProperties(UINT, D3D12_HEAP_TYPE) override { return CustomHeap(); }
+    D3D12_HEAP_PROPERTIES STDMETHODCALLTYPE GetCustomHeapProperties(UINT, D3D12_HEAP_TYPE type) override { return CustomHeap(type); }
 #endif
     HRESULT STDMETHODCALLTYPE CreateCommittedResource(const D3D12_HEAP_PROPERTIES* heap, D3D12_HEAP_FLAGS flags, const D3D12_RESOURCE_DESC* desc,
                                                       D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear, REFIID riid, void** result) override;
@@ -106,7 +106,7 @@ private:
     ~Device() override;
     D3D12_RESOURCE_ALLOCATION_INFO AllocationInfo(UINT count, const D3D12_RESOURCE_DESC* descs);
     HRESULT SetResident(UINT count, ID3D12Pageable* const* objects, bool resident);
-    static D3D12_HEAP_PROPERTIES CustomHeap();
+    static D3D12_HEAP_PROPERTIES CustomHeap(D3D12_HEAP_TYPE type);
 
     BridgeObject handle_;
     LUID luid_;

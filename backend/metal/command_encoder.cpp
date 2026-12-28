@@ -105,7 +105,9 @@ iv_status Encoder::Command(const iv_cmd_header& header, const uint8_t* data) {
     case IV_CMD_SET_VERTEX_BUFFER:
         return As<iv_cmd_set_vertex_buffer>(header, data, [&](const auto& c) {
             if (c.slot >= std::size(state_.vertices) || (c.buffer && !Get<Buffer>(c.buffer))) return IV_ERROR_INVALID;
-            state_.vertices[c.slot] = c;
+            auto& slot = state_.vertices[c.slot] = c;
+            slot.header = {};  // so that two of them are the same when they do the same
+            slot.slot = 0;
             return IV_OK;
         });
     case IV_CMD_SET_INDEX_BUFFER:
@@ -200,9 +202,6 @@ Encoder::Ready Encoder::Prepare(bool with_arguments) {
     const iv_cmd_set_viewport& view = state_.viewport;
     if (left >= right || top >= bottom || !(view.width > 0) || !(view.height > 0)) return Ready::kNothingToDraw;
 
-    for (uint32_t slot = 0; slot < std::size(state_.vertices); ++slot)
-        if (pipeline->vertex_slots >> slot & 1 && !state_.vertices[slot].buffer) return Ready::kInvalid;
-
     if (pass_ && (pass_targets_ != targets || pass_depth_ != depth)) EndPass();
     // The shaders may read any other texture through a descriptor, so clears of those cannot wait any longer.
     const auto other = [&] { return std::find_if(clears_.begin(), clears_.end(), [&](const Clear& c) { return c.place != depth && std::find(targets.begin(), targets.end(), c.place) == targets.end(); }); };
@@ -222,9 +221,7 @@ Encoder::Ready Encoder::Prepare(bool with_arguments) {
         if (old ? old->fill != pipeline->fill : pipeline->fill != MTL::TriangleFillModeFill) pass_->setTriangleFillMode(pipeline->fill);
         const auto bias = [](const Pipeline* p) { return p ? std::array{p->depth_bias, p->depth_bias_slope, p->depth_bias_clamp} : std::array<float, 3>{}; };
         if (bias(old) != bias(pipeline)) pass_->setDepthBias(pipeline->depth_bias, pipeline->depth_bias_slope, pipeline->depth_bias_clamp);
-        // Another pipeline may read other buffers, so give it all of them.
-        set_.arguments = {};
-        std::fill(std::begin(set_.vertices), std::end(set_.vertices), iv_cmd_set_vertex_buffer{});
+        set_.arguments = {};  // another pipeline may take them at another place
     }
     if (Changed(set_.viewport, view)) pass_->setViewport({view.x, view.y, view.width, view.height, view.min_depth, view.max_depth});
     if (Changed(set_.scissor, state_.scissor))
@@ -239,11 +236,12 @@ Encoder::Ready Encoder::Prepare(bool with_arguments) {
         if (pipeline->mesh_arguments) pass_->setMeshBytes(arguments.bytes, arguments.size, kIRArgumentBufferBindPoint);
         if (pipeline->pixel_arguments) pass_->setFragmentBytes(arguments.bytes, arguments.size, kIRArgumentBufferBindPoint);
     }
-    if (pipeline->geometry) SetVerticesForGeometry(*pipeline);
+    if (pipeline->geometry) SetVerticesForGeometry(*pipeline, set_.pipeline != pipeline);
     for (uint32_t slot = 0; slot < std::size(state_.vertices) && !pipeline->geometry; ++slot) {
         const auto& vertices = state_.vertices[slot];
-        if (pipeline->vertex_slots >> slot & 1 && Changed(set_.vertices[slot], vertices))
-            pass_->setVertexBuffer(Get<Buffer>(vertices.buffer)->metal.get(), vertices.offset, vertices.stride, kIRVertexBufferBindPoint + slot);
+        if (!(pipeline->vertex_slots >> slot & 1) || !Changed(slots_[slot], vertices)) continue;
+        pass_->setVertexBuffer(VerticesOf(vertices), vertices.offset, vertices.stride, kIRVertexBufferBindPoint + slot);
+        slots_[slot] = vertices;
     }
     set_ = state_;
     if (!with_arguments) set_.arguments = {};
@@ -251,19 +249,23 @@ Encoder::Ready Encoder::Prepare(bool with_arguments) {
     return Ready::kYes;
 }
 
+// A slot may be empty. All vertices then read zeros, because its distance between vertices is 0, too.
+const MTL::Buffer* Encoder::VerticesOf(const iv_cmd_set_vertex_buffer& vertices) const {
+    return vertices.buffer ? Get<Buffer>(vertices.buffer)->metal.get() : device_.zeros.get();
+}
+
 // Before a geometry shader, the converter's code reads the vertices by itself. It takes a table of their addresses.
-void Encoder::SetVerticesForGeometry(const Pipeline& pipeline) {
-    bool changed = false;
+void Encoder::SetVerticesForGeometry(const Pipeline& pipeline, bool changed) {
     IRRuntimeVertexBuffers table = {};
     for (uint32_t slot = 0; slot < std::size(state_.vertices); ++slot) {
         if (!(pipeline.vertex_slots >> slot & 1)) continue;
         const auto& vertices = state_.vertices[slot];
-        const MTL::Buffer* buffer = Get<Buffer>(vertices.buffer)->metal.get();
+        const MTL::Buffer* buffer = VerticesOf(vertices);
         const uint64_t left = buffer->length() - std::min<uint64_t>(vertices.offset, buffer->length());
         table[slot] = {buffer->gpuAddress() + vertices.offset, static_cast<uint32_t>(std::min<uint64_t>(left, UINT32_MAX)), vertices.stride};
         changed |= Changed(set_.vertices[slot], vertices);
     }
-    if (changed) pass_->setObjectBytes(table, sizeof table, kIRVertexBufferBindPoint);
+    if (changed && pipeline.vertex_slots) pass_->setObjectBytes(table, sizeof table, kIRVertexBufferBindPoint);
 }
 
 iv_status Encoder::ToStatus(Ready ready) {
@@ -626,6 +628,9 @@ void Encoder::StartPass(const Targets& targets, const Place& depth) {
     pass_targets_ = targets;
     pass_depth_ = depth;
     set_ = {};  // a new pass knows nothing of the one before
+    iv_cmd_set_vertex_buffer unknown = {};
+    unknown.slot = UINT32_MAX;
+    slots_.fill(unknown);  // not the same as empty, which gives zeros
     set_.blend = {};  // Metal begins with zeros, and Direct3D with ones
 }
 

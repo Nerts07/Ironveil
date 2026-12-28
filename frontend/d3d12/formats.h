@@ -78,14 +78,14 @@ inline Format FormatOf(DXGI_FORMAT format) {
     case DXGI_FORMAT_R16_TYPELESS: return {2, kAny | kDepth, 1, format, 2};
     case DXGI_FORMAT_R16_FLOAT:
     case DXGI_FORMAT_R16_UNORM:
-    case DXGI_FORMAT_R16_SNORM: return {2, kFraction, 1, DXGI_FORMAT_R16_TYPELESS, 2};
+    case DXGI_FORMAT_R16_SNORM: return {2, kFraction | kVertex, 1, DXGI_FORMAT_R16_TYPELESS, 2};
     case DXGI_FORMAT_R16_UINT:
-    case DXGI_FORMAT_R16_SINT: return {2, kWhole, 1, DXGI_FORMAT_R16_TYPELESS, 2};
+    case DXGI_FORMAT_R16_SINT: return {2, kWhole | kVertex, 1, DXGI_FORMAT_R16_TYPELESS, 2};
     case DXGI_FORMAT_R8_TYPELESS: return {1, kAny, 1, format, 1};
     case DXGI_FORMAT_R8_UNORM:
-    case DXGI_FORMAT_R8_SNORM: return {1, kFraction, 1, DXGI_FORMAT_R8_TYPELESS, 1};
+    case DXGI_FORMAT_R8_SNORM: return {1, kFraction | kVertex, 1, DXGI_FORMAT_R8_TYPELESS, 1};
     case DXGI_FORMAT_R8_UINT:
-    case DXGI_FORMAT_R8_SINT: return {1, kWhole, 1, DXGI_FORMAT_R8_TYPELESS, 1};
+    case DXGI_FORMAT_R8_SINT: return {1, kWhole | kVertex, 1, DXGI_FORMAT_R8_TYPELESS, 1};
     case DXGI_FORMAT_A8_UNORM: return {1, kPicture, 1, format, 1};
     case DXGI_FORMAT_R9G9B9E5_SHAREDEXP: return {4, kPicture, 1, format};
     case DXGI_FORMAT_B8G8R8A8_TYPELESS: return {4, kTexture | kTarget | kNoType, 1, format, 1};
