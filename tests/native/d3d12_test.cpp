@@ -674,7 +674,9 @@ void TestDxgi(Setup& setup) {
     const double hidden = rate();
     platform::HideWindow(false);
     const double again = rate();
-    const double refreshes = platform::DisplayRate(), most = refreshes * 1.05;
+    // After a pause, the engine may show three pictures at once, and its clock is 1% fast. So 50 pictures take the time of
+    // at least 47 * 0.99, which is 7.5% faster than the display. The fault that this looks for is 100% faster.
+    const double refreshes = platform::DisplayRate(), most = refreshes * 1.1;
     printf("pictures in a second: %.1f, hidden %.1f, and visible again %.1f, on a display with %.1f\n", visible, hidden, again, refreshes);
     Expect(refreshes > 0 && visible < most && hidden < most && again < most, "a program with vsync is not faster than the display, also in a hidden window");
     Expect(std::min({visible, hidden, again}) > 5, "and it goes on in a hidden window");
