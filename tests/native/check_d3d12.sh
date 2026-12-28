@@ -28,8 +28,8 @@ if [ "$case" = memory_test ]; then  # shader validation gives every buffer addre
   MTL_SHADER_VALIDATION=0 "$folder/d3d12_$case" >"$log.plain" 2>&1 || { cat "$log.plain"; exit 1; }
   grep -q 'over the same memory have the same address' "$log.plain" || fail "the addresses were not the normal ones"
 fi
-if [ "$case" = draw_test ]; then  # with shader validation, Metal accepts pipelines that it refuses otherwise
-  MTL_SHADER_VALIDATION=0 "$folder/d3d12_$case" >"$log.plain" 2>&1 || { cat "$log.plain"; exit 1; }
+if [ "$case" = draw_test ]; then  # with its checks on, Metal accepts pipelines that it refuses without them, as games run
+  MTL_SHADER_VALIDATION=0 MTL_DEBUG_LAYER=0 "$folder/d3d12_$case" >"$log.plain" 2>&1 || { cat "$log.plain"; exit 1; }
 fi
 grep -q 'Metal API Validation Enabled' "$log" || fail "Metal's API validation was not on"
 grep -E 'failed assertion' "$log" && fail "Metal reported a problem"
