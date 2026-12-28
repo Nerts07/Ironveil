@@ -264,7 +264,7 @@ const char* Kind(const Plan& plan, const char* fraction, const char* whole, cons
 
 void TestFormats(Basics& t) {
     constexpr UINT kSide = 32, kCount = kSide * kSide;
-    std::string seen, copied, drawn, written, mixed, others, values, claims;
+    std::string seen, copied, drawn, written, mixed, values, claims, smooth, merged;
     int number = 0;
     for (const Plan& plan : Plans()) {
         const Sample sample = MakeSample(plan, kCount, static_cast<uint32_t>(700 + ++number));
@@ -278,6 +278,38 @@ void TestFormats(Basics& t) {
         if (!(support.Support1 & D3D12_FORMAT_SUPPORT1_TEXTURE2D) || !(support.Support1 & D3D12_FORMAT_SUPPORT1_RENDER_TARGET) || !(support.Support1 & D3D12_FORMAT_SUPPORT1_BLENDABLE) != whole ||
             (plan.written && !(support.Support1 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW)))
             claims += std::string(" ") + plan.name;
+
+        // A sampler in the middle between two pixels gives their average, apart from whole numbers.
+        if (!whole) {
+            Sample pair = MakeSample(plan, 4, static_cast<uint32_t>(1700 + number));
+            const auto small = t.Make(Texture(plan.format, 4, 1));
+            t.Put(small.Get(), 0, pair.bytes);
+            t.LookFlat(small.Get(), plan.format, 4, 1, 0, kRead, "see_smooth_cs");  // place 8 of 16 is in the middle
+            for (size_t c = 0; c < 4; ++c) {
+                const float a = std::bit_cast<float>(pair.seen[1][c]), b = std::bit_cast<float>(pair.seen[2][c]), got = std::bit_cast<float>(t.lab.Get<std::array<uint32_t, 4>>(t.bits.Get(), 16)[8][c]);
+                if (std::abs(got - (a + b) / 2) > 0.006f * std::max({std::abs(a), std::abs(b), 1e-30f}) + (plan.type == 'f' ? 0 : 0.006f)) smooth += std::string(" ") + plan.name + ": " + to_string(got) + " between " + to_string(a) + " and " + to_string(b);
+            }
+        }
+        // Four samples for each pixel, and one colour out of them.
+        {
+            auto many = Texture(plan.format, kSide, kSide, 1, 1, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+            many.SampleDesc.Count = 4;
+            const auto dots = t.Make(many, kTargetState), one = t.Make(Texture(plan.format, kSide, kSide, 1, 1, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET), D3D12_RESOURCE_STATE_RESOLVE_DEST);
+            t.device->CreateRenderTargetView(dots.Get(), nullptr, t.Target(0));
+            const auto into = t.Pipeline("rect_vs", Kind(plan, "keep_float_ps", "keep_uint_ps", "keep_int_ps"), [&](auto& d) { d.RTVFormats[0] = plan.format; d.SampleDesc.Count = 4; }, plan.name);
+            auto read = t.ViewDesc(plan.format, D3D12_SRV_DIMENSION_TEXTURE2D);
+            read.Texture2D.MipLevels = 1;
+            t.lab.Read(t.views, source.Get(), read);
+            t.lab.Do([&] {
+                t.lab.Transition(source.Get(), kRead, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                t.Start(into.Get(), 1, nullptr, kSide, kSide);
+                for (const uint32_t square : {0u, 1u, 16u, 17u}) t.Draw(square);
+                t.lab.Transition(source.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, kRead);
+                t.lab.Transition(dots.Get(), kTargetState, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
+                if (!whole) t.list->ResolveSubresource(one.Get(), 0, dots.Get(), 0, plan.format);
+            });
+            if (!whole) merged += Compare(plan, t.LookFlat(one.Get(), plan.format, kSide, kSide, 0, D3D12_RESOURCE_STATE_RESOLVE_DEST), sample.seen);
+        }
 
         // Draw the same pixels into another texture. When it has no type, only the view says which format it is.
         for (const DXGI_FORMAT made : {plan.format, plan.family}) {
@@ -356,6 +388,8 @@ void TestFormats(Basics& t) {
     Expect(mixed.empty(), "and can mix them" + mixed);
     Expect(written.empty(), "shaders and clears write them" + written);
     Expect(values.empty(), "shaders read them from buffers" + values);
+    Expect(smooth.empty(), "samplers mix neighbours" + smooth);
+    Expect(merged.empty(), "four samples become one colour again" + merged);
     Expect(claims.empty(), "CheckFeatureSupport says so" + claims);
 
     // Two that can only be read.
@@ -427,8 +461,25 @@ void TestBlocks(Basics& t) {
             if (worst > 0.004f) wrong += std::string(" ") + c.name + " level " + to_string(level) + ": " + to_string(first[0]) + " " + to_string(first[1]) + " " + to_string(first[2]) + " " + to_string(first[3]);
             if (t.Get(texture.Get(), level) != all) wrong += std::string(" ") + c.name + " does not come back";
         }
+        auto deep = Texture(c.format, 8, 8, 2);
+        deep.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+        const auto volume = t.Make(deep), cube = t.Make(Texture(c.format, 8, 8, 6));
+        Bytes all;
+        for (int i = 0; i < 4; ++i) all = join(all, c.block);
+        t.Put(volume.Get(), 0, join(all, all));
+        for (UINT i = 0; i < 6; ++i) t.Put(cube.Get(), i, all);
+        auto desc = t.ViewDesc(c.format, D3D12_SRV_DIMENSION_TEXTURE3D);
+        desc.Texture3D.MipLevels = 1;
+        auto seen = t.Look("see_volume_cs", volume.Get(), desc, {8, 8, 0, 2}, 128, {1, 1, 2});
+        desc = t.ViewDesc(c.format, D3D12_SRV_DIMENSION_TEXTURECUBE);
+        desc.TextureCube.MipLevels = 1;
+        const auto sides = t.Look("see_cube_cs", cube.Get(), desc, {}, 6, {1, 1, 1});
+        seen.insert(seen.end(), sides.begin(), sides.end());
+        for (const auto& s : seen)
+            for (size_t i = 0; i < 4; ++i)
+                if (std::abs(Basics::Floats(s)[i] - c.want[i]) / std::max(1.0f, std::abs(c.want[i])) > 0.004f && wrong.size() < 300) wrong += std::string(" ") + c.name + " in a volume or cube";
     }
-    Expect(wrong.empty(), to_string(std::size(cases)) + " compressed formats, with small levels" + wrong);
+    Expect(wrong.empty(), to_string(std::size(cases)) + " compressed formats, with small levels, in volumes and in cubes" + wrong);
 }
 
 // ---- Kinds of textures ----
@@ -795,6 +846,21 @@ void TestTargetParts(Basics& t) {
     }
     Expect(good, "a clear of all layers, and a draw into one layer of a smaller level");
 
+    // Clears of several layers and of a single one among them, in both orders.
+    const float third[4] = {0, 0, 0.6f, 1};
+    view.Texture2DArray = {1, 2, UINT_MAX, 0};
+    t.device->CreateRenderTargetView(many.Get(), &view, t.Target(3));
+    t.lab.Do([&] {
+        t.list->ClearRenderTargetView(t.Target(3), first, 0, nullptr);
+        t.list->ClearRenderTargetView(t.Target(0), third, 0, nullptr);
+    });
+    const uint32_t fourth = Pixel(t.Get(many.Get(), 3 * 2 + 1, kTargetState), 40, 5, 5), fifth = Pixel(t.Get(many.Get(), 4 * 2 + 1, kTargetState), 40, 5, 5);
+    t.lab.Do([&] {
+        t.list->ClearRenderTargetView(t.Target(0), third, 0, nullptr);
+        t.list->ClearRenderTargetView(t.Target(3), second, 0, nullptr);
+    });
+    Expect(fourth == Rgba(0, 0, 153) && fifth == Rgba(51, 0, 0) && Pixel(t.Get(many.Get(), 3 * 2 + 1, kTargetState), 40, 5, 5) == Rgba(0, 102, 0), "of two clears of the same pixels, the later one wins");
+
     // The shader sends each triangle into six layers, starting at the first one of the view.
     view.Texture2DArray = {0, 1, 6, 0};
     t.device->CreateRenderTargetView(many.Get(), &view, t.Target(0));
@@ -959,6 +1025,12 @@ void TestStencil(Basics& t, DXGI_FORMAT made, DXGI_FORMAT draw, DXGI_FORMAT read
     ExpectSame(stencils(), want, name + ": both sides of a triangle, and a clear of a part");
     const auto after = t.LookFlat(buffer.Get(), read, kWidth, 20, 0, kDepthState);
     Expect(Basics::Floats(after[0]) == std::array{0.5f, 0.0f, 0.0f, 1.0f}, name + ": a clear of the stencil numbers leaves the depth");
+    // The same for the whole buffer, in both directions.
+    t.lab.Do([&] { t.list->ClearDepthStencilView(depth_view, D3D12_CLEAR_FLAG_STENCIL, 0, 44, 0, nullptr); });
+    const float kept = Basics::Floats(t.LookFlat(buffer.Get(), read, kWidth, 20, 0, kDepthState)[0])[0];
+    t.lab.Do([&] { t.list->ClearDepthStencilView(depth_view, D3D12_CLEAR_FLAG_DEPTH, 0.25f, 99, 0, nullptr); });
+    want.assign(160, 44);
+    Expect(kept == 0.5f && stencils() == want && Basics::Floats(t.LookFlat(buffer.Get(), read, kWidth, 20, 0, kDepthState)[0])[0] == 0.25f, name + ": each part can be cleared alone");
 }
 
 void TestDepthBias(Basics& t) {
@@ -1183,8 +1255,11 @@ void TestVertexData(Basics& t) {
         }, name);
     };
     std::string wrong;
-    for (const Plan& plan : Plans()) {
-        if (!plan.vertex) continue;
+    auto plans = Plans();
+    std::erase_if(plans, [](const Plan& plan) { return !plan.vertex; });
+    for (const auto& [format, name, type] : {std::tuple{FORMAT(R32G32B32_FLOAT), 'f'}, std::tuple{FORMAT(R32G32B32_UINT), 'u'}, std::tuple{FORMAT(R32G32B32_SINT), 'i'}})  // these are only for vertices
+        plans.push_back({format, DXGI_FORMAT_UNKNOWN, name, type, {32, 32, 32}});
+    for (const Plan& plan : plans) {
         const UINT size = SizeOf(plan), stride = (size + 3) / 4 * 4;
         const Sample sample = MakeSample(plan, 30, 900 + static_cast<uint32_t>(plan.format));
         Bytes spread(30 * stride);
@@ -1202,7 +1277,7 @@ void TestVertexData(Basics& t) {
         });
         wrong += Compare(plan, t.lab.Get<std::array<uint32_t, 4>>(notes.Get(), 30), sample.seen);
     }
-    Expect(wrong.empty(), "vertex shaders read values in every format" + wrong);
+    Expect(wrong.empty(), "vertex shaders read values in " + to_string(plans.size()) + " formats" + wrong);
 
     // Data that belongs to instances. Every value is used by one, by two or by all of them.
     std::vector<std::array<uint32_t, 4>> values;
