@@ -29,10 +29,12 @@ void WindowSize(UINT& width, UINT& height) {
 void ResizeWindow(UINT width, UINT height) { window->Resize(static_cast<int>(width), static_cast<int>(height)); }
 int ShownAt(int x, int y) { return window->ShownAt(x, y); }
 int WaitsForDisplay() { return window->WaitsForDisplay(); }
+void HideWindow(bool hide) { window->Hide(hide); }
 void CloseWindow() {
     ironveil::UnregisterNativeWindow(handle);
     window.reset();
 }
+double DisplayRate() { return window->DisplayRate(); }
 double Seconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
 }  // namespace platform

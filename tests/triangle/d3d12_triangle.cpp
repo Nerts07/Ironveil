@@ -157,10 +157,13 @@ int main(int argc, char** argv) {
         return last_value;
     };
 
+    constexpr int kWarm = 30;  // the speed counts from this picture on, without the start of the program
     const double start = platform::Seconds();
+    double warm = start;
     int frame = 0, checked = 0, resized_at = INT_MAX - 100;
     bool good = true;
     while (platform::PumpEvents()) {
+        if (frame == kWarm) warm = platform::Seconds();
         if (options.frames && frame == options.frames) break;
         if (options.seconds > 0 && platform::Seconds() - start >= options.seconds) break;
         if (options.resize && frame == 30) {
@@ -255,11 +258,11 @@ int main(int argc, char** argv) {
     // Everything the GPU still uses must stay until it has finished.
     wait_for(signal());
     CHECK(device->GetDeviceRemovedReason());
-    const double seconds = platform::Seconds() - start;
+    const double now = platform::Seconds(), seconds = now - start;
     const int wanted_checks = options.format != kNormal ? 0 : options.resize ? 2 : 1;
     if (test && checked < wanted_checks) Fail("the program ended before the picture was checked", E_FAIL);
     if (options.frames && frame < options.frames) Fail("the window was closed before the test ended", E_FAIL);
-    printf("frames=%d seconds=%.2f fps=%.1f\n%s\n", frame, seconds, frame / seconds, good ? "DONE" : "FAILED");
+    printf("frames=%d seconds=%.2f fps=%.1f\n%s\n", frame, seconds, frame > kWarm ? (frame - kWarm) / (now - warm) : 0, good ? "DONE" : "FAILED");
     platform::CloseWindow();
     return good ? 0 : 1;
 }

@@ -159,4 +159,15 @@ void Window::Size(int& width, int& height) const {
 
 void Window::Resize(int width, int height) { [state_->window setContentSize:NSMakeSize(width, height)]; }
 
+double Window::DisplayRate() const {
+    NSScreen* const own = state_->window.screen;
+    NSScreen* const screen = own ? own : NSScreen.screens.firstObject;
+    return screen && screen.minimumRefreshInterval > 0 ? 1 / screen.minimumRefreshInterval : 0;
+}
+
+void Window::Hide(bool hide) {
+    if (hide) [state_->window orderOut:nil];
+    else [state_->window orderFrontRegardless];
+}
+
 CA::MetalLayer* Window::Layer() const { return (__bridge CA::MetalLayer*)state_->view.layer; }

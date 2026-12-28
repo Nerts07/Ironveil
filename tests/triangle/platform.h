@@ -24,7 +24,9 @@ bool PumpEvents();  // false once the window is closed
 void WindowSize(UINT& width, UINT& height);
 void ResizeWindow(UINT width, UINT height);
 void CloseWindow();
+void HideWindow(bool hide);  // takes it off the screen, or puts it back without giving it the keyboard
 double Seconds();
+double DisplayRate();  // how often the display shows a new picture in a second
 int ShownAt(int x, int y);  // the colour that the window really shows there, as 0xRRGGBB, or -1 when it is not known
 int WaitsForDisplay();  // whether the window has vsync: 1 or 0, or -1 when this system does not tell
 

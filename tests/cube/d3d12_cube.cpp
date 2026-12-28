@@ -338,9 +338,12 @@ int main(int argc, char** argv) {
     CHECK(constants->Map(0, nullptr, reinterpret_cast<void**>(&constant_data)));
 
     // ---- Draw ----
+    constexpr int kWarm = 30;  // the speed counts from this picture on, without the start of the program
     const double start = platform::Seconds();
+    double warm = start;
     int frame = 0, saved = 0;
     while (platform::PumpEvents()) {
+        if (frame == kWarm) warm = platform::Seconds();
         if ((frames && frame == frames) || (seconds > 0 && platform::Seconds() - start >= seconds)) break;
         const UINT index = swapchain->GetCurrentBackBufferIndex();
         wait_for(frame_values[index]);
@@ -421,8 +424,8 @@ int main(int argc, char** argv) {
     wait_for(signal());
     CHECK(device->GetDeviceRemovedReason());
     if (save && saved < 3) Fail("the program ended before all pictures were saved", E_FAIL);
-    const double time = platform::Seconds() - start;
-    printf("frames=%d seconds=%.2f fps=%.1f\nDONE\n", frame, time, frame / time);
+    const double now = platform::Seconds(), time = now - start;
+    printf("frames=%d seconds=%.2f fps=%.1f\nDONE\n", frame, time, frame > kWarm ? (frame - kWarm) / (now - warm) : 0);
     platform::CloseWindow();
     return 0;
 }

@@ -4,9 +4,11 @@
 // image for every frame instead. So the back buffers are our own textures, and Present copies one into the layer.
 #include "backend.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <cstdio>
+#include <thread>
 
 namespace ironveil::metal {
 namespace {
@@ -40,6 +42,14 @@ void MakePresentPipeline(Device& device) {
 }
 
 }  // namespace
+
+void Pace::Wait(double interval) {
+    if (interval <= 0) return;
+    const auto step = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(interval * 0.99));
+    // The plan goes on from the last picture and not from now, so small delays do not add up. After a long pause it starts anew.
+    next_ = std::max(next_ + step, std::chrono::steady_clock::now() - 3 * step);
+    std::this_thread::sleep_until(next_);
+}
 
 iv_status CreateSwapChain(iv_swapchain_create_params& params) {
     auto* queue = Get<Queue>(params.queue);
@@ -104,6 +114,9 @@ iv_status Present(const iv_swapchain_present_params& params) {
     const MTL::PixelFormat format = texture->metal->pixelFormat();
     UpdateLayer(layer, kLayerFormats[LayerFor(format)], texture->metal->width(), texture->metal->height(), params.wait_for_display != 0, swapchain->stretch);
 
+    // The window can move to another display, so ask again twice a second.
+    if (swapchain->presents++ % 30 == 0) LookUpDisplay(layer, swapchain->interval);
+    if (params.wait_for_display) swapchain->pace.Wait(*swapchain->interval);
     CA::MetalDrawable* drawable = layer->nextDrawable();
     if (!drawable) return IV_ERROR_NOT_VISIBLE;
 

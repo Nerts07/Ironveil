@@ -5,6 +5,7 @@
 // window would stay empty. So every change is wrapped in a transaction that is committed at once.
 #include "backend.h"
 
+#import <AppKit/AppKit.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <QuartzCore/CATransaction.h>
 
@@ -50,6 +51,18 @@ void UpdateLayer(CA::MetalLayer* layer, MTL::PixelFormat format, size_t width, s
         target.displaySyncEnabled = wait_for_display;
         target.contentsGravity = gravity;
         if (!stretch) target.contentsScale = 1;
+    });
+}
+
+void LookUpDisplay(CA::MetalLayer* layer, std::shared_ptr<std::atomic<double>> interval) {
+    CAMetalLayer* target = (__bridge CAMetalLayer*)layer;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        // The view that a layer belongs to is its delegate. A window that is not on any display has no screen. Then the last
+        // answer stays, and without one the main display counts.
+        const id owner = target.delegate;
+        NSScreen* screen = [owner isKindOfClass:NSView.class] ? ((NSView*)owner).window.screen : nil;
+        if (!screen && *interval == 0) screen = NSScreen.screens.firstObject;
+        if (screen && screen.minimumRefreshInterval > 0) *interval = screen.minimumRefreshInterval;
     });
 }
 

@@ -1,5 +1,6 @@
 // Checks the Direct3D 12 frontend where a single triangle does not look: COM rules, mistakes of the program, fences,
 // threads and drawing states. It draws into textures, so most of it needs no window.
+#include <algorithm>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
@@ -656,6 +657,27 @@ void TestDxgi(Setup& setup) {
     show(1, 0);
     setup.Finish();
     Expect(shown && right, platform::WaitsForDisplay() < 0 ? "pictures with and without vsync, one after another" : "a window has vsync only when the program asks for it");
+
+    // With vsync, a program is never faster than the display, also when nobody can see its window. macOS by itself would let it
+    // make twice as many pictures then. It can be slower when the Mac has other work, so ask only that it goes on.
+    const auto rate = [&] {
+        double start = 0;
+        for (int i = 0; i < 70; ++i) {
+            if (i == 20) start = platform::Seconds();  // the first ones still belong to what was before
+            platform::PumpEvents();
+            Need(newest->Present(1, 0), "Present");
+        }
+        return 50 / (platform::Seconds() - start);
+    };
+    const double visible = rate();
+    platform::HideWindow(true);
+    const double hidden = rate();
+    platform::HideWindow(false);
+    const double again = rate();
+    const double refreshes = platform::DisplayRate(), most = refreshes * 1.05;
+    printf("pictures in a second: %.1f, hidden %.1f, and visible again %.1f, on a display with %.1f\n", visible, hidden, again, refreshes);
+    Expect(refreshes > 0 && visible < most && hidden < most && again < most, "a program with vsync is not faster than the display, also in a hidden window");
+    Expect(std::min({visible, hidden, again}) > 5, "and it goes on in a hidden window");
     newest.Reset();
     swapchain.Reset();
 

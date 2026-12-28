@@ -27,6 +27,8 @@ public:
     // The size of the content, in points.
     void Size(int& width, int& height) const;
     void Resize(int width, int height);
+    double DisplayRate() const;  // how often the display can show a new picture in a second
+    void Hide(bool hide);  // takes the window off the screen, or puts it back
 
     // Owned by the window. Its drawableSize follows the window's size.
     CA::MetalLayer* Layer() const;

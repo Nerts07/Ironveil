@@ -2,6 +2,7 @@
 #pragma once
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -221,12 +222,30 @@ struct Fence final : Object {
     NS::SharedPtr<MTL::SharedEvent> metal;
 };
 
+// Holds back a program that is faster than its display.
+//
+// With vsync, macOS makes a program wait for the display before it gets the next image. But when nobody can see the window,
+// because it is covered, minimized or on another Space, macOS gives 120 images a second, whatever the display does. Before a
+// window is on the screen for the first time, it does not wait at all. That wastes power. So the engine has a clock of its own. It runs 1% faster than the display and allows three pictures in a row, so
+// it never holds back a window that macOS already holds back.
+class Pace {
+public:
+    void Wait(double interval);  // in seconds, before each picture. 0: unknown, so do not wait
+
+private:
+    std::chrono::steady_clock::time_point next_ = {};  // protected by the lock of the program's swap chain, which is held in Present
+};
+
 struct SwapChain final : Object {
     static constexpr Kind kKind = Kind::kSwapChain;
     SwapChain() : Object(kKind) {}
     Queue* queue = nullptr;
     std::unique_ptr<WindowSurface> surface;
     bool stretch = true;
+    // The time between two refreshes of the display that has the window. The main thread fills it in, see LookUpDisplay.
+    std::shared_ptr<std::atomic<double>> interval = std::make_shared<std::atomic<double>>(0);
+    uint32_t presents = 0;
+    Pace pace;
 };
 
 // ---- Helpers ----
@@ -269,5 +288,7 @@ iv_status Present(const iv_swapchain_present_params& params);
 // layer.mm: the only place that may change a layer.
 void PrepareLayer(CA::MetalLayer* layer, MTL::Device* device);
 void UpdateLayer(CA::MetalLayer* layer, MTL::PixelFormat format, size_t width, size_t height, bool wait_for_display, bool stretch);
+// Asks the main thread for the time between two refreshes of the display that shows this layer. The answer comes later.
+void LookUpDisplay(CA::MetalLayer* layer, std::shared_ptr<std::atomic<double>> interval);
 
 }  // namespace ironveil::metal
