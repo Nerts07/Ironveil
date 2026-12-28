@@ -14,8 +14,6 @@ public:
                                                                 HANDLE) override { return NotImplemented("ID3D12Device1::SetEventOnMultipleFenceCompletion"); }
     HRESULT STDMETHODCALLTYPE SetResidencyPriority(UINT, ID3D12Pageable* const*,
                                                    const D3D12_RESIDENCY_PRIORITY*) override { return NotImplemented("ID3D12Device1::SetResidencyPriority"); }
-    HRESULT STDMETHODCALLTYPE CreatePipelineState(const D3D12_PIPELINE_STATE_STREAM_DESC*, REFIID,
-                                                  void**) override { return NotImplemented("ID3D12Device2::CreatePipelineState"); }
     HRESULT STDMETHODCALLTYPE OpenExistingHeapFromAddress(const void*, REFIID, void**) override { return NotImplemented("ID3D12Device3::OpenExistingHeapFromAddress"); }
     HRESULT STDMETHODCALLTYPE OpenExistingHeapFromFileMapping(HANDLE, REFIID,
                                                               void**) override { return NotImplemented("ID3D12Device3::OpenExistingHeapFromFileMapping"); }

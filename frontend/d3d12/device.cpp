@@ -183,7 +183,7 @@ HRESULT MakePipeline(Device& device, const Desc& desc, REFIID riid, void** resul
     return Guard([&] {
         PipelineState::Plan plan;
         if (const HRESULT hr = PipelineState::Check(desc, plan); FAILED(hr)) return hr;
-        const std::span saved(static_cast<const uint8_t*>(desc.CachedPSO.pCachedBlob), desc.CachedPSO.pCachedBlob ? desc.CachedPSO.CachedBlobSizeInBytes : 0);
+        const std::span saved(static_cast<const uint8_t*>(plan.cached.pCachedBlob), plan.cached.pCachedBlob ? plan.cached.CachedBlobSizeInBytes : 0);
         PipelineState* pipeline = nullptr;
         if (const HRESULT hr = PipelineState::Make(device, plan, saved, &pipeline); FAILED(hr)) return hr;
         return Hand(pipeline, riid, result);
@@ -197,6 +197,11 @@ HRESULT Device::CreateGraphicsPipelineState(const D3D12_GRAPHICS_PIPELINE_STATE_
 }
 
 HRESULT Device::CreateComputePipelineState(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID riid, void** result) {
+    if (!desc) return E_INVALIDARG;
+    return MakePipeline(*this, *desc, riid, result);
+}
+
+HRESULT Device::CreatePipelineState(const D3D12_PIPELINE_STATE_STREAM_DESC* desc, REFIID riid, void** result) {
     if (!desc) return E_INVALIDARG;
     return MakePipeline(*this, *desc, riid, result);
 }

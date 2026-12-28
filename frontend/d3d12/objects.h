@@ -138,12 +138,14 @@ public:
         iv_pipeline_create_params drawing = {};
         iv_compute_pipeline_create_params computing = {};
         std::vector<iv_input_element> inputs;
+        D3D12_CACHED_PIPELINE_STATE cached = {};
         RootSignature* root = nullptr;
         Uses uses;
         Digest digest = {};
     };
     static HRESULT Check(const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc, Plan& plan);
     static HRESULT Check(const D3D12_COMPUTE_PIPELINE_STATE_DESC& desc, Plan& plan);
+    static HRESULT Check(const D3D12_PIPELINE_STATE_STREAM_DESC& desc, Plan& plan);
     static HRESULT Make(Device& device, Plan& plan, std::span<const uint8_t> saved, PipelineState** result);  // `saved` may be empty
 
     iv_object Handle() const { return handle_.Get(); }

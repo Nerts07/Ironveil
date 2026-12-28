@@ -3,6 +3,7 @@
 #include "formats.h"
 #include "shader_checksum.h"
 
+#include <algorithm>
 #include <climits>
 #include <cstdio>
 #include <cstring>
@@ -141,10 +142,10 @@ HRESULT PipelineState::Check(const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc, Pla
     const auto& raster = desc.RasterizerState;
     // Without a test, the depth buffer is neither read nor written, and its format does not matter.
     const bool depth = desc.DepthStencilState.DepthEnable && desc.DSVFormat != DXGI_FORMAT_UNKNOWN;
-    const Uses uses = plan.uses = {false, desc.NumRenderTargets != 0, depth, desc.GS.BytecodeLength != 0, desc.PrimitiveTopologyType};
+    // Without a pixel shader, nothing is written into the render target, so leave it out.
+    const Uses uses = plan.uses = {false, desc.NumRenderTargets != 0 && desc.PS.pShaderBytecode, depth, desc.GS.BytecodeLength != 0, desc.PrimitiveTopologyType};
     if (!desc.pRootSignature) return NotImplemented("a pipeline with its root signature inside the shader");
     if (!desc.VS.pShaderBytecode) return E_INVALIDARG;
-    if (!desc.PS.pShaderBytecode && uses.target) return NotImplemented("a pipeline with a render target, but without a pixel shader");
     if (desc.DS.BytecodeLength || desc.HS.BytecodeLength) return NotImplemented("tessellation");
     if (uses.geometry && !desc.PS.pShaderBytecode) return NotImplemented("a pipeline with a geometry shader, but without a pixel shader");
     if (desc.StreamOutput.NumEntries || desc.StreamOutput.NumStrides) return NotImplemented("stream output");
@@ -165,6 +166,7 @@ HRESULT PipelineState::Check(const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc, Pla
     if (desc.Flags != D3D12_PIPELINE_STATE_FLAG_NONE) return NotImplemented("pipeline flags");
 
     if (const HRESULT hr = ReadInputLayout(desc.InputLayout, plan.inputs); FAILED(hr)) return hr;
+    if (desc.CachedPSO.pCachedBlob) plan.cached = desc.CachedPSO;
     plan.root = static_cast<RootSignature*>(desc.pRootSignature);
     const auto& root = plan.root->Serialized();
     iv_pipeline_create_params& params = plan.drawing;
@@ -212,6 +214,7 @@ HRESULT PipelineState::Check(const D3D12_COMPUTE_PIPELINE_STATE_DESC& desc, Plan
     if (!desc.CS.pShaderBytecode || !desc.CS.BytecodeLength) return E_INVALIDARG;
     if (desc.Flags != D3D12_PIPELINE_STATE_FLAG_NONE) return NotImplemented("pipeline flags");
     plan.uses.compute = true;
+    if (desc.CachedPSO.pCachedBlob) plan.cached = desc.CachedPSO;
     plan.root = static_cast<RootSignature*>(desc.pRootSignature);
     iv_compute_pipeline_create_params& params = plan.computing;
     params.shader = ToAddress(desc.CS.pShaderBytecode);
@@ -223,6 +226,93 @@ HRESULT PipelineState::Check(const D3D12_COMPUTE_PIPELINE_STATE_DESC& desc, Plan
     digest.AddContainer(params.root_signature, params.root_signature_size);
     plan.digest = digest.Finish();
     return S_OK;
+}
+
+// The newer way to describe a pipeline: one part after another in memory, each with its kind in front. Parts that are left
+// out have the values that Microsoft's own helper header gives them.
+HRESULT PipelineState::Check(const D3D12_PIPELINE_STATE_STREAM_DESC& stream, Plan& plan) {
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC draw = {};
+    D3D12_COMPUTE_PIPELINE_STATE_DESC compute = {};
+    for (auto& target : draw.BlendState.RenderTarget)
+        target = {FALSE, FALSE, D3D12_BLEND_ONE, D3D12_BLEND_ZERO, D3D12_BLEND_OP_ADD, D3D12_BLEND_ONE, D3D12_BLEND_ZERO, D3D12_BLEND_OP_ADD, D3D12_LOGIC_OP_NOOP, D3D12_COLOR_WRITE_ENABLE_ALL};
+    draw.SampleMask = UINT_MAX;
+    draw.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    draw.RasterizerState.CullMode = D3D12_CULL_MODE_BACK;
+    draw.RasterizerState.DepthClipEnable = TRUE;
+    draw.DepthStencilState.DepthEnable = TRUE;
+    draw.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+    draw.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+    draw.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    draw.SampleDesc.Count = 1;
+
+    const auto* at = static_cast<const uint8_t*>(stream.pPipelineStateSubobjectStream);
+    size_t left = stream.SizeInBytes;
+    if (!at || !left) return E_INVALIDARG;
+    // Copies the next part, or returns false when the stream ends in the middle of it.
+    const auto take = [&](auto& value) {
+        struct alignas(void*) Part {
+            D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type;
+            std::remove_reference_t<decltype(value)> value;
+        } part;
+        if (left < sizeof part) return false;
+        memcpy(static_cast<void*>(&part), at, sizeof part);
+        value = part.value;
+        at += sizeof part;
+        left -= sizeof part;
+        return true;
+    };
+    while (left) {
+        D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type;
+        if (left < sizeof type) return E_INVALIDARG;
+        memcpy(&type, at, sizeof type);
+        bool good = false;
+        switch (type) {
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE:
+            good = take(draw.pRootSignature);
+            compute.pRootSignature = draw.pRootSignature;
+            break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS: good = take(draw.VS); break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS: good = take(draw.PS); break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DS: good = take(draw.DS); break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_HS: good = take(draw.HS); break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_GS: good = take(draw.GS); break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS: good = take(compute.CS); break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_STREAM_OUTPUT: good = take(draw.StreamOutput); break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND: good = take(draw.BlendState); break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK: good = take(draw.SampleMask); break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER: good = take(draw.RasterizerState); break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL: good = take(draw.DepthStencilState); break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1: {
+            D3D12_DEPTH_STENCIL_DESC1 depth = {};
+            good = take(depth);
+            if (good && depth.DepthBoundsTestEnable) return NotImplemented("a depth bounds test");
+            draw.DepthStencilState = {depth.DepthEnable, depth.DepthWriteMask, depth.DepthFunc, depth.StencilEnable, depth.StencilReadMask, depth.StencilWriteMask, depth.FrontFace, depth.BackFace};
+            break;
+        }
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT: good = take(draw.InputLayout); break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_IB_STRIP_CUT_VALUE: good = take(draw.IBStripCutValue); break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY: good = take(draw.PrimitiveTopologyType); break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS: {
+            D3D12_RT_FORMAT_ARRAY formats = {};
+            good = take(formats) && formats.NumRenderTargets <= std::size(draw.RTVFormats);
+            draw.NumRenderTargets = formats.NumRenderTargets;
+            std::copy(std::begin(formats.RTFormats), std::end(formats.RTFormats), draw.RTVFormats);
+            break;
+        }
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT: good = take(draw.DSVFormat); break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC: good = take(draw.SampleDesc); break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_NODE_MASK: good = take(draw.NodeMask); break;  // there is only one GPU
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CACHED_PSO: good = take(plan.cached); break;
+        case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS:
+            good = take(draw.Flags);
+            compute.Flags = draw.Flags;
+            break;
+        default: return NotImplemented("a pipeline with mesh shaders, several views or other new parts");
+        }
+        if (!good) return E_INVALIDARG;
+    }
+    if (compute.CS.pShaderBytecode && draw.VS.pShaderBytecode) return E_INVALIDARG;  // it can only be one of them
+    return compute.CS.pShaderBytecode ? Check(compute, plan) : Check(draw, plan);
 }
 
 HRESULT PipelineState::Make(Device& device, Plan& plan, std::span<const uint8_t> saved, PipelineState** result) {

@@ -95,6 +95,7 @@ HRESULT PipelineLibrary::Load(LPCWSTR name, const Desc* desc, REFIID riid, void*
 }
 HRESULT PipelineLibrary::LoadGraphicsPipeline(LPCWSTR name, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc, REFIID riid, void** result) { return Load(name, desc, riid, result); }
 HRESULT PipelineLibrary::LoadComputePipeline(LPCWSTR name, const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID riid, void** result) { return Load(name, desc, riid, result); }
+HRESULT PipelineLibrary::LoadPipeline(LPCWSTR name, const D3D12_PIPELINE_STATE_STREAM_DESC* desc, REFIID riid, void** result) { return Load(name, desc, riid, result); }
 
 size_t PipelineLibrary::Size() const {
     size_t size = sizeof(Header);

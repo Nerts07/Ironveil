@@ -961,6 +961,21 @@ void TestWithoutDepth(Lab& lab, Painter& paint) {
         d.DepthStencilState.DepthEnable = FALSE;
         d.DSVFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
     }, flat), "a pipeline without a depth test");
+    // Without a pixel shader, it is the other way round: only the depth changes.
+    ComPtr<ID3D12PipelineState> invisible;
+    Need(paint.stage.MakePipeline("rect_vs", "", {}, invisible), "a pipeline with a render target, but without a pixel shader");
+    paint.Do([&] {
+        paint.stage.Clear();
+        paint.Start("packed_ps", 0, Pack({200, 0, 0, 255}));
+        paint.stage.Draw(8, 0.7f);
+        lab.list->SetPipelineState(invisible.Get());
+        paint.stage.Draw(8, 0.4f);
+        paint.stage.Draw(9, 0.4f);
+        paint.Start("packed_ps", 0, Pack({0, 200, 0, 255}));
+        paint.stage.Draw(8, 0.5f);
+        paint.stage.Draw(9, 0.3f);
+    });
+    Expect(paint.Is(8, {200, 0, 0, 255}) && paint.Is(9, {0, 200, 0, 255}), "a pipeline without a pixel shader writes depth, and leaves the picture alone");
     paint.Do([&] {
         paint.stage.Clear();
         paint.Start("packed_ps", 0, Pack({200, 0, 0, 255}));
@@ -976,6 +991,94 @@ void TestWithoutDepth(Lab& lab, Painter& paint) {
         paint.stage.Draw(5, 0.3f);  // behind the first
     });
     Expect(paint.Is(5, {0, 200, 0, 255}) && paint.Is(6, {0, 0, 200, 255}) && paint.Is(7, {0, 200, 0, 255}), "a pipeline without a depth test ignores the depth buffer and leaves it alone");
+}
+
+// ---- Pipelines that are described as a stream of parts ----
+
+template <typename T>
+struct alignas(void*) Part {
+    D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type;
+    T value;
+};
+
+void TestStreams(Lab& lab, Painter& paint) {
+    ComPtr<ID3D12Device2> device;
+    Need(lab.setup.device.As(&device), "ID3D12Device2");
+    const Bytes vertex = Load("compute.rect_vs.dxil"), pixel = Load("compute.count_ps.dxil"), sums = Load("compute.sums_cs.dxil");
+    const auto make = [&](auto& stream, ComPtr<ID3D12PipelineState>& pipeline, size_t less = 0) {
+        const D3D12_PIPELINE_STATE_STREAM_DESC desc = {sizeof stream - less, &stream};
+        return device->CreatePipelineState(&desc, IID_PPV_ARGS(pipeline.ReleaseAndGetAddressOf()));
+    };
+    D3D12_DEPTH_STENCIL_DESC1 depth = {};
+    depth.DepthEnable = TRUE;
+    depth.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+    depth.DepthFunc = D3D12_COMPARISON_FUNC_GREATER;
+    struct {
+        Part<UINT> node = {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_NODE_MASK, 0};
+        Part<D3D12_RT_FORMAT_ARRAY> targets = {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, {{DXGI_FORMAT_R8G8B8A8_UNORM}, 1}};
+        Part<DXGI_FORMAT> depth_format = {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, kDepthFormat};
+        Part<D3D12_SHADER_BYTECODE> pixel = {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, {}}, vertex = {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS, {}};
+        Part<ID3D12RootSignature*> root = {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE, nullptr};
+    } simple;
+    simple.pixel.value = {pixel.data(), pixel.size()};
+    simple.vertex.value = {vertex.data(), vertex.size()};
+    simple.root.value = lab.root.Get();
+    struct {
+        decltype(simple) first;
+        Part<D3D12_DEPTH_STENCIL_DESC1> depth = {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1, {}};
+        Part<DXGI_SAMPLE_DESC> samples = {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC, {1, 0}};
+    } deep = {simple, {}, {}};
+    deep.depth = {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1, depth};
+    deep.samples = {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC, {1, 0}};
+    struct {
+        Part<ID3D12RootSignature*> root;
+        Part<D3D12_SHADER_BYTECODE> shader;
+    } calculate = {{D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE, lab.root.Get()}, {D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS, {sums.data(), sums.size()}}};
+
+    ComPtr<ID3D12PipelineState> plain, greater, compute, none;
+    Need(make(simple, plain), "a pipeline from a stream");
+    Need(make(deep, greater), "a pipeline from a longer stream");
+    Need(make(calculate, compute), "a compute pipeline from a stream");
+    paint.ResetCounts();
+    paint.Do([&] {
+        paint.stage.Clear();
+        paint.Start("early_ps");
+        lab.list->SetPipelineState(plain.Get());
+        paint.stage.Draw(5, 0.5f);
+        paint.stage.Draw(5, 0.4f);
+        paint.stage.Draw(5, 0.4f);  // without a description, the depth must be less, so only the first two are visible
+        lab.list->SetPipelineState(greater.Get());
+        paint.stage.Draw(6, 0.9f);  // behind the empty background: visible only with the other comparison, which fails here
+        paint.stage.Draw(5, 0.6f);  // but not here
+    });
+    Expect(paint.Is(5, kCounted) && paint.Is(6, kBlack), "pipelines from streams draw, with the usual values for parts that are left out");
+    const Numbers ones(64, 1);
+    const auto from = lab.Buffer(ones), to = lab.Buffer(256);
+    const UINT views = lab.Take(8);
+    lab.ReadItems(views, from.Get(), 4, 0, 64);
+    lab.WriteBytes(views + 4, to.Get(), 0, 256);
+    lab.Do([&] {
+        lab.list->SetPipelineState(compute.Get());
+        lab.Arguments({.reads = views, .writes = views + 4});
+        lab.list->Dispatch(1, 1, 1);
+    });
+    Expect(lab.Get(to.Get(), 64)[63] == 64, "and calculate");
+
+    // A library knows that both ways describe the same pipeline.
+    ComPtr<ID3D12PipelineLibrary1> library;
+    ComPtr<ID3D12PipelineState> same;
+    Need(device->CreatePipelineLibrary(nullptr, 0, IID_PPV_ARGS(&library)), "CreatePipelineLibrary");
+    Need(paint.stage.MakePipeline("rect_vs", "count_ps", [](auto& d) { d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER; }, same), "the same pipeline in the older way");
+    Need(library->StorePipeline(L"x", same.Get()), "StorePipeline");
+    const D3D12_PIPELINE_STATE_STREAM_DESC deep_desc = {sizeof deep, &deep}, simple_desc = {sizeof simple, &simple};
+    Expect(library->LoadPipeline(L"x", &deep_desc, IID_PPV_ARGS(&none)) == S_OK && library->LoadPipeline(L"x", &simple_desc, IID_PPV_ARGS(none.ReleaseAndGetAddressOf())) == E_INVALIDARG, "a library finds a pipeline by its stream");
+
+    none.Reset();
+    Expect(make(simple, none, 8) == E_INVALIDARG && !none, "a stream that ends too early");
+    deep.depth.value.DepthBoundsTestEnable = TRUE;
+    Expect(make(deep, none) == E_NOTIMPL && !none, "a depth bounds test says it is missing");
+    calculate.shader.type = static_cast<D3D12_PIPELINE_STATE_SUBOBJECT_TYPE>(777);
+    Expect(FAILED(make(calculate, none)) && !none, "a stream with an unknown part");
 }
 
 // Pictures with more than 8 bits for each colour. Shaders read back what was drawn, cleared and mixed.
@@ -1115,7 +1218,6 @@ void TestMistakes(Lab& lab, Painter& paint) {
     });
     refuse("for two render targets", E_NOTIMPL, [](auto& d) { d.NumRenderTargets = 2; d.RTVFormats[1] = d.RTVFormats[0]; });
     refuse("that draws into nothing", E_NOTIMPL, [](auto& d) { d.NumRenderTargets = 0; d.DSVFormat = DXGI_FORMAT_UNKNOWN; });
-    refuse("with a render target, but without a pixel shader", E_NOTIMPL, [](auto& d) { d.PS = {}; });
 
     const auto texture = [&](const char* what, HRESULT want, const std::function<void(D3D12_RESOURCE_DESC&)>& change) {
         auto desc = TargetDesc();
@@ -1170,6 +1272,7 @@ int main() {
         TestTargetFormats(*lab, *paint);
         TestGeometry(*lab, *paint);
         TestWithoutDepth(*lab, *paint);
+        TestStreams(*lab, *paint);
         TestMistakes(*lab, *paint);  // last, because other engines do not get over them
     }
     setup.Finish();

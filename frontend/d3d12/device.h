@@ -96,6 +96,7 @@ public:
     IRONVEIL_RETURNS_STRUCT(LUID, GetAdapterLuid, luid_)
 
     // Of the newer versions. Everything else in them is in gaps.h.
+    HRESULT STDMETHODCALLTYPE CreatePipelineState(const D3D12_PIPELINE_STATE_STREAM_DESC* desc, REFIID riid, void** result) override;
     HRESULT STDMETHODCALLTYPE CreatePipelineLibrary(const void* blob, SIZE_T size, REFIID riid, void** result) override;
     HRESULT STDMETHODCALLTYPE EnqueueMakeResident(D3D12_RESIDENCY_FLAGS flags, UINT count, ID3D12Pageable* const* objects, ID3D12Fence* fence, UINT64 value) override;
     HRESULT STDMETHODCALLTYPE CreateCommandList1(UINT node, D3D12_COMMAND_LIST_TYPE type, D3D12_COMMAND_LIST_FLAGS flags, REFIID riid, void** result) override;

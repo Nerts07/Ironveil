@@ -36,10 +36,29 @@ mkdir -p "$out"
 export IRONVEIL_MANIFEST="$PWD/runtime/manifest.json"
 real="${IRONVEIL_HOME:-$HOME/Library/Application Support/Ironveil}"
 
+# Pictures to save, and keys that show the other modes of a sample: "20:0x31" presses the 1 before picture 20.
+modes() { # <sample>
+  case "$1" in
+  D3D12Fullscreen) echo "3,60,90,150 20:0x20,75:0x27,110:0x20" ;;                 # full screen, another resolution, back
+  D3D12HDR) echo "3,40,90 20:0x22,60:0x22" ;;                                     # 8, 10 and 16 bits
+  D3D12ExecuteIndirect) echo "3,60,120 30:0x20,90:0x20" ;;                        # without and with culling
+  D3D12SmallResources) echo "3,60,120 30:0x20,90:0x20" ;;                         # committed and placed textures
+  D3D12SM6WaveIntrinsics) echo "5,15,25,35,45,55,65,75,85 10:0x32,20:0x33,30:0x34,40:0x35,50:0x36,60:0x37,70:0x38,80:0x39" ;;  # nine ways
+  D3D12PipelineStateCache) echo "3,35,85,150 20:0x43,40:0x4d,60:0x43,90:0x31,95:0x32" ;;  # a new library, then single cached pipelines, then fewer effects
+  D3D12Residency) echo "3,40,80 -" ;;                                             # it goes on to 8 GB, so stop early
+  *) echo "3,60,150 -" ;;
+  esac
+}
+
 run() { # <sample>
   local name="$1" log="$out/$1.log" status started=$SECONDS home="$PWD/build/samples/home/$1" prefix
   [ "$engine" = engine ] && home="$PWD/build/engine-test/$1/home"
-  local environment=("SAMPLE_OUT=G:\\${out//\//\\}\\$name" "SAMPLE_FRAMES=${SAMPLE_FRAMES:-3,60,150}" ${settings[@]+"${settings[@]}"})
+  local frames keys
+  read -r frames keys <<<"$(modes "$name")"
+  local environment=("SAMPLE_OUT=G:\\${out//\//\\}\\$name" "SAMPLE_FRAMES=${SAMPLE_FRAMES:-$frames}")
+  [ "$keys" = - ] || environment+=("SAMPLE_KEYS=$keys")
+  [ "$name" = D3D12Residency ] && environment+=("IRONVEIL_BUDGET=600")  # MB, so that it must move textures away early
+  environment+=(${settings[@]+"${settings[@]}"})  # what the caller wants comes last and wins
   rm -f "$out/$name"-*.raw "$log"
   if [ "$engine" = engine ]; then
     ENGINE_FOLDER="$name" scripts/run-on-engine.sh IRONVEIL_LOG=info "${environment[@]}" "$bin/$name/$name.exe" >"$log" 2>&1 & 
