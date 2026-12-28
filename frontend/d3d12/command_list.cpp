@@ -5,6 +5,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -22,9 +23,9 @@ const TargetDescriptor& TargetAt(D3D12_CPU_DESCRIPTOR_HANDLE handle) {
 bool IsBuffer(const Resource& resource) { return resource.Desc().Dimension == D3D12_RESOURCE_DIMENSION_BUFFER; }
 bool Fits(const Resource& buffer, UINT64 offset, UINT64 size) { return offset <= buffer.Desc().Width && size <= buffer.Desc().Width - offset; }
 
-// Commands that a list for calculations may not have.
-bool IsForDrawing(iv_command_type type) {
-    switch (type) {
+// Whether a kind of list may have a command. A bundle has none of its own: what it may do was kept before this.
+bool MayHave(D3D12_COMMAND_LIST_TYPE list, iv_command_type command) {
+    switch (command) {
     case IV_CMD_SET_TARGET:
     case IV_CMD_CLEAR_TARGET:
     case IV_CMD_CLEAR_DEPTH:
@@ -33,9 +34,22 @@ bool IsForDrawing(iv_command_type type) {
     case IV_CMD_SET_TOPOLOGY:
     case IV_CMD_SET_VERTEX_BUFFER:
     case IV_CMD_SET_INDEX_BUFFER:
+    case IV_CMD_SET_BLEND_FACTOR:
     case IV_CMD_DRAW:
     case IV_CMD_DRAW_INDEXED:
-    case IV_CMD_BEGIN_QUERY: return true;
+    case IV_CMD_BEGIN_QUERY: return list == D3D12_COMMAND_LIST_TYPE_DIRECT;
+    default: return list == D3D12_COMMAND_LIST_TYPE_DIRECT || list == D3D12_COMMAND_LIST_TYPE_COMPUTE;
+    }
+}
+
+bool IsClearOrCopy(iv_command_type command) {
+    switch (command) {
+    case IV_CMD_CLEAR_TARGET:
+    case IV_CMD_CLEAR_DEPTH:
+    case IV_CMD_CLEAR_WRITABLE:
+    case IV_CMD_COPY_BUFFER:
+    case IV_CMD_COPY_BUFFER_TO_TEXTURE:
+    case IV_CMD_COPY_TEXTURE_TO_BUFFER: return true;
     default: return false;
     }
 }
@@ -49,7 +63,8 @@ void CommandList::Record(iv_command_type type, Command command) {
     static_assert(sizeof(Command) % 8 == 0);
     if (!recording_) return Fail(E_FAIL, "a command was recorded into a closed command list");
     if (FAILED(error_)) return;
-    if (type_ != D3D12_COMMAND_LIST_TYPE_DIRECT && IsForDrawing(type)) return Fail(E_INVALIDARG, "a command for drawing in a compute list");
+    if (!MayHave(type_, type)) return Fail(E_INVALIDARG, type_ == D3D12_COMMAND_LIST_TYPE_BUNDLE ? "a command that a bundle may not have" : "a command for drawing in a compute list");
+    if (state_.predicated && IsClearOrCopy(type)) return Missing("clears and copies under predication");
     command.header = {static_cast<uint32_t>(type), sizeof(Command)};
     const auto* bytes = reinterpret_cast<const uint8_t*>(&command);
     const HRESULT hr = Guard([&] {
@@ -57,6 +72,19 @@ void CommandList::Record(iv_command_type type, Command command) {
         return S_OK;
     });
     if (FAILED(hr)) error_ = hr;
+}
+
+template <typename Call>
+bool CommandList::Keep(Call call) {
+    if (type_ != D3D12_COMMAND_LIST_TYPE_BUNDLE) return false;
+    if (!recording_) Fail(E_FAIL, "a command was recorded into a closed bundle");
+    if (FAILED(error_)) return true;
+    const HRESULT hr = Guard([&] {
+        calls_.emplace_back(std::move(call));
+        return S_OK;
+    });
+    if (FAILED(hr)) error_ = hr;
+    return true;
 }
 
 void CommandList::Fail(HRESULT error, const char* why) {
@@ -93,6 +121,7 @@ HRESULT CommandList::Reset(ID3D12CommandAllocator* allocator, ID3D12PipelineStat
     recording_ = true;
     state_ = {};
     open_queries_.clear();
+    calls_.clear();
     error_ = S_OK;
     if (pipeline) SetPipelineState(pipeline);
     return S_OK;
@@ -110,7 +139,7 @@ HRESULT CommandList::Close() {
 }
 
 bool CommandList::Recorded(iv_command_list& commands) const {
-    if (recording_ || !stream_ || FAILED(error_) || generation_ != allocator_->Generation()) return false;
+    if (!Finished()) return false;
     commands = {ToAddress(stream_->data()), stream_->size()};
     return true;
 }
@@ -129,7 +158,8 @@ bool CommandList::Ready(Arguments& arguments) {
 bool CommandList::ReadyToDraw() {
     const auto no = [&](const char* why) { Fail(E_INVALIDARG, why); return false; };
     if (!Ready(state_.drawing)) return false;
-    if (!state_.has_target) return no("a draw without a render target");
+    if (!state_.has_topology) return no("a draw without a topology, which says how vertices form triangles");
+    if (state_.pipeline->UsesTarget() && !state_.has_target) return no("a draw without a render target");
     if (state_.pipeline->UsesDepth() && !state_.has_depth) return no("a draw without the depth buffer that its pipeline uses");
     if (std::exchange(state_.drawing.changed, false)) Record(IV_CMD_SET_ROOT_ARGUMENTS, state_.drawing.command);
     return true;
@@ -141,13 +171,35 @@ bool CommandList::ReadyToCompute() {
     return true;
 }
 
+void CommandList::ExecuteBundle(ID3D12GraphicsCommandList* list) {
+    const auto* bundle = static_cast<CommandList*>(list);
+    if (type_ != D3D12_COMMAND_LIST_TYPE_DIRECT || !bundle || bundle->type_ != D3D12_COMMAND_LIST_TYPE_BUNDLE || !bundle->Finished())
+        return Fail(E_INVALIDARG, "ExecuteBundle needs a direct list, and a bundle that was closed without a mistake");
+    // The bundle starts with everything of this list, apart from these two. What it sets stays.
+    const auto* pipeline = std::exchange(state_.pipeline, nullptr);
+    const bool has_topology = std::exchange(state_.has_topology, false);
+    for (const auto& call : bundle->calls_) call(*this);
+    if (!state_.pipeline) state_.pipeline = pipeline;
+    state_.has_topology |= has_topology;
+}
+
+void CommandList::SetPredication(ID3D12Resource* resource, UINT64 offset, D3D12_PREDICATION_OP operation) {
+    const auto* buffer = static_cast<Resource*>(resource);
+    if (buffer && (!IsBuffer(*buffer) || offset % 8 || !Fits(*buffer, offset, 8) || (operation != D3D12_PREDICATION_OP_EQUAL_ZERO && operation != D3D12_PREDICATION_OP_NOT_EQUAL_ZERO)))
+        return Fail(E_INVALIDARG, "SetPredication with a place that is no multiple of 8 or beyond the end of a buffer, or with a wrong operation");
+    Record(IV_CMD_SET_PREDICATION, iv_cmd_set_predication{{}, buffer ? buffer->Handle() : 0, buffer ? offset : 0, operation == D3D12_PREDICATION_OP_EQUAL_ZERO, 0});
+    state_.predicated = buffer != nullptr;
+}
+
 void CommandList::Dispatch(UINT x, UINT y, UINT z) {
+    if (Keep([=](CommandList& to) { to.Dispatch(x, y, z); })) return;
     constexpr UINT kMost = D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
     if (x > kMost || y > kMost || z > kMost) return Fail(E_INVALIDARG, "Dispatch with more than 65535 groups in one direction");
     if (ReadyToCompute()) Record(IV_CMD_DISPATCH, iv_cmd_dispatch{{}, {x, y, z}, 0});
 }
 
 void CommandList::ExecuteIndirect(ID3D12CommandSignature* signature, UINT max_count, ID3D12Resource* commands, UINT64 commands_offset, ID3D12Resource* count, UINT64 count_offset) {
+    if (Keep([=](CommandList& to) { to.ExecuteIndirect(signature, max_count, commands, commands_offset, count, count_offset); })) return;
     const auto* kind = static_cast<CommandSignature*>(signature);
     const auto *buffer = static_cast<Resource*>(commands), *counter = static_cast<Resource*>(count);
     if (!kind || !buffer || !IsBuffer(*buffer) || (counter && !IsBuffer(*counter))) return Fail(E_INVALIDARG, "ExecuteIndirect without a signature or buffer");
@@ -168,16 +220,24 @@ void CommandList::ExecuteIndirect(ID3D12CommandSignature* signature, UINT max_co
 }
 
 void CommandList::DrawInstanced(UINT vertices, UINT instances, UINT first_vertex, UINT first_instance) {
+    if (Keep([=](CommandList& to) { to.DrawInstanced(vertices, instances, first_vertex, first_instance); })) return;
     if (ReadyToDraw()) Record(IV_CMD_DRAW, iv_cmd_draw{{}, vertices, instances, first_vertex, first_instance});
 }
 
 void CommandList::DrawIndexedInstanced(UINT indices, UINT instances, UINT first_index, INT base_vertex, UINT first_instance) {
+    if (Keep([=](CommandList& to) { to.DrawIndexedInstanced(indices, instances, first_index, base_vertex, first_instance); })) return;
     if (!state_.has_indices) return Fail(E_INVALIDARG, "a draw with indices, but without an index buffer");
     if (ReadyToDraw()) Record(IV_CMD_DRAW_INDEXED, iv_cmd_draw_indexed{{}, indices, instances, first_index, base_vertex, first_instance, 0});
 }
 
 void CommandList::IASetVertexBuffers(UINT first, UINT count, const D3D12_VERTEX_BUFFER_VIEW* views) {
     if (first + uint64_t{count} > 16) return Missing("IASetVertexBuffers with more than 16 buffers");
+    if (type_ == D3D12_COMMAND_LIST_TYPE_BUNDLE) {
+        std::array<D3D12_VERTEX_BUFFER_VIEW, 16> copy = {};
+        if (views) std::copy_n(views, count, copy.begin());
+        Keep([=](CommandList& to) { to.IASetVertexBuffers(first, count, copy.data()); });
+        return;
+    }
     for (UINT i = 0; i < count; ++i) {
         iv_cmd_set_vertex_buffer command = {};
         command.slot = first + i;
@@ -195,6 +255,7 @@ void CommandList::IASetVertexBuffers(UINT first, UINT count, const D3D12_VERTEX_
 }
 
 void CommandList::IASetIndexBuffer(const D3D12_INDEX_BUFFER_VIEW* view) {
+    if (Keep([copy = view ? *view : D3D12_INDEX_BUFFER_VIEW{}](CommandList& to) { to.IASetIndexBuffer(&copy); })) return;
     iv_cmd_set_index_buffer command = {};
     command.index_size = 2;
     if (view && view->BufferLocation) {
@@ -211,9 +272,18 @@ void CommandList::IASetIndexBuffer(const D3D12_INDEX_BUFFER_VIEW* view) {
 }
 
 void CommandList::IASetPrimitiveTopology(D3D12_PRIMITIVE_TOPOLOGY topology) {
+    if (Keep([=](CommandList& to) { to.IASetPrimitiveTopology(topology); })) return;
     if (topology != D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST && topology != D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP)
         return Missing("IASetPrimitiveTopology with anything but triangles");
     Record(IV_CMD_SET_TOPOLOGY, iv_cmd_set_topology{{}, static_cast<uint32_t>(topology), 0});
+    state_.has_topology = true;
+}
+
+void CommandList::OMSetBlendFactor(const FLOAT* factor) {
+    iv_cmd_set_blend_factor command = {{}, {1, 1, 1, 1}};  // what Direct3D takes when the program gives none
+    if (factor) std::copy_n(factor, 4, command.factor);
+    if (Keep([=](CommandList& to) { to.OMSetBlendFactor(command.factor); })) return;
+    Record(IV_CMD_SET_BLEND_FACTOR, command);
 }
 
 void CommandList::RSSetViewports(UINT count, const D3D12_VIEWPORT* viewports) {
@@ -229,6 +299,7 @@ void CommandList::RSSetScissorRects(UINT count, const D3D12_RECT* rects) {
 
 void CommandList::SetPipelineState(ID3D12PipelineState* pipeline) {
     if (!pipeline) return Fail(E_INVALIDARG, "SetPipelineState without a pipeline");
+    if (Keep([=](CommandList& to) { to.SetPipelineState(pipeline); })) return;
     state_.pipeline = static_cast<PipelineState*>(pipeline);
     if (type_ != D3D12_COMMAND_LIST_TYPE_DIRECT && !state_.pipeline->IsCompute()) return Fail(E_INVALIDARG, "a pipeline for drawing in a compute list");
     Record(IV_CMD_SET_PIPELINE, iv_cmd_set_pipeline{{}, state_.pipeline->Handle()});
@@ -242,7 +313,10 @@ bool CommandList::Belongs(const Arguments& arguments) {
     return false;
 }
 
+// In the next four, a bundle remembers only whether an argument is for drawing or for calculating. The list that plays it
+// has arguments of its own.
 void CommandList::SetRoot(Arguments& arguments, ID3D12RootSignature* signature) {
+    if (Keep([compute = &arguments == &state_.computing, signature](CommandList& to) { to.SetRoot(to.Of(compute), signature); })) return;
     if (!Belongs(arguments)) return;
     const auto* root = static_cast<RootSignature*>(signature);
     if (root && arguments.root && root->SameAs(*arguments.root)) return;  // Direct3D keeps the arguments in this case
@@ -265,6 +339,13 @@ uint8_t* CommandList::Place(Arguments& arguments, UINT parameter, D3D12_ROOT_PAR
 }
 
 void CommandList::SetConstants(Arguments& arguments, UINT parameter, UINT count, const void* values, UINT offset) {
+    if (type_ == D3D12_COMMAND_LIST_TYPE_BUNDLE) {
+        std::array<uint32_t, D3D12_MAX_ROOT_COST> copy = {};
+        if (count > copy.size() || (count && !values)) return Fail(E_INVALIDARG, "more root constants than there can be, or none at all");
+        if (count) memcpy(copy.data(), values, size_t{count} * 4);
+        Keep([=, compute = &arguments == &state_.computing](CommandList& to) { to.SetConstants(to.Of(compute), parameter, count, copy.data(), offset); });
+        return;
+    }
     uint8_t* place = Place(arguments, parameter, D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, "root constants for a parameter that has none");
     if (!place) return;
     if ((count && !values) || uint64_t{offset} + count > arguments.root->Parameters()[parameter].constants) return Fail(E_INVALIDARG, "more root constants than the parameter has");
@@ -272,6 +353,7 @@ void CommandList::SetConstants(Arguments& arguments, UINT parameter, UINT count,
 }
 
 void CommandList::SetAddress(Arguments& arguments, UINT parameter, D3D12_ROOT_PARAMETER_TYPE type, D3D12_GPU_VIRTUAL_ADDRESS address) {
+    if (Keep([=, compute = &arguments == &state_.computing](CommandList& to) { to.SetAddress(to.Of(compute), parameter, type, address); })) return;
     uint8_t* place = Place(arguments, parameter, type, "the address of a buffer for a parameter of another kind");
     if (!place) return;
     if (address % (type == D3D12_ROOT_PARAMETER_TYPE_CBV ? D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT : 4))
@@ -280,6 +362,7 @@ void CommandList::SetAddress(Arguments& arguments, UINT parameter, D3D12_ROOT_PA
 }
 
 void CommandList::SetTable(Arguments& arguments, UINT parameter, D3D12_GPU_DESCRIPTOR_HANDLE table) {
+    if (Keep([=, compute = &arguments == &state_.computing](CommandList& to) { to.SetTable(to.Of(compute), parameter, table); })) return;
     // The handle is the address of the first descriptor, which is what the shaders expect.
     if (uint8_t* place = Place(arguments, parameter, D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, "a descriptor table for a parameter that is none")) memcpy(place, &table.ptr, sizeof table.ptr);
 }
@@ -290,6 +373,7 @@ void CommandList::SetDescriptorHeaps(UINT count, ID3D12DescriptorHeap* const* he
     for (UINT i = 0; i < count; ++i)
         if (!heaps[i] || !(static_cast<DescriptorHeap*>(heaps[i])->Desc().Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE))
             return Fail(E_INVALIDARG, "SetDescriptorHeaps with a heap that shaders cannot see");
+    Keep([](CommandList&) {});  // only to notice a bundle that is closed
 }
 
 // ---- Targets and copies ----
@@ -310,7 +394,6 @@ void CommandList::ResourceBarrier(UINT count, const D3D12_RESOURCE_BARRIER* barr
 
 void CommandList::OMSetRenderTargets(UINT count, const D3D12_CPU_DESCRIPTOR_HANDLE* targets, BOOL, const D3D12_CPU_DESCRIPTOR_HANDLE* depth) {
     if (count > 1) return Missing("OMSetRenderTargets with several targets");
-    if (!count && depth) return Missing("OMSetRenderTargets with only a depth buffer");
     if ((count && (!targets || !targets[0].ptr)) || (depth && !depth->ptr)) return Fail(E_INVALIDARG, "OMSetRenderTargets without a descriptor");
     const iv_cmd_set_target command = {{}, count ? TargetAt(targets[0]).texture : 0, depth ? TargetAt(*depth).texture : 0};
     state_.has_target = command.texture != 0;
@@ -356,31 +439,35 @@ void CommandList::CopyTextureRegion(const D3D12_TEXTURE_COPY_LOCATION* to, UINT 
     const Format format = FormatOf(texture.Desc().Format);
     if (!format.Can(kTexture)) return Missing("CopyTextureRegion with a depth buffer");
     const UINT width = std::max(static_cast<UINT>(texture.Desc().Width) >> level, 1u), height = std::max(texture.Desc().Height >> level, 1u);
+    // Copies count pixels, also in a compressed texture. But they always move whole blocks, which may be larger than a
+    // small level.
+    const UINT whole_width = format.Whole(width), whole_height = format.Whole(height), block = format.block;
 
     // The box is a part of the source, which is the picture in the buffer for an upload and the texture otherwise.
-    const UINT source_width = upload ? place.Footprint.Width : width, source_height = upload ? place.Footprint.Height : height;
+    const UINT source_width = upload ? place.Footprint.Width : whole_width, source_height = upload ? place.Footprint.Height : whole_height;
     const D3D12_BOX all = {0, 0, 0, source_width, source_height, 1};
     const D3D12_BOX& area = box ? *box : all;
     if (box && (box->left >= box->right || box->top >= box->bottom || box->front >= box->back)) return;  // Direct3D copies nothing
     const uint64_t copy_width = area.right - area.left, copy_height = area.bottom - area.top;
-    const uint64_t room_width = upload ? width : place.Footprint.Width, room_height = upload ? height : place.Footprint.Height;
+    const uint64_t room_width = upload ? whole_width : place.Footprint.Width, room_height = upload ? whole_height : place.Footprint.Height;
 
     const bool right_layout = place.Footprint.Format == texture.Desc().Format && place.Footprint.Depth == 1 && place.Footprint.RowPitch % D3D12_TEXTURE_DATA_PITCH_ALIGNMENT == 0 &&
-                              place.Footprint.RowPitch >= uint64_t{place.Footprint.Width} * format.size && place.Offset % D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT == 0;
+                              place.Footprint.RowPitch >= uint64_t{format.Blocks(place.Footprint.Width)} * format.size && place.Footprint.Width % block == 0 && place.Footprint.Height % block == 0 && place.Offset % D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT == 0;
     const bool right_area = area.front == 0 && area.back == 1 && !z && area.right <= source_width && area.bottom <= source_height && copy_width && copy_height &&
-                            x + copy_width <= room_width && y + copy_height <= room_height;
+                            x + copy_width <= room_width && y + copy_height <= room_height && x % block == 0 && y % block == 0 && area.left % block == 0 && area.top % block == 0 &&
+                            copy_width % block == 0 && copy_height % block == 0;
     if (!right_layout || !right_area) return Fail(E_INVALIDARG, "CopyTextureRegion with a layout that does not fit");
 
     iv_cmd_copy_texture_to_buffer command = {};
     command.texture = texture.Handle();
     command.buffer = buffer.Handle();
-    command.buffer_offset = place.Offset + (upload ? uint64_t{area.top} * place.Footprint.RowPitch + uint64_t{area.left} * format.size : 0);
+    command.buffer_offset = place.Offset + (upload ? uint64_t{area.top / block} * place.Footprint.RowPitch + uint64_t{area.left / block} * format.size : 0);
     command.row_pitch = place.Footprint.RowPitch;
     command.level = level;
     command.x = upload ? x : area.left;
     command.y = upload ? y : area.top;
-    command.width = static_cast<uint32_t>(copy_width);
-    command.height = static_cast<uint32_t>(copy_height);
+    command.width = std::min(static_cast<uint32_t>(copy_width), width - command.x);
+    command.height = std::min(static_cast<uint32_t>(copy_height), height - command.y);
     Record(upload ? IV_CMD_COPY_BUFFER_TO_TEXTURE : IV_CMD_COPY_TEXTURE_TO_BUFFER, command);
 }
 

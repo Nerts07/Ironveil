@@ -44,7 +44,9 @@ HRESULT RootSignature::Create(Device& device, std::vector<uint8_t> blob, RootSig
             root->samplers_address_ = buffer.gpu_address;
             auto* table = reinterpret_cast<iv_descriptor*>(buffer.cpu_address);
             for (const auto& s : samplers) {
-                const D3D12_SAMPLER_DESC sampler = {s.Filter, s.AddressU, s.AddressV, s.AddressW, s.MipLODBias, s.MaxAnisotropy, s.ComparisonFunc, {}, s.MinLOD, s.MaxLOD};
+                if (s.BorderColor > D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE) return NotImplemented("a static sampler with a border of integers");
+                const float color = s.BorderColor == D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE, alpha = s.BorderColor != D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK;
+                const D3D12_SAMPLER_DESC sampler = {s.Filter, s.AddressU, s.AddressV, s.AddressW, s.MipLODBias, s.MaxAnisotropy, s.ComparisonFunc, {color, color, color, alpha}, s.MinLOD, s.MaxLOD};
                 if (const HRESULT hr = device.MakeSampler(sampler, *table++); FAILED(hr)) return hr;
             }
         }
@@ -89,26 +91,44 @@ HRESULT ReadInputLayout(const D3D12_INPUT_LAYOUT_DESC& layout, std::vector<iv_in
 
 }  // namespace
 
+namespace {
+
+HRESULT ReadBlending(const D3D12_RENDER_TARGET_BLEND_DESC& desc, iv_blend& blend) {
+    if (desc.LogicOpEnable) return NotImplemented("logic operations");
+    if (!desc.BlendEnable) return S_OK;
+    for (const D3D12_BLEND factor : {desc.SrcBlend, desc.DestBlend, desc.SrcBlendAlpha, desc.DestBlendAlpha})
+        if (factor >= D3D12_BLEND_SRC1_COLOR) return NotImplemented("blending with two colours of the shader, or with a factor for alpha alone");
+    // Direct3D does not allow a factor with three colours for the alpha channel.
+    for (const D3D12_BLEND factor : {desc.SrcBlendAlpha, desc.DestBlendAlpha})
+        if (factor == D3D12_BLEND_SRC_COLOR || factor == D3D12_BLEND_INV_SRC_COLOR || factor == D3D12_BLEND_DEST_COLOR || factor == D3D12_BLEND_INV_DEST_COLOR) return E_INVALIDARG;
+    blend = {1, static_cast<uint32_t>(desc.SrcBlend), static_cast<uint32_t>(desc.DestBlend), static_cast<uint32_t>(desc.BlendOp),
+             static_cast<uint32_t>(desc.SrcBlendAlpha), static_cast<uint32_t>(desc.DestBlendAlpha), static_cast<uint32_t>(desc.BlendOpAlpha), 0};
+    return S_OK;
+}
+
+}  // namespace
+
 HRESULT PipelineState::Create(Device& device, const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc, PipelineState** result) {
     // Say no to everything that would be ignored. A pipeline that draws something else is worse than none.
     const auto& raster = desc.RasterizerState;
-    const auto& blend = desc.BlendState.RenderTarget[0];
+    const Uses uses = {false, desc.NumRenderTargets != 0, desc.DSVFormat != DXGI_FORMAT_UNKNOWN};
     if (!desc.pRootSignature) return NotImplemented("a pipeline with its root signature inside the shader");
     if (!desc.VS.pShaderBytecode) return E_INVALIDARG;
-    if (!desc.PS.pShaderBytecode) return NotImplemented("a pipeline without a pixel shader");
+    if (!desc.PS.pShaderBytecode && uses.target) return NotImplemented("a pipeline with a render target, but without a pixel shader");
     if (desc.DS.BytecodeLength || desc.HS.BytecodeLength || desc.GS.BytecodeLength) return NotImplemented("tessellation and geometry shaders");
     if (desc.StreamOutput.NumEntries || desc.StreamOutput.NumStrides) return NotImplemented("stream output");
-    if (desc.BlendState.AlphaToCoverageEnable || blend.BlendEnable || blend.LogicOpEnable) return NotImplemented("blending");
+    if (desc.BlendState.AlphaToCoverageEnable) return NotImplemented("alpha to coverage");
     if (desc.SampleMask != UINT_MAX) return NotImplemented("a sample mask");
     if (raster.FillMode != D3D12_FILL_MODE_SOLID) return NotImplemented("wireframe drawing");
     if (raster.DepthBias || raster.DepthBiasClamp != 0 || raster.SlopeScaledDepthBias != 0) return NotImplemented("depth bias");
     if (raster.ConservativeRaster || raster.ForcedSampleCount) return NotImplemented("conservative rasterization");
     if (desc.DepthStencilState.StencilEnable) return NotImplemented("stencil tests");
-    if (desc.DSVFormat != DXGI_FORMAT_UNKNOWN && desc.DSVFormat != DXGI_FORMAT_D32_FLOAT) return NotImplemented("a depth buffer that is not D32_FLOAT");
+    if (uses.depth && desc.DSVFormat != DXGI_FORMAT_D32_FLOAT) return NotImplemented("a depth buffer that is not D32_FLOAT");
     if (desc.IBStripCutValue != D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED) return NotImplemented("cutting triangle strips");
     if (desc.PrimitiveTopologyType != D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE) return NotImplemented("a pipeline for points, lines or patches");
-    if (desc.NumRenderTargets != 1) return NotImplemented("a pipeline without exactly one render target");
-    if (!FormatOf(desc.RTVFormats[0]).Can(kTarget)) return NotImplemented("a pipeline for a target that is not RGBA with 8 bits");
+    if (desc.NumRenderTargets > 1) return NotImplemented("a pipeline for several render targets");
+    if (uses.target && !FormatOf(desc.RTVFormats[0]).Can(kTarget)) return NotImplemented("a pipeline for a target that is not RGBA with 8 bits");
+    if (!uses.target && !uses.depth) return NotImplemented("a pipeline without a render target and a depth buffer");
     if (desc.SampleDesc.Count != 1) return NotImplemented("multisampling");
     if (desc.Flags != D3D12_PIPELINE_STATE_FLAG_NONE) return NotImplemented("pipeline flags");
 
@@ -124,8 +144,12 @@ HRESULT PipelineState::Create(Device& device, const D3D12_GRAPHICS_PIPELINE_STAT
     params.pixel_shader_size = desc.PS.BytecodeLength;
     params.root_signature = ToAddress(root.data());
     params.root_signature_size = root.size();
-    params.target_format = static_cast<uint32_t>(desc.RTVFormats[0]);
-    params.write_mask = blend.RenderTargetWriteMask;
+    if (uses.target) {
+        const auto& target = desc.BlendState.RenderTarget[0];
+        if (const HRESULT hr = ReadBlending(target, params.blend); FAILED(hr)) return hr;
+        params.target_format = static_cast<uint32_t>(desc.RTVFormats[0]);
+        params.write_mask = target.RenderTargetWriteMask;
+    }
     params.cull_mode = static_cast<uint32_t>(raster.CullMode);
     params.front_counter_clockwise = raster.FrontCounterClockwise ? 1 : 0;
     params.depth_clip = raster.DepthClipEnable ? 1 : 0;
@@ -140,7 +164,7 @@ HRESULT PipelineState::Create(Device& device, const D3D12_GRAPHICS_PIPELINE_STAT
         return ToHresult(status);
     }
     BridgeObject handle(params.pipeline);
-    *result = new PipelineState(device, std::move(handle), signature, desc.DSVFormat != DXGI_FORMAT_UNKNOWN ? Kind::kDrawWithDepth : Kind::kDraw);
+    *result = new PipelineState(device, std::move(handle), signature, uses);
     return S_OK;
 }
 
@@ -160,7 +184,7 @@ HRESULT PipelineState::CreateCompute(Device& device, const D3D12_COMPUTE_PIPELIN
         return ToHresult(status);
     }
     BridgeObject handle(params.pipeline);
-    *result = new PipelineState(device, std::move(handle), signature, Kind::kCompute);
+    *result = new PipelineState(device, std::move(handle), signature, Uses{true, false, false});
     return S_OK;
 }
 

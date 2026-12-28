@@ -1,4 +1,6 @@
 #pragma once
+#include <functional>
+
 #include "objects.h"
 
 namespace ironveil {
@@ -8,6 +10,10 @@ namespace ironveil {
 //
 // Recording functions have no result. When one fails or is not implemented, the list remembers it and Close reports it,
 // so that a wrong list is never executed.
+//
+// A bundle is a small list that a direct list plays, as often as it wants. It goes on with what the direct list has set,
+// such as the target and the arguments of the shaders. So a bundle does not record commands for the GPU: it keeps the
+// calls of the program, and ExecuteBundle repeats them on the direct list.
 class CommandList final : public DeviceChild<ID3D12GraphicsCommandList, ID3D12CommandList> {
 public:
     CommandList(Device& device, D3D12_COMMAND_LIST_TYPE type) : DeviceChild(device), type_(type) {}
@@ -33,11 +39,11 @@ public:
     void STDMETHODCALLTYPE IASetPrimitiveTopology(D3D12_PRIMITIVE_TOPOLOGY topology) override;
     void STDMETHODCALLTYPE RSSetViewports(UINT count, const D3D12_VIEWPORT* viewports) override;
     void STDMETHODCALLTYPE RSSetScissorRects(UINT count, const D3D12_RECT* rects) override;
-    void STDMETHODCALLTYPE OMSetBlendFactor(const FLOAT*) override { Missing("OMSetBlendFactor"); }
-    void STDMETHODCALLTYPE OMSetStencilRef(UINT) override { Missing("OMSetStencilRef"); }
+    void STDMETHODCALLTYPE OMSetBlendFactor(const FLOAT* factor) override;
+    void STDMETHODCALLTYPE OMSetStencilRef(UINT) override {}  // only stencil tests use it, and pipelines with those are refused
     void STDMETHODCALLTYPE SetPipelineState(ID3D12PipelineState* pipeline) override;
     void STDMETHODCALLTYPE ResourceBarrier(UINT count, const D3D12_RESOURCE_BARRIER* barriers) override;
-    void STDMETHODCALLTYPE ExecuteBundle(ID3D12GraphicsCommandList*) override { Missing("ExecuteBundle"); }
+    void STDMETHODCALLTYPE ExecuteBundle(ID3D12GraphicsCommandList* list) override;
     void STDMETHODCALLTYPE SetDescriptorHeaps(UINT count, ID3D12DescriptorHeap* const* heaps) override;
     void STDMETHODCALLTYPE SetComputeRootSignature(ID3D12RootSignature* signature) override { SetRoot(state_.computing, signature); }
     void STDMETHODCALLTYPE SetGraphicsRootSignature(ID3D12RootSignature* signature) override { SetRoot(state_.drawing, signature); }
@@ -69,7 +75,7 @@ public:
     void STDMETHODCALLTYPE BeginQuery(ID3D12QueryHeap* heap, D3D12_QUERY_TYPE type, UINT index) override;
     void STDMETHODCALLTYPE EndQuery(ID3D12QueryHeap* heap, D3D12_QUERY_TYPE type, UINT index) override;
     void STDMETHODCALLTYPE ResolveQueryData(ID3D12QueryHeap* heap, D3D12_QUERY_TYPE type, UINT first, UINT count, ID3D12Resource* buffer, UINT64 offset) override;
-    void STDMETHODCALLTYPE SetPredication(ID3D12Resource*, UINT64, D3D12_PREDICATION_OP) override { Missing("SetPredication"); }
+    void STDMETHODCALLTYPE SetPredication(ID3D12Resource* buffer, UINT64 offset, D3D12_PREDICATION_OP operation) override;
     // Notes for debugging tools. They never change what is drawn, so leaving them out loses nothing.
     void STDMETHODCALLTYPE SetMarker(UINT, const void*, UINT) override {}
     void STDMETHODCALLTYPE BeginEvent(UINT, const void*, UINT) override {}
@@ -81,6 +87,10 @@ private:
     void Record(iv_command_type type, Command command);
     void Fail(HRESULT error, const char* why);  // the program made a mistake
     void Missing(const char* what);             // we cannot do this yet
+    bool Finished() const { return !recording_ && stream_ && SUCCEEDED(error_) && generation_ == allocator_->Generation(); }
+    // In a bundle, keeps a call for later and returns true. The caller then has nothing more to do.
+    template <typename Call>
+    bool Keep(Call call);
 
     // Direct3D keeps the root signature and its arguments for drawing and for calculating apart.
     struct Arguments {
@@ -88,6 +98,7 @@ private:
         bool changed = false;  // since they were last recorded
         iv_cmd_set_root_arguments command = {};
     };
+    Arguments& Of(bool compute) { return compute ? state_.computing : state_.drawing; }
     void SetRoot(Arguments& arguments, ID3D12RootSignature* signature);
     void SetConstants(Arguments& arguments, UINT parameter, UINT count, const void* values, UINT offset);
     void SetAddress(Arguments& arguments, UINT parameter, D3D12_ROOT_PARAMETER_TYPE type, D3D12_GPU_VIRTUAL_ADDRESS address);
@@ -111,10 +122,11 @@ private:
     // What the program has set since Reset. The program must keep these objects alive, as in Direct3D itself.
     struct State {
         const PipelineState* pipeline = nullptr;
-        bool has_target = false, has_depth = false, has_indices = false;
+        bool has_topology = false, has_target = false, has_depth = false, has_indices = false, predicated = false;
         Arguments drawing, computing;
     } state_;
     std::vector<std::pair<const QueryHeap*, UINT>> open_queries_;
+    std::vector<std::function<void(CommandList&)>> calls_;  // of a bundle
     HRESULT error_ = S_OK;  // the first problem since Reset
 };
 

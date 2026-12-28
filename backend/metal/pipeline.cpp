@@ -76,6 +76,40 @@ MTL::ColorWriteMask ToWriteMask(uint32_t mask) {
     return result;
 }
 
+bool ToBlendFactor(uint32_t d3d12, MTL::BlendFactor& result) {
+    switch (d3d12) {
+    case 1: result = MTL::BlendFactorZero; return true;                       // D3D12_BLEND_ZERO
+    case 2: result = MTL::BlendFactorOne; return true;                        // D3D12_BLEND_ONE
+    case 3: result = MTL::BlendFactorSourceColor; return true;                // D3D12_BLEND_SRC_COLOR
+    case 4: result = MTL::BlendFactorOneMinusSourceColor; return true;        // D3D12_BLEND_INV_SRC_COLOR
+    case 5: result = MTL::BlendFactorSourceAlpha; return true;                // D3D12_BLEND_SRC_ALPHA
+    case 6: result = MTL::BlendFactorOneMinusSourceAlpha; return true;        // D3D12_BLEND_INV_SRC_ALPHA
+    case 7: result = MTL::BlendFactorDestinationAlpha; return true;           // D3D12_BLEND_DEST_ALPHA
+    case 8: result = MTL::BlendFactorOneMinusDestinationAlpha; return true;   // D3D12_BLEND_INV_DEST_ALPHA
+    case 9: result = MTL::BlendFactorDestinationColor; return true;           // D3D12_BLEND_DEST_COLOR
+    case 10: result = MTL::BlendFactorOneMinusDestinationColor; return true;  // D3D12_BLEND_INV_DEST_COLOR
+    case 11: result = MTL::BlendFactorSourceAlphaSaturated; return true;      // D3D12_BLEND_SRC_ALPHA_SAT
+    case 14: result = MTL::BlendFactorBlendColor; return true;                // D3D12_BLEND_BLEND_FACTOR
+    case 15: result = MTL::BlendFactorOneMinusBlendColor; return true;        // D3D12_BLEND_INV_BLEND_FACTOR
+    default: return false;
+    }
+}
+
+bool SetBlending(MTL::RenderPipelineColorAttachmentDescriptor* target, const iv_blend& blend) {
+    if (!blend.enabled) return true;
+    MTL::BlendFactor factors[4];
+    if (!ToBlendFactor(blend.source, factors[0]) || !ToBlendFactor(blend.target, factors[1]) || !ToBlendFactor(blend.source_alpha, factors[2]) || !ToBlendFactor(blend.target_alpha, factors[3])) return false;
+    if (blend.operation < 1 || blend.operation > 5 || blend.alpha_operation < 1 || blend.alpha_operation > 5) return false;
+    target->setBlendingEnabled(true);
+    target->setSourceRGBBlendFactor(factors[0]);
+    target->setDestinationRGBBlendFactor(factors[1]);
+    target->setSourceAlphaBlendFactor(factors[2]);
+    target->setDestinationAlphaBlendFactor(factors[3]);
+    target->setRgbBlendOperation(static_cast<MTL::BlendOperation>(blend.operation - 1));  // the same order, from 1
+    target->setAlphaBlendOperation(static_cast<MTL::BlendOperation>(blend.alpha_operation - 1));
+    return true;
+}
+
 // Converts on a thread with a large stack. An exception must not leave that thread, so this carries it over.
 void Convert(const std::function<void()>& work) {
     std::exception_ptr thrown;
@@ -129,8 +163,10 @@ iv_status CreatePipeline(iv_pipeline_create_params& params) {
     const auto fail = [&](iv_status status, const std::string& why) { return Fail(params, status, why); };
 
     auto pipeline = std::make_unique<Pipeline>();
-    pipeline->target_format = ToMetalFormat(params.target_format);
-    if (pipeline->target_format == MTL::PixelFormatInvalid || IsDepth(pipeline->target_format)) return fail(IV_ERROR_UNSUPPORTED, "the render target format");
+    if (params.target_format) {
+        pipeline->target_format = ToMetalFormat(params.target_format);
+        if (pipeline->target_format == MTL::PixelFormatInvalid || IsDepth(pipeline->target_format) || BlockSize(pipeline->target_format) != 1) return fail(IV_ERROR_UNSUPPORTED, "the render target format");
+    }
     switch (params.cull_mode) {
     case IV_CULL_NONE: pipeline->cull_mode = MTL::CullModeNone; break;
     case IV_CULL_FRONT: pipeline->cull_mode = MTL::CullModeFront; break;
@@ -144,7 +180,7 @@ iv_status CreatePipeline(iv_pipeline_create_params& params) {
     MetalShader vertex, pixel;
     Convert([&] {
         vertex = ConvertShader(Bytes(params.vertex_shader, params.vertex_shader_size), ShaderStage::kVertex, root_signature);
-        if (vertex) pixel = ConvertShader(Bytes(params.pixel_shader, params.pixel_shader_size), ShaderStage::kPixel, root_signature);
+        if (vertex && params.pixel_shader) pixel = ConvertShader(Bytes(params.pixel_shader, params.pixel_shader_size), ShaderStage::kPixel, root_signature);
     });
     if (!vertex) return fail(IV_ERROR_UNSUPPORTED, "vertex shader: " + vertex.error);
     if (!pixel) return fail(IV_ERROR_UNSUPPORTED, "pixel shader: " + pixel.error);
@@ -152,16 +188,19 @@ iv_status CreatePipeline(iv_pipeline_create_params& params) {
 
     std::string problem = "a converted shader has no function";
     const auto vertex_function = LoadFunction(device->metal.get(), vertex, problem);
-    const auto pixel_function = LoadFunction(device->metal.get(), pixel, problem);
-    if (!vertex_function || !pixel_function) return fail(IV_ERROR_FAILED, problem);
+    const auto pixel_function = params.pixel_shader ? LoadFunction(device->metal.get(), pixel, problem) : NS::SharedPtr<MTL::Function>();
+    if (!vertex_function || (params.pixel_shader && !pixel_function)) return fail(IV_ERROR_FAILED, problem);
 
     const auto descriptor = Own(MTL::RenderPipelineDescriptor::alloc()->init());
     descriptor->setVertexFunction(vertex_function.get());
     descriptor->setFragmentFunction(pixel_function.get());
     descriptor->setInputPrimitiveTopology(MTL::PrimitiveTopologyClassTriangle);
-    auto* target = descriptor->colorAttachments()->object(0);
-    target->setPixelFormat(pipeline->target_format);
-    target->setWriteMask(ToWriteMask(params.write_mask));
+    if (params.target_format) {
+        auto* target = descriptor->colorAttachments()->object(0);
+        target->setPixelFormat(pipeline->target_format);
+        target->setWriteMask(ToWriteMask(params.write_mask));
+        if (!SetBlending(target, params.blend)) return fail(IV_ERROR_INVALID, "the way of blending");
+    }
 
     if (params.depth_format) {
         pipeline->depth_format = ToMetalFormat(params.depth_format);
@@ -202,7 +241,7 @@ iv_status CreatePipeline(iv_pipeline_create_params& params) {
     if (!pipeline->metal)
         return fail(IV_ERROR_FAILED, Describe(error));
     pipeline->vertex_arguments = ReadsArguments(reflection->vertexBindings());
-    pipeline->pixel_arguments = ReadsArguments(reflection->fragmentBindings());
+    pipeline->pixel_arguments = params.pixel_shader && ReadsArguments(reflection->fragmentBindings());
     params.pipeline = ToHandle(pipeline.release());
     return IV_OK;
 }

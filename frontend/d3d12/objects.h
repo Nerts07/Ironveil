@@ -106,16 +106,17 @@ public:
     static HRESULT CreateCompute(Device& device, const D3D12_COMPUTE_PIPELINE_STATE_DESC& desc, PipelineState** result);
     iv_object Handle() const { return handle_.Get(); }
     const RootSignature& Root() const { return *root_.Get(); }
-    bool IsCompute() const { return kind_ == Kind::kCompute; }
-    bool UsesDepth() const { return kind_ == Kind::kDrawWithDepth; }
+    struct Uses { bool compute = false, target = false, depth = false; };
+    bool IsCompute() const { return uses_.compute; }
+    bool UsesTarget() const { return uses_.target; }
+    bool UsesDepth() const { return uses_.depth; }
     HRESULT STDMETHODCALLTYPE GetCachedBlob(ID3DBlob**) override { return NotImplemented("ID3D12PipelineState::GetCachedBlob"); }
 
 private:
-    enum class Kind { kDraw, kDrawWithDepth, kCompute };
-    PipelineState(Device& device, BridgeObject handle, RootSignature* root, Kind kind) : DeviceChild(device), handle_(std::move(handle)), root_(root), kind_(kind) {}
+    PipelineState(Device& device, BridgeObject handle, RootSignature* root, Uses uses) : DeviceChild(device), handle_(std::move(handle)), root_(root), uses_(uses) {}
     BridgeObject handle_;
     ComPtr<RootSignature> root_;
-    Kind kind_;
+    Uses uses_;
 };
 
 // Describes commands that lie in a buffer: which arguments each one changes, and what it does then.

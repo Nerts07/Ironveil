@@ -27,6 +27,7 @@ const Kernels* Device::GetKernels() {
         };
         auto all = std::make_unique<Kernels>();
         all->prepare_indirect = load("prepare_indirect");
+        all->read_predicate = load("read_predicate");
         all->add_pixels = load("add_pixels");
         all->answer_yes_or_no = load("answer_yes_or_no");
         all->clear_words = load("clear_words");

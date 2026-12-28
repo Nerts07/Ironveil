@@ -14,9 +14,12 @@ enum FormatUse : UINT {
 };
 
 struct Format {
-    UINT size;  // bytes for each pixel or value
+    UINT size;  // bytes for each pixel or value, or for each block
     UINT uses;
+    UINT block = 1;  // compressed formats store squares of this many pixels, called blocks
     bool Can(FormatUse use) const { return (uses & use) != 0; }
+    UINT Blocks(UINT pixels) const { return (pixels + block - 1) / block; }
+    UINT Whole(UINT pixels) const { return Blocks(pixels) * block; }  // up to the end of the last block
 };
 
 inline Format FormatOf(DXGI_FORMAT format) {
@@ -30,6 +33,8 @@ inline Format FormatOf(DXGI_FORMAT format) {
     case DXGI_FORMAT_R32_UINT:
     case DXGI_FORMAT_R32_SINT: return {4, kTexture | kWrite | kValues};
     case DXGI_FORMAT_D32_FLOAT: return {4, kDepth};
+    case DXGI_FORMAT_R32_TYPELESS: return {4, kDepth};  // the views of such a texture say what it is: D32 to draw, R32 to read
+    case DXGI_FORMAT_BC1_UNORM: return {8, kTexture, 4};
     default: return {0, 0};
     }
 }

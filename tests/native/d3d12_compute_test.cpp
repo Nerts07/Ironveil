@@ -507,6 +507,18 @@ void TestClears(Lab& lab) {
 
 // ---- Drawing ----
 
+uint32_t Area(const Rectangle& r) { return static_cast<uint32_t>((r.right - r.left) * (r.bottom - r.top)); }
+std::vector<Rectangle> Rectangles(size_t count) {  // different sizes and places, none larger than 60 pixels
+    std::vector<Rectangle> result;
+    const Numbers noise = Noise(count * 4, 77);
+    for (size_t i = 0; i < count; ++i) {
+        const uint32_t* n = &noise[i * 4];
+        const float x = static_cast<float>(n[0] % 260), y = static_cast<float>(n[1] % 140);
+        result.push_back({x, y, x + static_cast<float>(1 + n[2] % 60), y + static_cast<float>(1 + n[3] % 60)});
+    }
+    return result;
+}
+
 void TestPixelWrites(Lab& lab, Stage& stage) {
     // The second rectangle is behind the first, which hides 20 x 50 of its pixels.
     const std::vector<Rectangle> two = {{10, 10, 60, 90}, {40, 40, 140, 100}};
@@ -1158,7 +1170,8 @@ void TestMistakes(Lab& lab, Stage& stage) {
     wrong("a query that is still open at the end", E_INVALIDARG, [&] { list->BeginQuery(occlusion.Get(), kExact, 0); });
     wrong("answers beyond the end of a buffer", E_INVALIDARG, [&] { list->ResolveQueryData(times.Get(), kTime, 0, 2, buffer.Get(), 4088); });
     wrong("answers to a place that is no multiple of 8", E_INVALIDARG, [&] { list->ResolveQueryData(times.Get(), kTime, 0, 1, buffer.Get(), 4); });
-    wrong("predication says it is missing", E_NOTIMPL, [&] { list->SetPredication(buffer.Get(), 0, D3D12_PREDICATION_OP_EQUAL_ZERO); });
+    wrong("predication at a place that is no multiple of 8", E_INVALIDARG, [&] { list->SetPredication(buffer.Get(), 4, D3D12_PREDICATION_OP_EQUAL_ZERO); });
+    wrong("predication beyond the end of a buffer", E_INVALIDARG, [&] { list->SetPredication(buffer.Get(), 4096, D3D12_PREDICATION_OP_EQUAL_ZERO); });
 
     // Command signatures.
     const auto refuse = [&](const char* what, HRESULT want, UINT stride, const std::vector<D3D12_INDIRECT_ARGUMENT_DESC>& arguments, bool with_root) {

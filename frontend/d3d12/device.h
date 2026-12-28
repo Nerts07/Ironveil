@@ -29,6 +29,7 @@ public:
     // Direct3D 12 has one device for each GPU in a program. Asking again gives the same one. While that device is
     // removed, asking fails until the program has released it everywhere.
     static HRESULT Create(REFIID riid, void** result);
+    static bool Exists();  // whether the program has a device now
 
     iv_object Handle() const { return handle_.Get(); }
     BufferMap& Buffers() { return buffers_; }

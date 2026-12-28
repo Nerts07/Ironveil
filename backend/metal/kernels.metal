@@ -14,14 +14,15 @@ struct IndirectInfo {
     uint arguments_count;  // the size of the root arguments
     uint arguments_stride;
     uint change_count;
+    uint has_go;           // whether `go` may forbid all of them
 };
 
 // One thread for each command. It copies the numbers of the draw, or writes zeros when there are fewer commands, and
 // makes the root arguments: those of the program, with the changes of this command.
 kernel void prepare_indirect(constant IndirectInfo& info [[buffer(0)]], constant ArgumentChange* changes [[buffer(1)]], constant uint* arguments [[buffer(2)]],
                              device const uint* commands [[buffer(3)]], device const uint* count [[buffer(4)]], device uint* all_numbers [[buffer(5)]],
-                             device uint* all_arguments [[buffer(6)]], uint id [[thread_position_in_grid]]) {
-    const bool used = id < (info.has_count ? min(*count, info.max_count) : info.max_count);
+                             device uint* all_arguments [[buffer(6)]], device const uint* go [[buffer(7)]], uint id [[thread_position_in_grid]]) {
+    const bool used = id < (info.has_count ? min(*count, info.max_count) : info.max_count) && (!info.has_go || *go);
     device const uint* command = commands + ulong(id) * info.stride;
     device uint* numbers = all_numbers + ulong(id) * info.numbers_count;
     for (uint i = 0; i < info.numbers_count; ++i) numbers[i] = used ? command[info.numbers + i] : 0;
@@ -30,6 +31,11 @@ kernel void prepare_indirect(constant IndirectInfo& info [[buffer(0)]], constant
     for (uint i = 0; i < info.arguments_count; ++i) mine[i] = arguments[i];
     for (uint c = 0; c < info.change_count; ++c)
         for (uint i = 0; i < changes[c].count; ++i) mine[changes[c].to + i] = command[changes[c].from + i];
+}
+
+// Whether to go on with the commands that depend on a 64-bit number. Metal has no such numbers here, so it reads two halves.
+kernel void read_predicate(device const uint2& number [[buffer(0)]], constant uint& skip_when_zero [[buffer(1)]], device uint& go [[buffer(2)]]) {
+    go = any(number != 0) == (skip_when_zero != 0);
 }
 
 // ---- Queries ----

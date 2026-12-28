@@ -56,14 +56,19 @@ add_executable(d3d12_compute_test d3d12_compute_test.cpp ../triangle/platform_na
 target_compile_definitions(d3d12_compute_test PRIVATE TRIANGLE_DXIL_FOLDER="${dxil_folder}")
 target_link_libraries(d3d12_compute_test PRIVATE native_window ironveil_frontend ironveil_bridge_native)
 
-foreach(case triangle cube test scene_test compute_test)
+# Milestone 7: what Microsoft's samples needed.
+add_executable(d3d12_draw_test d3d12_draw_test.cpp ../triangle/platform_native.cpp)
+target_compile_definitions(d3d12_draw_test PRIVATE TRIANGLE_DXIL_FOLDER="${dxil_folder}")
+target_link_libraries(d3d12_draw_test PRIVATE native_window ironveil_frontend ironveil_bridge_native)
+
+foreach(case triangle cube test scene_test compute_test draw_test)
   add_test(NAME d3d12_${case} COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/check_d3d12.sh ${case} ${CMAKE_CURRENT_BINARY_DIR})
   set_tests_properties(d3d12_${case} PROPERTIES TIMEOUT 60)
 endforeach()
 
 # Milestone 4: the same programs as .exe files, on our own DLLs in Wine. Skipped on a Mac without Wine.
 # "build" runs first and makes the .exe and .dll files for the others.
-foreach(case build triangle cube test scene_test compute_test close)
+foreach(case build triangle cube test scene_test compute_test draw_test close)
   add_test(NAME wine_${case} COMMAND ${PROJECT_SOURCE_DIR}/tests/wine/check_wine.sh ${case} ${CMAKE_CURRENT_BINARY_DIR})
   set_tests_properties(wine_${case} PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 2)
   if(case STREQUAL build)

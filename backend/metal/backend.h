@@ -54,7 +54,7 @@ using SharedStatus = std::shared_ptr<std::atomic<iv_status>>;
 // signed integers.
 struct Kernels {
     using Kernel = NS::SharedPtr<MTL::ComputePipelineState>;
-    Kernel prepare_indirect, add_pixels, answer_yes_or_no, clear_words, clear_texture[3], clear_values[3];
+    Kernel prepare_indirect, read_predicate, add_pixels, answer_yes_or_no, clear_words, clear_texture[3], clear_values[3];
 };
 
 // The GPU writes times only into buffers of a special kind. Metal allows 32 of them for each program, so all queries of a
@@ -139,7 +139,7 @@ struct Pipeline final : Object {
     static constexpr Kind kKind = Kind::kPipeline;
     Pipeline() : Object(kKind) {}
     NS::SharedPtr<MTL::RenderPipelineState> metal;
-    MTL::PixelFormat target_format = MTL::PixelFormatInvalid;
+    MTL::PixelFormat target_format = MTL::PixelFormatInvalid;  // invalid: draws only into the depth buffer
     MTL::CullMode cull_mode = MTL::CullModeNone;
     MTL::Winding front = MTL::WindingClockwise;
     MTL::DepthClipMode depth_clip = MTL::DepthClipModeClip;
@@ -193,7 +193,10 @@ MTL::PixelFormat ToMetalFormat(uint32_t dxgi_format);
 inline bool IsDepth(MTL::PixelFormat format) { return format == MTL::PixelFormatDepth32Float; }
 inline MTL::CompareFunction ToMetalCompare(uint32_t d3d12) { return static_cast<MTL::CompareFunction>(d3d12 - 1); }  // same order, from 1
 
-uint32_t BytesPerPixel(MTL::PixelFormat format);
+// Compressed formats store squares of 4 by 4 pixels, called blocks. In all others, a block is one pixel.
+uint32_t BlockSize(MTL::PixelFormat format);
+uint32_t BytesPerBlock(MTL::PixelFormat format);
+inline uint64_t Blocks(uint64_t pixels, MTL::PixelFormat format) { return (pixels + BlockSize(format) - 1) / BlockSize(format); }
 enum class ValueKind { kFloat, kUint, kInt };  // the order in Kernels
 ValueKind KindOf(MTL::PixelFormat format);     // what a shader sees
 inline bool Fits(const Buffer& buffer, uint64_t offset, uint64_t size) { return offset <= buffer.metal->length() && size <= buffer.metal->length() - offset; }

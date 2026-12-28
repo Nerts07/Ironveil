@@ -69,6 +69,7 @@ bool Encoder::PrepareCompute(bool with_arguments) {
 iv_status Encoder::Dispatch(const iv_cmd_dispatch& dispatch) {
     const MTL::Size groups(dispatch.groups[0], dispatch.groups[1], dispatch.groups[2]);
     if (!groups.width || !groups.height || !groups.depth) return IV_OK;  // allowed in Direct3D, but not in Metal
+    if (state_.go) return Perhaps(IV_INDIRECT_DISPATCH, {dispatch.groups[0], dispatch.groups[1], dispatch.groups[2]});
     if (!PrepareCompute()) return IV_ERROR_INVALID;
     compute_->dispatchThreadgroups(groups, state_.compute->group);
     return IV_OK;
@@ -94,29 +95,36 @@ iv_status Encoder::ExecuteIndirect(const iv_cmd_execute_indirect& command) {
         const auto& change = command.changes[i];
         if ((uint64_t{change.from} + change.count) * 4 > command.stride || (uint64_t{change.to} + change.count) * 4 > arguments.size) return IV_ERROR_INVALID;
     }
+    return Indirect(command, commands->metal.get(), count ? count->metal.get() : nullptr);
+}
 
-    MTL::Buffer *numbers = commands->metal.get(), *own_arguments = nullptr;
+iv_status Encoder::Indirect(const iv_cmd_execute_indirect& command, MTL::Buffer* commands, MTL::Buffer* count) {
+    const bool dispatch = command.kind == IV_INDIRECT_DISPATCH;
+    const uint32_t numbers_count = dispatch ? 3 : command.kind == IV_INDIRECT_DRAW ? 4 : 5;
+    const iv_cmd_set_root_arguments& arguments = dispatch ? state_.compute_arguments : state_.arguments;
+    MTL::Buffer *numbers = commands, *own_arguments = nullptr;
     uint64_t numbers_offset = command.commands_offset + command.numbers_offset, numbers_stride = command.stride;
     constexpr uint64_t kAlignment = 256;  // enough for every place where Metal takes a buffer
     const uint64_t arguments_stride = (arguments.size + kAlignment - 1) / kAlignment * kAlignment;
-    if (count || command.change_count) {
+    if (count || command.change_count || state_.go) {
         const Kernels* kernels = device_.GetKernels();
         if (!kernels) return IV_ERROR_FAILED;
         numbers = Scratch(uint64_t{command.max_count} * numbers_count * 4);
         own_arguments = Scratch(std::max<uint64_t>(command.max_count * arguments_stride, 4));
         if (!numbers || !own_arguments) return IV_ERROR_OUT_OF_MEMORY;
         const struct {
-            uint32_t stride, numbers, numbers_count, max_count, has_count, arguments_count, arguments_stride, change_count;
+            uint32_t stride, numbers, numbers_count, max_count, has_count, arguments_count, arguments_stride, change_count, has_go;
         } info = {command.stride / 4, command.numbers_offset / 4, numbers_count, command.max_count, count != nullptr,
-                  arguments.size / 4, static_cast<uint32_t>(arguments_stride / 4), command.change_count};
+                  arguments.size / 4, static_cast<uint32_t>(arguments_stride / 4), command.change_count, state_.go != nullptr};
         StartKernel(kernels->prepare_indirect);
         SetBytes(&info, sizeof info, 0);
         SetBytes(command.changes, sizeof(iv_argument_change) * std::max(command.change_count, 1u), 1);
         SetBytes(arguments.bytes, std::max(arguments.size, 4u), 2);
-        SetBuffer(commands->metal.get(), command.commands_offset, 3);
-        SetBuffer((count ? count : commands)->metal.get(), count ? command.count_offset : 0, 4);
+        SetBuffer(commands, command.commands_offset, 3);
+        SetBuffer(count ? count : commands, count ? command.count_offset : 0, 4);
         SetBuffer(numbers, 0, 5);
         SetBuffer(own_arguments, 0, 6);
+        SetBuffer(state_.go ? state_.go : commands, 0, 7);
         compute_->dispatchThreads(MTL::Size(command.max_count, 1, 1), MTL::Size(std::min(command.max_count, 64u), 1, 1));
         numbers_offset = 0;
         numbers_stride = numbers_count * 4;
@@ -152,6 +160,39 @@ iv_status Encoder::ExecuteIndirect(const iv_cmd_execute_indirect& command) {
         else pass_->drawPrimitives(Primitive(), numbers, offset);
     }
     return IV_OK;
+}
+
+// ---- Predication: the GPU itself decides whether to do something ----
+
+// Direct3D reads the number only once, when predication is switched on. So this makes a copy: whether to go on.
+iv_status Encoder::SetPredication(const iv_cmd_set_predication& predication) {
+    state_.go = nullptr;
+    if (!predication.buffer) return IV_OK;
+    const auto* buffer = Get<Buffer>(predication.buffer);
+    if (!buffer || predication.offset % 8 || !Fits(*buffer, predication.offset, 8)) return IV_ERROR_INVALID;
+    const Kernels* kernels = device_.GetKernels();
+    if (!kernels) return IV_ERROR_FAILED;
+    MTL::Buffer* go = Scratch(4);
+    if (!go) return IV_ERROR_OUT_OF_MEMORY;
+    StartKernel(kernels->read_predicate);
+    SetBuffer(buffer->metal.get(), predication.offset, 0);
+    SetBytes(&predication.skip_when_zero, sizeof predication.skip_when_zero, 1);
+    SetBuffer(go, 0, 2);
+    compute_->dispatchThreads(MTL::Size(1, 1, 1), MTL::Size(1, 1, 1));
+    state_.go = go;
+    return IV_OK;
+}
+
+// A draw or dispatch under predication is the same as a list of one command in a buffer.
+iv_status Encoder::Perhaps(uint32_t kind, const std::array<uint32_t, 5>& numbers) {
+    const auto commands = Own(device_.metal->newBuffer(numbers.data(), sizeof numbers, MTL::ResourceStorageModeShared));
+    if (!commands) return IV_ERROR_OUT_OF_MEMORY;
+    held_.buffers.push_back(commands);
+    iv_cmd_execute_indirect command = {};
+    command.kind = kind;
+    command.max_count = 1;
+    command.stride = sizeof numbers;
+    return Indirect(command, commands.get(), nullptr);
 }
 
 // ---- Clears ----

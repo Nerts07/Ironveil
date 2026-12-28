@@ -36,10 +36,12 @@ private:
         const ComputePipeline* compute = nullptr;
         iv_cmd_set_viewport viewport = {};
         iv_cmd_set_scissor scissor = {};
+        iv_cmd_set_blend_factor blend = {{}, {1, 1, 1, 1}};
         uint32_t topology = 0;
         iv_cmd_set_root_arguments arguments = {}, compute_arguments = {};
         iv_cmd_set_vertex_buffer vertices[16] = {};
         iv_cmd_set_index_buffer indices = {};
+        MTL::Buffer* go = nullptr;  // with predication: a number that is 0 when draws and calculations must be skipped
     };
     struct Clear {
         MTL::Texture* texture;
@@ -82,6 +84,9 @@ private:
     bool PrepareCompute(bool with_arguments = true);
     iv_status Dispatch(const iv_cmd_dispatch& dispatch);
     iv_status ExecuteIndirect(const iv_cmd_execute_indirect& command);
+    iv_status Indirect(const iv_cmd_execute_indirect& command, MTL::Buffer* commands, MTL::Buffer* count);
+    iv_status SetPredication(const iv_cmd_set_predication& predication);
+    iv_status Perhaps(uint32_t kind, const std::array<uint32_t, 5>& numbers);
     iv_status ClearWritable(const iv_cmd_clear_writable& clear);
 
     // ---- Queries, in queries.cpp ----

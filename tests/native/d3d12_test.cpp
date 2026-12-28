@@ -138,7 +138,8 @@ void TestPipelines(Setup& setup) {
     };
     refuse("a stencil test", E_NOTIMPL, [](auto& d) { d.DepthStencilState.StencilEnable = TRUE; });
     refuse("an untested depth format", E_NOTIMPL, [](auto& d) { d.DSVFormat = DXGI_FORMAT_D16_UNORM; });
-    refuse("blending", E_NOTIMPL, [](auto& d) { d.BlendState.RenderTarget[0].BlendEnable = TRUE; });
+    refuse("alpha to coverage", E_NOTIMPL, [](auto& d) { d.BlendState.AlphaToCoverageEnable = TRUE; });
+    refuse("logic operations", E_NOTIMPL, [](auto& d) { d.BlendState.RenderTarget[0].LogicOpEnable = TRUE; });
     refuse("wireframe", E_NOTIMPL, [](auto& d) { d.RasterizerState.FillMode = D3D12_FILL_MODE_WIREFRAME; });
     refuse("an untested format", E_NOTIMPL, [](auto& d) { d.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT; });
     refuse("no vertex shader", E_INVALIDARG, [](auto& d) { d.VS = {}; });
@@ -237,7 +238,7 @@ void TestMistakes(Setup& setup) {
 
     canvas.Again();
     canvas.Bind(pipeline.Get());
-    canvas.list->OMSetStencilRef(1);
+    canvas.list->DiscardResource(canvas.target.Get(), nullptr);
     Expect(canvas.list->Close() == E_NOTIMPL, "a list with a missing command cannot be closed as if it were fine");
     canvas.Again();
     canvas.list->DrawInstanced(3, 1, 0, 0);

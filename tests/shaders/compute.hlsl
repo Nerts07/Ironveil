@@ -292,3 +292,19 @@ float4 early_ps(Corner corner) : SV_Target {  // the depth test comes first, so 
     InterlockedAdd(target[corner.id], 1);
     return float4(0, 1, 1, 1);
 }
+float4 packed_ps(Corner corner) : SV_Target {  // a colour that comes as one number
+    return float4(b.z & 255, b.z >> 8 & 255, b.z >> 16 & 255, b.z >> 24) / 255.0;
+}
+float4 show_ps(Corner corner) : SV_Target { return picture.Load(int3(corner.position.xy, 0)); }
+
+// ---- What a shader sees of a texture ----
+[numthreads(8, 8, 1)]
+void load_cs(uint3 thread : SV_DispatchThreadID) {  // every pixel of a level. a.xy: its size, a.z: the level
+    if (all(thread.xy < a.xy)) colors[thread.y * a.x + thread.x] = picture.Load(int3(thread.xy, a.z));
+}
+[numthreads(16, 16, 1)]
+void around_cs(uint3 thread : SV_DispatchThreadID) {  // 256 places in the texture and around it, with both samplers
+    const float2 place = (thread.xy + 0.5) / 8 - 0.5;
+    colors[(thread.y * 16 + thread.x) * 2] = picture.SampleLevel(sharp_sampler, place, 0);
+    colors[(thread.y * 16 + thread.x) * 2 + 1] = picture.SampleLevel(smooth_sampler, place, 0);
+}

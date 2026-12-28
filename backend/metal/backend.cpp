@@ -23,11 +23,20 @@ MTL::PixelFormat ToMetalFormat(uint32_t dxgi_format) {
     case 41: return MTL::PixelFormatR32Float;      // DXGI_FORMAT_R32_FLOAT
     case 42: return MTL::PixelFormatR32Uint;       // DXGI_FORMAT_R32_UINT
     case 43: return MTL::PixelFormatR32Sint;       // DXGI_FORMAT_R32_SINT
+    case 71: return MTL::PixelFormatBC1_RGBA;      // DXGI_FORMAT_BC1_UNORM
     default: return MTL::PixelFormatInvalid;
     }
 }
 
-uint32_t BytesPerPixel(MTL::PixelFormat format) { return format == MTL::PixelFormatRGBA32Float ? 16 : format == MTL::PixelFormatRGBA16Float ? 8 : 4; }
+uint32_t BlockSize(MTL::PixelFormat format) { return format == MTL::PixelFormatBC1_RGBA ? 4 : 1; }
+uint32_t BytesPerBlock(MTL::PixelFormat format) {
+    switch (format) {
+    case MTL::PixelFormatRGBA32Float: return 16;
+    case MTL::PixelFormatRGBA16Float:
+    case MTL::PixelFormatBC1_RGBA: return 8;
+    default: return 4;
+    }
+}
 ValueKind KindOf(MTL::PixelFormat format) { return format == MTL::PixelFormatR32Uint ? ValueKind::kUint : format == MTL::PixelFormatR32Sint ? ValueKind::kInt : ValueKind::kFloat; }
 
 void Watch(Device& device, MTL::CommandBuffer* commands) {
@@ -63,7 +72,7 @@ MTL::Texture* Buffer::MakeValues(MTL::PixelFormat format, uint64_t offset, uint3
         if (writable) usage |= MTL::TextureUsageShaderWrite;
         if (writable && KindOf(format) != ValueKind::kFloat) usage |= MTL::TextureUsageShaderAtomic;
         auto* descriptor = MTL::TextureDescriptor::textureBufferDescriptor(format, count, metal->resourceOptions(), usage);
-        known = {Own(metal->newTexture(descriptor, offset, uint64_t{count} * BytesPerPixel(format))), is_counter};
+        known = {Own(metal->newTexture(descriptor, offset, uint64_t{count} * BytesPerBlock(format))), is_counter};
     }
     return known.texture.get();
 }
@@ -181,6 +190,7 @@ iv_status CreateTexture(iv_texture_create_params& params) {
     if (format == MTL::PixelFormatInvalid) return IV_ERROR_UNSUPPORTED;
     const uint32_t largest = std::max(params.width, params.height);
     if (!params.levels || params.levels > static_cast<uint32_t>(std::bit_width(largest)) || IsDepth(format) != !!(params.usage & IV_TEXTURE_DEPTH)) return IV_ERROR_INVALID;
+    if (BlockSize(format) != 1 && (params.usage != IV_TEXTURE_SHADER || !device->metal->supportsBCTextureCompression())) return IV_ERROR_UNSUPPORTED;
     auto* descriptor = MTL::TextureDescriptor::texture2DDescriptor(format, params.width, params.height, false);
     descriptor->setMipmapLevelCount(params.levels);
     descriptor->setStorageMode(MTL::StorageModePrivate);
@@ -204,10 +214,13 @@ iv_status CreateTextureView(iv_texture_view_create_params& params) {
     const auto levels = static_cast<uint32_t>(texture->metal->mipmapLevelCount());
     if (params.first_level >= levels || !params.levels || params.levels > levels - params.first_level) return IV_ERROR_INVALID;
     MTL::Texture* view = texture->metal.get();
-    if (params.levels != levels) {
+    // Metal gives shaders the depth in red, green and blue. Direct3D gives it only in red, and 0, 0 and 1 for the rest.
+    const bool depth = IsDepth(view->pixelFormat());
+    if (depth || params.levels != levels) {
+        const auto channels = depth ? MTL::TextureSwizzleChannels(MTL::TextureSwizzleRed, MTL::TextureSwizzleZero, MTL::TextureSwizzleZero, MTL::TextureSwizzleOne) : MTL::TextureSwizzleChannels();
         const std::lock_guard lock(texture->views_mutex);
         auto& known = texture->views[{params.first_level, params.levels}];
-        if (!known) known = Own(view->newTextureView(view->pixelFormat(), MTL::TextureType2D, NS::Range(params.first_level, params.levels), NS::Range(0, 1)));
+        if (!known) known = Own(view->newTextureView(view->pixelFormat(), MTL::TextureType2D, NS::Range(params.first_level, params.levels), NS::Range(0, 1), channels));
         if (!known) return IV_ERROR_OUT_OF_MEMORY;
         view = known.get();
     }
@@ -224,11 +237,11 @@ iv_status CreateBufferView(iv_buffer_view_create_params& params) {
     view.bufferSize = params.size;
     if (params.format) {
         const MTL::PixelFormat format = ToMetalFormat(params.format);
-        if (format == MTL::PixelFormatInvalid || IsDepth(format)) return IV_ERROR_UNSUPPORTED;
-        if (counter || params.size % BytesPerPixel(format)) return IV_ERROR_INVALID;
+        if (format == MTL::PixelFormatInvalid || IsDepth(format) || BlockSize(format) != 1) return IV_ERROR_UNSUPPORTED;
+        if (counter || params.size % BytesPerBlock(format)) return IV_ERROR_INVALID;
         // The converter's manual describes an offset in the descriptor for this case. Its shaders do not read that.
         if (params.offset % buffer->device.metal->minimumTextureBufferAlignmentForPixelFormat(format)) return IV_ERROR_UNSUPPORTED;
-        view.textureBufferView = buffer->MakeValues(format, params.offset, static_cast<uint32_t>(params.size / BytesPerPixel(format)), params.writable, false);
+        view.textureBufferView = buffer->MakeValues(format, params.offset, static_cast<uint32_t>(params.size / BytesPerBlock(format)), params.writable, false);
         if (!view.textureBufferView) return IV_ERROR_FAILED;
         view.typedBuffer = true;
     } else if (counter) {
@@ -252,7 +265,12 @@ iv_status DeviceClock(iv_device_clock_params& params) {
 }
 
 MTL::SamplerAddressMode ToMetalAddress(uint32_t mode) {
-    return mode == IV_ADDRESS_WRAP ? MTL::SamplerAddressModeRepeat : mode == IV_ADDRESS_MIRROR ? MTL::SamplerAddressModeMirrorRepeat : MTL::SamplerAddressModeClampToEdge;
+    switch (mode) {
+    case IV_ADDRESS_WRAP: return MTL::SamplerAddressModeRepeat;
+    case IV_ADDRESS_MIRROR: return MTL::SamplerAddressModeMirrorRepeat;
+    case IV_ADDRESS_BORDER: return MTL::SamplerAddressModeClampToBorderColor;
+    default: return MTL::SamplerAddressModeClampToEdge;
+    }
 }
 
 iv_status CreateSampler(iv_sampler_create_params& params) {
@@ -260,7 +278,7 @@ iv_status CreateSampler(iv_sampler_create_params& params) {
     if (!device) return IV_ERROR_INVALID;
     const auto bits = [](float value) { return std::bit_cast<uint32_t>(value); };
     const std::vector<uint32_t> key = {params.linear_min, params.linear_mag, params.linear_mip, params.anisotropy, params.address_u,
-                                       params.address_v, params.address_w, bits(params.min_lod), bits(params.max_lod)};
+                                       params.address_v, params.address_w, bits(params.min_lod), bits(params.max_lod), params.border};
     const std::lock_guard lock(device->samplers_mutex);
     auto& sampler = device->samplers[key];
     if (!sampler) {
@@ -272,6 +290,7 @@ iv_status CreateSampler(iv_sampler_create_params& params) {
         descriptor->setSAddressMode(ToMetalAddress(params.address_u));
         descriptor->setTAddressMode(ToMetalAddress(params.address_v));
         descriptor->setRAddressMode(ToMetalAddress(params.address_w));
+        descriptor->setBorderColor(params.border == IV_BORDER_WHITE ? MTL::SamplerBorderColorOpaqueWhite : params.border == IV_BORDER_BLACK ? MTL::SamplerBorderColorOpaqueBlack : MTL::SamplerBorderColorTransparentBlack);
         descriptor->setLodMinClamp(std::max(params.min_lod, 0.0f));
         descriptor->setLodMaxClamp(std::max(params.max_lod, std::max(params.min_lod, 0.0f)));
         descriptor->setSupportArgumentBuffers(true);

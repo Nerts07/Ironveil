@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs a Direct3D 12 test with Metal validation on. Usage: check_d3d12.sh triangle|cube|test|scene_test|compute_test FOLDER_WITH_PROGRAMS
+# Runs a Direct3D 12 test with Metal validation on. Usage: check_d3d12.sh triangle|cube|test|scene_test|compute_test|draw_test FOLDER_WITH_PROGRAMS
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 case="$1"; folder="$2"; log="$folder/d3d12-$1.log"

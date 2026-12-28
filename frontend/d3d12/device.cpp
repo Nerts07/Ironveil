@@ -38,6 +38,11 @@ HRESULT Device::Create(REFIID riid, void** result) {
     });
 }
 
+bool Device::Exists() {
+    const std::lock_guard lock(current_mutex);
+    return current != nullptr;
+}
+
 Device::~Device() {
     const std::lock_guard lock(current_mutex);
     if (current == this) current = nullptr;
@@ -47,6 +52,7 @@ HRESULT Device::SetName(LPCWSTR name) { return DeviceChild<ID3D12Pageable>::SetD
 
 namespace {
 bool DrawsOrComputes(D3D12_COMMAND_LIST_TYPE type) { return type == D3D12_COMMAND_LIST_TYPE_DIRECT || type == D3D12_COMMAND_LIST_TYPE_COMPUTE; }
+bool IsKnown(D3D12_COMMAND_LIST_TYPE type) { return DrawsOrComputes(type) || type == D3D12_COMMAND_LIST_TYPE_BUNDLE; }
 }  // namespace
 
 // ---- What works ----
@@ -100,12 +106,12 @@ HRESULT Device::CreateCommandQueue(const D3D12_COMMAND_QUEUE_DESC* desc, REFIID 
 }
 
 HRESULT Device::CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE type, REFIID riid, void** result) {
-    if (!DrawsOrComputes(type)) return NotImplemented("a command allocator for bundles, copies or video");
+    if (!IsKnown(type)) return NotImplemented("a command allocator for copies or video");
     return Guard([&] { return Hand(new CommandAllocator(*this, type), riid, result); });
 }
 
 HRESULT Device::CreateCommandList(UINT, D3D12_COMMAND_LIST_TYPE type, ID3D12CommandAllocator* allocator, ID3D12PipelineState* pipeline, REFIID riid, void** result) {
-    if (!DrawsOrComputes(type)) return NotImplemented("a command list for bundles, copies or video");
+    if (!IsKnown(type)) return NotImplemented("a command list for copies or video");
     return Guard([&] {
         ComPtr<CommandList> list;
         list.Attach(new CommandList(*this, type));

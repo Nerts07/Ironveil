@@ -28,7 +28,10 @@ template <typename T>
 void ExpectSame(const std::vector<T>& got, const std::vector<T>& want, const std::string& what) {
     size_t wrong = got.size() == want.size() ? 0 : 1;
     for (size_t i = 0; i < std::min(got.size(), want.size()); ++i)
-        if (memcmp(&got[i], &want[i], sizeof(T)) && ++wrong <= 3) printf("  number %zu: got %llx expected %llx\n", i, static_cast<unsigned long long>(got[i]), static_cast<unsigned long long>(want[i]));
+        if (memcmp(&got[i], &want[i], sizeof(T)) && ++wrong <= 3) {
+            if constexpr (std::is_floating_point_v<T>) printf("  number %zu: got %g expected %g\n", i, static_cast<double>(got[i]), static_cast<double>(want[i]));
+            else printf("  number %zu: got %llx expected %llx\n", i, static_cast<unsigned long long>(got[i]), static_cast<unsigned long long>(want[i]));
+        }
     Expect(!wrong, what + (wrong ? ", " + std::to_string(wrong) + " of " + std::to_string(want.size()) + " wrong" : ""));
 }
 
@@ -91,7 +94,8 @@ struct Lab {
         data = static_cast<const uint8_t*>(mapped);
     }
 
-    HRESULT MakeRoot(ComPtr<ID3D12RootSignature>& result, const std::function<void(D3D12_ROOT_PARAMETER (&)[7])>& change = {}) const {
+    // A test can change the parameters or the static sampler.
+    HRESULT MakeRoot(ComPtr<ID3D12RootSignature>& result, const std::function<void(D3D12_ROOT_PARAMETER (&)[7])>& change = {}, const std::function<void(D3D12_STATIC_SAMPLER_DESC&)>& change_sampler = {}) const {
         const D3D12_DESCRIPTOR_RANGE reads = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 4, 0, 0, 0}, writes = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 4, 0, 0, 0}, smooth = {D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, 1, 0, 0, 0};
         D3D12_ROOT_PARAMETER parameters[7] = {};
         parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
@@ -115,6 +119,7 @@ struct Lab {
         sharp.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
         sharp.MaxLOD = D3D12_FLOAT32_MAX;
         sharp.ShaderRegister = 1;
+        if (change_sampler) change_sampler(sharp);
         const D3D12_ROOT_SIGNATURE_DESC desc = {7, parameters, 1, &sharp, D3D12_ROOT_SIGNATURE_FLAG_NONE};
         ComPtr<ID3DBlob> blob;
         if (const HRESULT hr = D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr); FAILED(hr)) return hr;
@@ -313,18 +318,6 @@ struct Lab {
 constexpr DXGI_FORMAT kDepthFormat = DXGI_FORMAT_D32_FLOAT;
 struct Rectangle { float left, top, right, bottom; };
 
-uint32_t Area(const Rectangle& r) { return static_cast<uint32_t>((r.right - r.left) * (r.bottom - r.top)); }
-std::vector<Rectangle> Rectangles(size_t count) {  // different sizes and places, none larger than 60 pixels
-    std::vector<Rectangle> result;
-    const Numbers noise = Noise(count * 4, 77);
-    for (size_t i = 0; i < count; ++i) {
-        const uint32_t* n = &noise[i * 4];
-        const float x = static_cast<float>(n[0] % 260), y = static_cast<float>(n[1] % 140);
-        result.push_back({x, y, x + static_cast<float>(1 + n[2] % 60), y + static_cast<float>(1 + n[3] % 60)});
-    }
-    return result;
-}
-
 // A target with a depth buffer, and the way to draw rectangles into it.
 struct Stage {
     Lab& lab;
@@ -346,19 +339,22 @@ struct Stage {
     }
     ID3D12PipelineState* Pipeline(const std::string& vertex, const std::string& pixel) {
         auto& pipeline = lab.pipelines[vertex + "+" + pixel];
-        if (!pipeline) {
-            const Bytes vs = Load(("compute." + vertex + ".dxil").c_str()), ps = Load(("compute." + pixel + ".dxil").c_str());
-            auto desc = lab.setup.PipelineDesc();
-            desc.pRootSignature = lab.root.Get();
-            desc.VS = {vs.data(), vs.size()};
-            desc.PS = {ps.data(), ps.size()};
-            desc.DSVFormat = kDepthFormat;
-            desc.DepthStencilState.DepthEnable = TRUE;
-            desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-            desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
-            Need(lab.device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipeline)), ("the pipeline of " + vertex + " and " + pixel).c_str());
-        }
+        if (!pipeline) Need(MakePipeline(vertex, pixel, {}, pipeline), ("the pipeline of " + vertex + " and " + pixel).c_str());
         return pipeline.Get();
+    }
+    using Change = std::function<void(D3D12_GRAPHICS_PIPELINE_STATE_DESC&)>;
+    HRESULT MakePipeline(const std::string& vertex, const std::string& pixel, const Change& change, ComPtr<ID3D12PipelineState>& result) const {
+        const Bytes vs = Load(("compute." + vertex + ".dxil").c_str()), ps = pixel.empty() ? Bytes() : Load(("compute." + pixel + ".dxil").c_str());
+        auto desc = lab.setup.PipelineDesc();
+        desc.pRootSignature = lab.root.Get();
+        desc.VS = {vs.data(), vs.size()};
+        desc.PS = {ps.data(), ps.size()};
+        desc.DSVFormat = kDepthFormat;
+        desc.DepthStencilState.DepthEnable = TRUE;
+        desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+        desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+        if (change) change(desc);
+        return lab.device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(result.ReleaseAndGetAddressOf()));
     }
     void Clear() {
         const float black[4] = {};

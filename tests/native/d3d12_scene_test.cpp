@@ -336,7 +336,7 @@ void TestRootSignatures(Setup& setup) {
         ComPtr<ID3D12RootSignature> root;
         Expect(desc.Create(device, root) == want && !root, std::string("a root signature with ") + what + " is refused");
     };
-    refuse("a static sampler with a border", E_NOTIMPL, [](auto& d) { d.statics[0].AddressV = D3D12_TEXTURE_ADDRESS_MODE_BORDER; });
+    refuse("a static sampler with a single mirror", E_NOTIMPL, [](auto& d) { d.statics[0].AddressV = D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE; });
     refuse("a static sampler for comparisons", E_NOTIMPL, [](auto& d) { d.statics[0].Filter = D3D12_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR; });
     refuse("direct use of descriptor heaps", E_NOTIMPL, [](auto& d) { d.flags = D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED; });
     refuse("more than 64 numbers", E_INVALIDARG, [](auto& d) { d.parameters[0].Constants.Num32BitValues = 61; });
@@ -1004,7 +1004,7 @@ void TestMistakes(Scene& scene) {
     texture.MipLevels = 10;
     refuse("a texture with too many levels", E_INVALIDARG, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST, texture);
     texture.MipLevels = 1;
-    texture.Format = DXGI_FORMAT_BC1_UNORM;
+    texture.Format = DXGI_FORMAT_BC7_UNORM;
     refuse("an untested texture format", E_NOTIMPL, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST, texture);
     texture.Format = DXGI_FORMAT_R32_FLOAT;
     texture.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;

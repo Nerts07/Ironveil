@@ -52,21 +52,22 @@ HRESULT Resource::CreateTexture(Device& device, D3D12_RESOURCE_DESC desc, Resour
     const bool depth = format.Can(kDepth);
     if (!format.Can(kTexture) && !depth) return NotImplemented("a texture in a format that has no test");
     const bool target = desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, depth_target = desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-    const bool hidden = desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE, write = desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    const bool hidden = desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE, readable = depth && desc.Format == DXGI_FORMAT_R32_TYPELESS, write = desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     if (desc.Flags & ~(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))
         return NotImplemented("a texture for shared use");
     if ((target && depth) || (depth_target && !depth) || (hidden && !depth_target) || (write && depth)) return E_INVALIDARG;
+    if (desc.Width % format.block || desc.Height % format.block || (write && !format.Can(kWrite)) || (target && format.block > 1)) return E_INVALIDARG;
     if (target && !format.Can(kTarget)) return NotImplemented("a render target that is not RGBA with 8 bits");
-    if (depth && !depth_target) return NotImplemented("a depth texture that nothing can draw into");
-    if ((target || depth) && desc.MipLevels != 1) return NotImplemented("drawing into a texture with mip levels");
+    if (depth && !depth_target) return NotImplemented("a texture without a type, or one for depth, that nothing can draw into");
 
     iv_texture_create_params params = {};
     params.device = device.Handle();
     params.width = static_cast<uint32_t>(desc.Width);
     params.height = desc.Height;
-    params.format = static_cast<uint32_t>(desc.Format);
+    params.format = static_cast<uint32_t>(readable ? DXGI_FORMAT_D32_FLOAT : desc.Format);
     params.levels = desc.MipLevels;
     params.usage = depth ? IV_TEXTURE_DEPTH : IV_TEXTURE_SHADER;
+    if (readable && !hidden) params.usage |= IV_TEXTURE_SHADER;
     if (target) params.usage |= IV_TEXTURE_TARGET;
     if (write) params.usage |= IV_TEXTURE_WRITE;
     if (const iv_status status = iv_call(IV_TEXTURE_CREATE, &params); status != IV_OK) return ToHresult(status);
@@ -118,8 +119,7 @@ BufferMap::Place BufferMap::Find(uint64_t address) const {
 UINT64 GetFootprints(const D3D12_RESOURCE_DESC& desc, UINT first, UINT count, UINT64 base, D3D12_PLACED_SUBRESOURCE_FOOTPRINT* places, UINT* rows, UINT64* row_sizes) {
     const bool buffer = desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
     const Format format = FormatOf(desc.Format);
-    const UINT pixel = buffer ? 1 : format.Can(kTexture) || format.Can(kDepth) ? format.size : 0;
-    if (!pixel || (!buffer && (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.DepthOrArraySize != 1 || desc.SampleDesc.Count != 1))) {
+    if ((!buffer && !format.Can(kTexture) && !format.Can(kDepth)) || (!buffer && (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.DepthOrArraySize != 1 || desc.SampleDesc.Count != 1))) {
         NotImplemented("ID3D12Device::GetCopyableFootprints for this kind of texture");
         return UINT64_MAX;
     }
@@ -128,14 +128,15 @@ UINT64 GetFootprints(const D3D12_RESOURCE_DESC& desc, UINT first, UINT count, UI
     UINT64 end = 0;
     for (UINT i = 0; i < count; ++i) {
         const UINT level = first + i;
-        const UINT64 width = std::max<UINT64>(desc.Width >> level, 1), row = width * pixel;
-        const UINT height = std::max(desc.Height >> level, 1u);
+        // A small level of a compressed texture still has whole blocks. A buffer is one long row of bytes.
+        const UINT64 width = buffer ? desc.Width : format.Whole(std::max(static_cast<UINT>(desc.Width) >> level, 1u)), row = buffer ? width : width / format.block * format.size;
+        const UINT height = format.Whole(std::max(desc.Height >> level, 1u)), row_count = height / format.block;
         const UINT64 pitch = AlignUp(row, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
         const UINT64 offset = AlignUp(end, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
         if (places) places[i] = {base + offset, {desc.Format, static_cast<UINT>(width), height, 1, static_cast<UINT>(pitch)}};
-        if (rows) rows[i] = height;
+        if (rows) rows[i] = row_count;
         if (row_sizes) row_sizes[i] = row;
-        end = offset + pitch * (height - 1) + row;
+        end = offset + pitch * (row_count - 1) + row;
     }
     return end;
 }

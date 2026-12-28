@@ -141,6 +141,10 @@ iv_status Encoder::Command(const iv_cmd_header& header, const uint8_t* data) {
         return As<iv_cmd_end_query>(header, data, [&](const auto& c) { return EndQuery(c); });
     case IV_CMD_RESOLVE_QUERIES:
         return As<iv_cmd_resolve_queries>(header, data, [&](const auto& c) { return ResolveQueries(c); });
+    case IV_CMD_SET_BLEND_FACTOR:
+        return As<iv_cmd_set_blend_factor>(header, data, [&](const auto& c) { state_.blend = c; return IV_OK; });
+    case IV_CMD_SET_PREDICATION:
+        return As<iv_cmd_set_predication>(header, data, [&](const auto& c) { return SetPredication(c); });
     default: return IV_ERROR_INVALID;
     }
 }
@@ -150,15 +154,20 @@ iv_status Encoder::Command(const iv_cmd_header& header, const uint8_t* data) {
 // Starts a pass if needed and sets everything a draw depends on that this pass does not have yet.
 Encoder::Ready Encoder::Prepare(bool with_arguments) {
     const Pipeline* pipeline = state_.pipeline;
-    if (!pipeline || !state_.target || pipeline->target_format != state_.target->pixelFormat()) return Ready::kInvalid;
-    if (IsDepth(pipeline->depth_format) && !state_.depth) return Ready::kInvalid;
+    if (!pipeline) return Ready::kInvalid;
+    // Metal wants a pass to have exactly what the pipeline has. Direct3D allows more to be set than the pipeline uses.
+    MTL::Texture* target = pipeline->target_format != MTL::PixelFormatInvalid ? state_.target : nullptr;
+    MTL::Texture* depth = IsDepth(pipeline->depth_format) ? state_.depth : nullptr;
+    if ((target ? target->pixelFormat() : MTL::PixelFormatInvalid) != pipeline->target_format || (depth ? depth->pixelFormat() : MTL::PixelFormatInvalid) != pipeline->depth_format)
+        return Ready::kInvalid;
+    const MTL::Texture* picture = target ? target : depth;
+    if (!picture) return Ready::kUnsupported;
     if (state_.topology != kTriangleList && state_.topology != kTriangleStrip) return Ready::kUnsupported;
     if ((pipeline->vertex_arguments || pipeline->pixel_arguments) && !state_.arguments.size) return Ready::kInvalid;
-    MTL::Texture* depth = IsDepth(pipeline->depth_format) ? state_.depth : nullptr;
-    if (depth && (depth->width() < state_.target->width() || depth->height() < state_.target->height())) return Ready::kInvalid;
+    if (depth && (depth->width() < picture->width() || depth->height() < picture->height())) return Ready::kInvalid;
 
     // Metal does not accept a scissor outside the target. Direct3D cuts it off, and draws nothing without one.
-    const auto width = static_cast<int64_t>(state_.target->width()), height = static_cast<int64_t>(state_.target->height());
+    const auto width = static_cast<int64_t>(picture->width()), height = static_cast<int64_t>(picture->height());
     const int64_t left = std::clamp<int64_t>(state_.scissor.left, 0, width), right = std::clamp<int64_t>(state_.scissor.right, 0, width);
     const int64_t top = std::clamp<int64_t>(state_.scissor.top, 0, height), bottom = std::clamp<int64_t>(state_.scissor.bottom, 0, height);
     const iv_cmd_set_viewport& view = state_.viewport;
@@ -167,22 +176,22 @@ Encoder::Ready Encoder::Prepare(bool with_arguments) {
     for (uint32_t slot = 0; slot < std::size(state_.vertices); ++slot)
         if (pipeline->vertex_slots >> slot & 1 && !state_.vertices[slot].buffer) return Ready::kInvalid;
 
-    if (pass_ && (pass_target_ != state_.target || pass_depth_ != depth)) EndPass();
+    if (pass_ && (pass_target_ != target || pass_depth_ != depth)) EndPass();
     // The shaders may read any other texture through a descriptor, so clears of those cannot wait any longer.
-    const auto other = [&] { return std::find_if(clears_.begin(), clears_.end(), [&](const Clear& c) { return c.texture != state_.target && c.texture != depth; }); };
+    const auto other = [&] { return std::find_if(clears_.begin(), clears_.end(), [&](const Clear& c) { return c.texture != target && c.texture != depth; }); };
     for (auto clear = other(); clear != clears_.end(); clear = other()) {
         EndPass();
         ClearNow(clear->texture);
     }
     MakeRoomToCount();
-    if (!pass_) StartPass(state_.target, depth);
+    if (!pass_) StartPass(target, depth);
     if (set_.pipeline != pipeline) {
         const Pipeline* old = set_.pipeline;
         pass_->setRenderPipelineState(pipeline->metal.get());
         if (!old || old->cull_mode != pipeline->cull_mode) pass_->setCullMode(pipeline->cull_mode);
         if (!old || old->front != pipeline->front) pass_->setFrontFacingWinding(pipeline->front);
         if (!old || old->depth_clip != pipeline->depth_clip) pass_->setDepthClipMode(pipeline->depth_clip);
-        if (depth) pass_->setDepthStencilState(pipeline->depth.get());
+        if (depth && (!old || old->depth.get() != pipeline->depth.get())) pass_->setDepthStencilState(pipeline->depth.get());
         // Another pipeline may read other buffers, so give it all of them.
         set_.arguments = {};
         std::fill(std::begin(set_.vertices), std::end(set_.vertices), iv_cmd_set_vertex_buffer{});
@@ -191,6 +200,7 @@ Encoder::Ready Encoder::Prepare(bool with_arguments) {
     if (Changed(set_.scissor, state_.scissor))
         pass_->setScissorRect({static_cast<NS::UInteger>(left), static_cast<NS::UInteger>(top),
                                static_cast<NS::UInteger>(right - left), static_cast<NS::UInteger>(bottom - top)});
+    if (Changed(set_.blend, state_.blend)) pass_->setBlendColor(state_.blend.factor[0], state_.blend.factor[1], state_.blend.factor[2], state_.blend.factor[3]);
     const auto& arguments = state_.arguments;
     if (with_arguments && (pipeline->vertex_arguments || pipeline->pixel_arguments) && Changed(set_.arguments, arguments)) {
         if (pipeline->vertex_arguments) pass_->setVertexBytes(arguments.bytes, arguments.size, kIRArgumentBufferBindPoint);
@@ -217,6 +227,7 @@ MTL::PrimitiveType Encoder::Primitive() const { return state_.topology == kTrian
 // the subtraction into the shader, so nothing has to be done here.
 iv_status Encoder::Draw(const iv_cmd_draw& draw) {
     if (!draw.vertex_count || !draw.instance_count) return IV_OK;
+    if (state_.go) return Perhaps(IV_INDIRECT_DRAW, {draw.vertex_count, draw.instance_count, draw.first_vertex, draw.first_instance});
     if (const Ready ready = Prepare(); ready != Ready::kYes) return ToStatus(ready);
     if (state_.pipeline->needs_draw_params)
         IRRuntimeDrawPrimitives(pass_, Primitive(), uint64_t{draw.first_vertex}, uint64_t{draw.vertex_count}, uint64_t{draw.instance_count}, uint64_t{draw.first_instance});
@@ -233,6 +244,7 @@ iv_status Encoder::DrawIndexed(const iv_cmd_draw_indexed& draw) {
     const uint64_t first = uint64_t{draw.first_index}, available = indices.size / indices.index_size;
     const uint64_t count = first < available ? std::min<uint64_t>(draw.index_count, available - first) : 0;
     if (!count || !draw.instance_count) return IV_OK;
+    if (state_.go) return Perhaps(IV_INDIRECT_DRAW_INDEXED, {static_cast<uint32_t>(count), draw.instance_count, draw.first_index, static_cast<uint32_t>(draw.base_vertex), draw.first_instance});
     if (const Ready ready = Prepare(); ready != Ready::kYes) return ToStatus(ready);
     const uint64_t offset = indices.offset + first * indices.index_size;
     if (state_.pipeline->needs_draw_params)
@@ -271,9 +283,10 @@ iv_status Encoder::Copy(const iv_cmd_copy_texture_to_buffer& copy, bool to_textu
     const auto* buffer = Get<Buffer>(copy.buffer);
     if (!texture || !buffer || IsDepth(texture->metal->pixelFormat()) || copy.level >= texture->metal->mipmapLevelCount()) return IV_ERROR_INVALID;
     const uint64_t width = std::max<uint64_t>(texture->metal->width() >> copy.level, 1), height = std::max<uint64_t>(texture->metal->height() >> copy.level, 1);
-    const uint64_t row = uint64_t{copy.width} * BytesPerPixel(texture->metal->pixelFormat());
-    if (!copy.width || !copy.height || copy.row_pitch < row || uint64_t{copy.x} + copy.width > width || uint64_t{copy.y} + copy.height > height ||
-        !Fits(*buffer, copy.buffer_offset, uint64_t{copy.row_pitch} * (copy.height - 1) + row))
+    const MTL::PixelFormat format = texture->metal->pixelFormat();
+    const uint64_t row = Blocks(copy.width, format) * BytesPerBlock(format);
+    if (!copy.width || !copy.height || copy.row_pitch < row || uint64_t{copy.x} + copy.width > width || uint64_t{copy.y} + copy.height > height || copy.x % BlockSize(format) || copy.y % BlockSize(format) ||
+        !Fits(*buffer, copy.buffer_offset, uint64_t{copy.row_pitch} * (Blocks(copy.height, format) - 1) + row))
         return IV_ERROR_INVALID;
     EndPass();
     if (Pending(texture->metal.get()) != clears_.end()) ClearNow(texture->metal.get());
@@ -343,6 +356,7 @@ void Encoder::StartPass(MTL::Texture* target, MTL::Texture* depth) {
     pass_target_ = target;
     pass_depth_ = depth;
     set_ = {};  // a new pass knows nothing of the one before
+    set_.blend = {};  // Metal begins with zeros, and Direct3D with ones
 }
 
 iv_status EncodeLists(const iv_queue_submit_params& params, Device& device, MTL::CommandBuffer* commands, MTL::Fence* order) {

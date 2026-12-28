@@ -149,7 +149,8 @@ typedef struct {
     iv_descriptor descriptor;   /* out */
 } iv_texture_view_create_params;
 
-enum { IV_ADDRESS_WRAP = 1, IV_ADDRESS_MIRROR = 2, IV_ADDRESS_CLAMP = 3 }; /* the numbers of D3D12_TEXTURE_ADDRESS_MODE */
+enum { IV_ADDRESS_WRAP = 1, IV_ADDRESS_MIRROR = 2, IV_ADDRESS_CLAMP = 3, IV_ADDRESS_BORDER = 4 }; /* the numbers of D3D12_TEXTURE_ADDRESS_MODE */
+enum { IV_BORDER_TRANSPARENT = 0, IV_BORDER_BLACK = 1, IV_BORDER_WHITE = 2 }; /* the numbers of D3D12_STATIC_BORDER_COLOR. Metal has no others */
 
 /* Samplers live as long as the device. Equal ones are shared. */
 typedef struct {
@@ -158,6 +159,8 @@ typedef struct {
     uint32_t anisotropy;        /* 1: none */
     uint32_t address_u, address_v, address_w;
     float min_lod, max_lod, lod_bias;
+    uint32_t border;            /* the colour outside of the texture, only for IV_ADDRESS_BORDER */
+    uint32_t reserved;
     iv_descriptor descriptor;   /* out */
 } iv_sampler_create_params;
 
@@ -182,15 +185,25 @@ typedef struct {
     uint32_t offset;
 } iv_input_element;
 
+/* How a new colour is mixed with the one that is there: source * factor, operation, target * factor. The factors are
+ * D3D12_BLEND numbers and the operations D3D12_BLEND_OP numbers. */
+typedef struct {
+    uint32_t enabled;
+    uint32_t source, target, operation;                   /* for red, green and blue */
+    uint32_t source_alpha, target_alpha, alpha_operation;
+    uint32_t reserved;
+} iv_blend;
+
 typedef struct {
     iv_object device;
     iv_address vertex_shader;   /* DXIL containers */
     uint64_t vertex_shader_size;
-    iv_address pixel_shader;
+    iv_address pixel_shader;    /* 0: none, so only depth is written */
     uint64_t pixel_shader_size;
     iv_address root_signature;  /* a serialized root signature */
     uint64_t root_signature_size;
-    uint32_t target_format;
+    iv_blend blend;
+    uint32_t target_format;     /* 0: no render target */
     uint32_t write_mask;        /* red 1, green 2, blue 4, alpha 8 */
     uint32_t cull_mode;
     uint32_t front_counter_clockwise;
@@ -311,7 +324,9 @@ enum iv_command_type {
     IV_CMD_CLEAR_WRITABLE,
     IV_CMD_BEGIN_QUERY,
     IV_CMD_END_QUERY,
-    IV_CMD_RESOLVE_QUERIES
+    IV_CMD_RESOLVE_QUERIES,
+    IV_CMD_SET_BLEND_FACTOR,
+    IV_CMD_SET_PREDICATION
 };
 
 /* Every command starts with this. The size is that of the whole struct, always a multiple of 8. */
@@ -416,13 +431,25 @@ typedef struct {
     uint32_t reserved;
 } iv_cmd_resolve_queries;
 
+typedef struct { iv_cmd_header header; float factor[4]; } iv_cmd_set_blend_factor;
+
+/* From here on, the GPU skips draws and calculations when the 64-bit number in the buffer is 0, or when it is not. It
+ * reads the number once, now. Clears and copies must not follow while this is on. */
+typedef struct {
+    iv_cmd_header header;
+    iv_object buffer;           /* 0: skip nothing any more */
+    uint64_t offset;            /* a multiple of 8 */
+    uint32_t skip_when_zero;    /* 0: skip when it is not zero */
+    uint32_t reserved;
+} iv_cmd_set_predication;
+
 #ifdef __cplusplus
 }
 
 /* A changed size means that Windows and macOS would read different things. */
 static_assert(sizeof(iv_device_create_params) == 88 && sizeof(iv_buffer_create_params) == 48);
-static_assert(sizeof(iv_texture_create_params) == 40 && sizeof(iv_pipeline_create_params) == 368);
-static_assert(sizeof(iv_descriptor) == 24 && sizeof(iv_texture_view_create_params) == 40 && sizeof(iv_sampler_create_params) == 72);
+static_assert(sizeof(iv_texture_create_params) == 40 && sizeof(iv_pipeline_create_params) == 400);
+static_assert(sizeof(iv_descriptor) == 24 && sizeof(iv_texture_view_create_params) == 40 && sizeof(iv_sampler_create_params) == 80);
 static_assert(sizeof(iv_root_signature_layout_params) == 544 && sizeof(iv_input_element) == 72);
 static_assert(sizeof(iv_cmd_set_root_arguments) == 528 && sizeof(iv_cmd_draw_indexed) == 32 && sizeof(iv_cmd_set_index_buffer) == 32);
 static_assert(sizeof(iv_queue_signal_params) == 24 && sizeof(iv_swapchain_create_params) == 40);
@@ -433,5 +460,6 @@ static_assert(sizeof(iv_buffer_view_create_params) == 72 && sizeof(iv_compute_pi
 static_assert(sizeof(iv_query_heap_create_params) == 24 && sizeof(iv_device_clock_params) == 24);
 static_assert(sizeof(iv_cmd_execute_indirect) == 832 && sizeof(iv_cmd_clear_writable) == 64 && sizeof(iv_cmd_dispatch) == 24);
 static_assert(sizeof(iv_cmd_begin_query) == 24 && sizeof(iv_cmd_resolve_queries) == 48);
+static_assert(sizeof(iv_blend) == 32 && sizeof(iv_cmd_set_blend_factor) == 24 && sizeof(iv_cmd_set_predication) == 32);
 #endif
 #endif

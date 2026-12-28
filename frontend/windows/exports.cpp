@@ -1,5 +1,8 @@
 // ironveil.dll: what only the Windows build has. The main functions are beside the objects they make.
+#include <atomic>
+
 #include "../common/log.h"
+#include "../d3d12/device.h"
 
 using ironveil::NotImplemented;
 
@@ -16,7 +19,12 @@ HRESULT None(const char* what, void** result) {
 // dxgi.dll
 extern "C" HRESULT WINAPI CreateDXGIFactory(REFIID riid, void** factory) { return CreateDXGIFactory2(0, riid, factory); }
 extern "C" HRESULT WINAPI DXGIGetDebugInterface1(UINT, REFIID, void** result) { return None("DXGIGetDebugInterface1", result); }
-extern "C" HRESULT WINAPI DXGIDeclareAdapterRemovalSupport() { return NotImplemented("DXGIDeclareAdapterRemovalSupport"); }
+// The program promises that it gets over the loss of a GPU. The GPU of a Mac cannot be taken out, so nobody needs to know.
+extern "C" HRESULT WINAPI DXGIDeclareAdapterRemovalSupport() {
+    static std::atomic<bool> declared = false;
+    if (ironveil::Device::Exists()) return DXGI_ERROR_INVALID_CALL;  // Direct3D's rule: before the first device
+    return declared.exchange(true) ? DXGI_ERROR_ALREADY_EXISTS : S_OK;
+}
 
 // d3d12.dll. A program does not start when a function it links to is missing, so all public ones must be here.
 extern "C" HRESULT WINAPI D3D12GetDebugInterface(REFIID, void** result) { return None("D3D12GetDebugInterface", result); }

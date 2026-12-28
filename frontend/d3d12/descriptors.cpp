@@ -83,12 +83,14 @@ void Device::CreateDepthStencilView(ID3D12Resource* resource, const D3D12_DEPTH_
     if (!texture) return;
     const D3D12_RESOURCE_DESC& made = texture->Desc();
     if (!(made.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) return Log(LogLevel::kError, "CreateDepthStencilView for a resource that is not a depth buffer");
-    if (desc && ((desc->Format != DXGI_FORMAT_UNKNOWN && desc->Format != made.Format) || desc->ViewDimension != D3D12_DSV_DIMENSION_TEXTURE2D ||
+    const DXGI_FORMAT wish = desc ? desc->Format : DXGI_FORMAT_UNKNOWN;
+    if (made.Format == DXGI_FORMAT_R32_TYPELESS && wish == DXGI_FORMAT_UNKNOWN) return Log(LogLevel::kError, "CreateDepthStencilView without a format for a texture that has none");
+    if (desc && ((wish != DXGI_FORMAT_UNKNOWN && wish != DXGI_FORMAT_D32_FLOAT) || desc->ViewDimension != D3D12_DSV_DIMENSION_TEXTURE2D ||
                  desc->Texture2D.MipSlice || desc->Flags != D3D12_DSV_FLAG_NONE)) {
         NotImplemented("CreateDepthStencilView with another format, read-only or for only a part of the texture");
         return;
     }
-    descriptor = {texture->Handle(), made.Format, 0};
+    descriptor = {texture->Handle(), DXGI_FORMAT_D32_FLOAT, 0};
 }
 
 void Device::CreateConstantBufferView(const D3D12_CONSTANT_BUFFER_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE target) {
@@ -192,16 +194,17 @@ void Device::CreateShaderResourceView(ID3D12Resource* resource, const D3D12_SHAD
         if (problem) Log(LogLevel::kError, "CreateShaderResourceView: %s", problem);
         return;
     }
-    if (made.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || !FormatOf(made.Format).Can(kTexture)) {
-        NotImplemented("CreateShaderResourceView for a depth texture");
-        return;
-    }
+    // Shaders read a depth buffer as ordinary numbers. Direct3D allows that only when it was made without a type.
+    const bool depth = made.Format == DXGI_FORMAT_R32_TYPELESS;
+    if (made.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE || (!depth && !FormatOf(made.Format).Can(kTexture))) return Log(LogLevel::kError, "CreateShaderResourceView for a depth buffer that shaders cannot read");
+    if (depth && (!desc || desc->Format == DXGI_FORMAT_UNKNOWN)) return Log(LogLevel::kError, "CreateShaderResourceView without a format for a texture that has none");
+    const DXGI_FORMAT format = depth ? DXGI_FORMAT_R32_FLOAT : made.Format;
     iv_texture_view_create_params params = {};
     params.texture = made_from->Handle();
     params.levels = made.MipLevels;
     if (desc) {
         const auto& part = desc->Texture2D;
-        if (desc->ViewDimension != D3D12_SRV_DIMENSION_TEXTURE2D || (desc->Format != DXGI_FORMAT_UNKNOWN && desc->Format != made.Format) ||
+        if (desc->ViewDimension != D3D12_SRV_DIMENSION_TEXTURE2D || (desc->Format != DXGI_FORMAT_UNKNOWN && desc->Format != format) ||
             desc->Shader4ComponentMapping != D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING || part.PlaneSlice || part.ResourceMinLODClamp != 0) {
             NotImplemented("CreateShaderResourceView with another format, dimension, order of colours or smallest level");
             return;
@@ -250,8 +253,16 @@ void Device::CreateUnorderedAccessView(ID3D12Resource* resource, ID3D12Resource*
 
 HRESULT Device::MakeSampler(const D3D12_SAMPLER_DESC& desc, iv_descriptor& descriptor) {
     if (D3D12_DECODE_FILTER_REDUCTION(desc.Filter) != D3D12_FILTER_REDUCTION_TYPE_STANDARD) return NotImplemented("a sampler for comparisons, minimum or maximum");
-    const auto known = [](D3D12_TEXTURE_ADDRESS_MODE mode) { return mode == D3D12_TEXTURE_ADDRESS_MODE_WRAP || mode == D3D12_TEXTURE_ADDRESS_MODE_MIRROR || mode == D3D12_TEXTURE_ADDRESS_MODE_CLAMP; };
-    if (!known(desc.AddressU) || !known(desc.AddressV) || !known(desc.AddressW)) return NotImplemented("a sampler with a border or a single mirror");
+    bool border = false;
+    for (const D3D12_TEXTURE_ADDRESS_MODE mode : {desc.AddressU, desc.AddressV, desc.AddressW}) {
+        if (mode == D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE) return NotImplemented("a sampler with a single mirror");
+        if (mode < D3D12_TEXTURE_ADDRESS_MODE_WRAP || mode > D3D12_TEXTURE_ADDRESS_MODE_BORDER) return E_INVALIDARG;
+        border |= mode == D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+    }
+    // Metal has the same three colours as a static sampler, and no others.
+    const float (&color)[4] = desc.BorderColor;
+    const bool black = color[0] == 0 && color[1] == 0 && color[2] == 0, white = color[0] == 1 && color[1] == 1 && color[2] == 1;
+    if (border && !(black && color[3] == 0) && !((black || white) && color[3] == 1)) return NotImplemented("a sampler with a border in another colour than black, white or nothing");
     iv_sampler_create_params params = {};
     params.device = Handle();
     params.linear_min = D3D12_DECODE_MIN_FILTER(desc.Filter) == D3D12_FILTER_TYPE_LINEAR;
@@ -264,6 +275,7 @@ HRESULT Device::MakeSampler(const D3D12_SAMPLER_DESC& desc, iv_descriptor& descr
     params.min_lod = desc.MinLOD;
     params.max_lod = desc.MaxLOD;
     params.lod_bias = desc.MipLODBias;
+    if (border) params.border = white ? IV_BORDER_WHITE : color[3] == 1 ? IV_BORDER_BLACK : IV_BORDER_TRANSPARENT;
     const HRESULT hr = ToHresult(iv_call(IV_SAMPLER_CREATE, &params));
     if (SUCCEEDED(hr)) descriptor = params.descriptor;
     return hr;

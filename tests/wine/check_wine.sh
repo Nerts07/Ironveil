@@ -1,10 +1,10 @@
 #!/bin/bash
 # Runs a Windows program on our own DLLs in Wine, with Metal validation on.
-# Usage: check_wine.sh build|triangle|cube|test|scene_test|compute_test|close FOLDER_WITH_NATIVE_TESTS [seconds]    (default 8). Status 2: no Wine here
+# Usage: check_wine.sh build|triangle|cube|test|scene_test|compute_test|draw_test|close FOLDER_WITH_NATIVE_TESTS [seconds]    (default 8). Status 2: no Wine here
 #   build      makes the .exe and .dll files. The others need it to have run
 #   triangle   draws, resizes, and compares the back buffer and the real window with what they must show
 #   cube       draws the textured cube and compares three back buffers and the real window with the reference
-#   test       the checks of d3d12_test, as a Windows program. The same for scene_test and compute_test
+#   test       the checks of d3d12_test, as a Windows program. The same for the others that end with _test
 #   close      asks the program to close its window, as the red button does
 set -uo pipefail
 case="$1"; native="$2"; seconds="${3:-8}"
