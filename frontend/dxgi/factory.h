@@ -68,7 +68,7 @@ public:
     HRESULT STDMETHODCALLTYPE EnumOutputs(UINT, IDXGIOutput**) override { return NotImplemented("IDXGIAdapter::EnumOutputs outside of Windows"); }
 #endif
     HRESULT STDMETHODCALLTYPE GetDesc(DXGI_ADAPTER_DESC* desc) override;
-    HRESULT STDMETHODCALLTYPE CheckInterfaceSupport(REFGUID, LARGE_INTEGER*) override { return NotImplemented("IDXGIAdapter::CheckInterfaceSupport"); }
+    HRESULT STDMETHODCALLTYPE CheckInterfaceSupport(REFGUID name, LARGE_INTEGER* version) override;
     HRESULT STDMETHODCALLTYPE GetDesc1(DXGI_ADAPTER_DESC1* desc) override;
     HRESULT STDMETHODCALLTYPE GetDesc2(DXGI_ADAPTER_DESC2* desc) override;
     HRESULT STDMETHODCALLTYPE RegisterHardwareContentProtectionTeardownStatusEvent(HANDLE, DWORD*) override { return NotImplemented("IDXGIAdapter3::RegisterHardwareContentProtectionTeardownStatusEvent"); }

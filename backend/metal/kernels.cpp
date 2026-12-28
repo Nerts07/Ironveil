@@ -31,6 +31,7 @@ const Kernels* Device::GetKernels() {
         all->add_pixels = load("add_pixels");
         all->answer_yes_or_no = load("answer_yes_or_no");
         all->clear_words = load("clear_words");
+        all->copy_bytes = load("copy_bytes");
         const char* const textures[] = {"clear_texture_float", "clear_texture_uint", "clear_texture_int"};
         const char* const values[] = {"clear_values_float", "clear_values_uint", "clear_values_int"};
         for (size_t i = 0; i < 3; ++i) {

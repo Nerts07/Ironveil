@@ -397,3 +397,27 @@ void tint_gs(point Tinted seeds[1], inout TriangleStream<TintedCorner> stream) {
     }
 }
 float4 tint_ps(TintedCorner corner) : SV_Target { return corner.color; }
+
+// ---- A depth from the shader ----
+struct Deep { float4 color : SV_Target; float depth : SV_Depth; };
+Deep deep_ps(Corner corner) {  // a.w: the depth it gives, a.z: the colour, as in packed_ps
+    Deep deep;
+    deep.color = packed_ps(corner);
+    deep.depth = asfloat(b.w);
+    return deep;
+}
+
+// ---- As many descriptors as "resource binding tier 2" promises ----
+struct Constant { uint4 value; };
+ByteAddressBuffer many_reads[] : register(t0, space1);
+Texture2D<float4> many_picture : register(t0, space2);
+RWByteAddressBuffer many_writes[64] : register(u0, space1);
+ConstantBuffer<Constant> many_constants[14] : register(b0, space1);
+SamplerState many_samplers[2048] : register(s0, space1);
+[numthreads(64, 1, 1)]
+void many_cs(uint3 thread : SV_DispatchThreadID) {
+    const uint i = thread.x;
+    const uint number = many_reads[NonUniformResourceIndex(i * 15873 - i)].Load(0) + many_constants[NonUniformResourceIndex(i % 14)].value.x;
+    const float outside = many_picture.SampleLevel(many_samplers[NonUniformResourceIndex(i * 32 + i % 31)], float2(5, 5), 0).x;
+    many_writes[NonUniformResourceIndex(i)].Store2(0, uint2(number, outside * 2));
+}

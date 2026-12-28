@@ -98,7 +98,7 @@ HRESULT Translate(Device& device, D3D12_RESOURCE_DESC& desc, iv_texture_create_p
     const bool depth = format.Can(kDepth);
     if (!format.Can(kTexture) && !depth) return NotImplemented("a texture in a format that has no test");
     const bool target = desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, depth_target = desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-    const bool hidden = desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE, readable = depth && desc.Format == DXGI_FORMAT_R32_TYPELESS, write = desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    const bool hidden = desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE, readable = DepthOf(desc.Format).read != DXGI_FORMAT_UNKNOWN, write = desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     if (desc.Flags & ~(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))
         return NotImplemented("a texture for shared use");
     if ((target && depth) || (depth_target && !depth) || (hidden && !depth_target) || (write && depth)) return E_INVALIDARG;
@@ -109,7 +109,7 @@ HRESULT Translate(Device& device, D3D12_RESOURCE_DESC& desc, iv_texture_create_p
     params.device = device.Handle();
     params.width = static_cast<uint32_t>(desc.Width);
     params.height = desc.Height;
-    params.format = static_cast<uint32_t>(readable ? DXGI_FORMAT_D32_FLOAT : desc.Format);
+    params.format = static_cast<uint32_t>(depth ? DepthOf(desc.Format).draw : desc.Format);
     params.levels = desc.MipLevels;
     params.usage = depth ? IV_TEXTURE_DEPTH : IV_TEXTURE_SHADER;
     if (readable && !hidden) params.usage |= IV_TEXTURE_SHADER;

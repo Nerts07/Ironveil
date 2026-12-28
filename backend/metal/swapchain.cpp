@@ -4,6 +4,8 @@
 // image for every frame instead. So the back buffers are our own textures, and Present copies one into the layer.
 #include "backend.h"
 
+#include <atomic>
+#include <cstdlib>
 #include <cstdio>
 
 namespace ironveil::metal {
@@ -11,7 +13,7 @@ namespace {
 
 // A back buffer with more than 8 bits for each colour gets a layer with 10. Displays do not show more than that.
 constexpr MTL::PixelFormat kLayerFormats[2] = {MTL::PixelFormatBGRA8Unorm, MTL::PixelFormatBGR10A2Unorm};
-size_t LayerFor(MTL::PixelFormat picture) { return picture == MTL::PixelFormatRGBA8Unorm ? 0 : 1; }
+size_t LayerFor(MTL::PixelFormat picture) { return picture == MTL::PixelFormatRGBA8Unorm || picture == MTL::PixelFormatBGRA8Unorm ? 0 : 1; }
 constexpr uint8_t kPresentLibrary[] = {
 #include "present_metallib.inc"
 };
@@ -48,6 +50,8 @@ iv_status CreateSwapChain(iv_swapchain_create_params& params) {
 
     auto swapchain = std::make_unique<SwapChain>();
     swapchain->queue = queue;
+    if (params.scaling > IV_SCALING_NONE) return IV_ERROR_UNSUPPORTED;
+    swapchain->stretch = params.scaling == IV_SCALING_STRETCH;
     swapchain->surface = OpenWindowSurface(params.window);
     if (!swapchain->surface) return IV_ERROR_INVALID;
     CA::MetalLayer* layer = swapchain->surface->Layer();
@@ -56,6 +60,35 @@ iv_status CreateSwapChain(iv_swapchain_create_params& params) {
     return IV_OK;
 }
 
+namespace {
+// For tests: IRONVEIL_PICTURE=/path/file.raw saves the picture that the program shows as number IRONVEIL_PICTURE_FRAME
+// (or 60), before macOS scales it. tests/samples/compare_pictures.cpp reads the format.
+void SavePicture(Queue& queue, const Texture& texture) {
+    static const char* const path = getenv("IRONVEIL_PICTURE");
+    static std::atomic<int> count = 0;
+    if (!path) return;
+    static const int wanted = [] { const char* frame = getenv("IRONVEIL_PICTURE_FRAME"); return frame ? atoi(frame) : 60; }();
+    if (++count != wanted) return;
+    const MTL::PixelFormat format = texture.metal->pixelFormat();
+    const uint32_t dxgi = format == MTL::PixelFormatRGBA8Unorm ? 28 : format == MTL::PixelFormatBGRA8Unorm ? 87 : format == MTL::PixelFormatRGB10A2Unorm ? 24 : 10;
+    const size_t width = texture.metal->width(), height = texture.metal->height(), row = width * BytesPerBlock(format);
+    const auto buffer = Own(queue.device->metal->newBuffer(row * height, MTL::ResourceStorageModeShared));
+    auto* commands = queue.metal->commandBuffer();
+    if (!buffer || !commands) return;
+    auto* encoder = commands->blitCommandEncoder();
+    encoder->waitForFence(queue.order.get());
+    encoder->copyFromTexture(texture.metal.get(), 0, 0, MTL::Origin(0, 0, 0), MTL::Size(width, height, 1), buffer.get(), 0, row, 0);
+    encoder->endEncoding();
+    queue.device->Commit(commands);
+    commands->waitUntilCompleted();
+    if (FILE* file = fopen(path, "wb")) {
+        fprintf(file, "PICTURE %zu %zu %u %zu\n", width, height, dxgi, row);
+        const bool good = fwrite(buffer->contents(), 1, row * height, file) == row * height;
+        if (!fclose(file) && good) fprintf(stderr, "ironveil: info: saved the picture\n");
+    }
+}
+}  // namespace
+
 iv_status Present(const iv_swapchain_present_params& params) {
     auto* swapchain = Get<SwapChain>(params.swapchain);
     const auto* texture = Get<Texture>(params.texture);
@@ -63,11 +96,13 @@ iv_status Present(const iv_swapchain_present_params& params) {
     Device& device = *swapchain->queue->device;
     if (const iv_status status = device.status->load(); status != IV_OK) return status;
 
-    // The layer stretches its image over the window, so give it the size the program draws at.
+    SavePicture(*swapchain->queue, *texture);
+
+    // The layer fits its image into the window, or puts it at the top left. So give it the size the program draws at.
     swapchain->surface->BeforePresent();
     CA::MetalLayer* layer = swapchain->surface->Layer();
     const MTL::PixelFormat format = texture->metal->pixelFormat();
-    UpdateLayer(layer, kLayerFormats[LayerFor(format)], texture->metal->width(), texture->metal->height(), params.wait_for_display != 0);
+    UpdateLayer(layer, kLayerFormats[LayerFor(format)], texture->metal->width(), texture->metal->height(), params.wait_for_display != 0, swapchain->stretch);
 
     CA::MetalDrawable* drawable = layer->nextDrawable();
     if (!drawable) return IV_ERROR_NOT_VISIBLE;

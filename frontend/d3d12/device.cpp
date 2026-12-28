@@ -1,5 +1,7 @@
 #include "device.h"
 
+#include "formats.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -111,11 +113,35 @@ HRESULT Device::CheckFeatureSupport(D3D12_FEATURE feature, void* data, UINT size
         model->HighestShaderModel = std::min(model->HighestShaderModel, D3D_SHADER_MODEL_6_0);
         return S_OK;
     }
+    case D3D12_FEATURE_FORMAT_SUPPORT: {
+        auto* support = static_cast<D3D12_FEATURE_DATA_FORMAT_SUPPORT*>(data);
+        if (size != sizeof *support) return E_INVALIDARG;
+        const Format format = FormatOf(support->Format);
+        const bool whole_numbers = support->Format == DXGI_FORMAT_R32_UINT || support->Format == DXGI_FORMAT_R32_SINT, typeless = support->Format == DXGI_FORMAT_R32_TYPELESS || support->Format == DXGI_FORMAT_R16_TYPELESS;
+        UINT first = 0, second = 0;
+        const auto can = [&](FormatUse use, UINT what) { if (format.Can(use)) first |= what; };
+        can(kTexture, D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_MIP | D3D12_FORMAT_SUPPORT1_SHADER_LOAD | (whole_numbers ? 0 : D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE));
+        can(kTarget, D3D12_FORMAT_SUPPORT1_RENDER_TARGET | D3D12_FORMAT_SUPPORT1_BLENDABLE | D3D12_FORMAT_SUPPORT1_DISPLAY);  // swap chains take all of these
+        can(kDepth, D3D12_FORMAT_SUPPORT1_TEXTURE2D | (typeless ? 0 : D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL));
+        can(kValues, D3D12_FORMAT_SUPPORT1_BUFFER);
+        can(kVertex, D3D12_FORMAT_SUPPORT1_IA_VERTEX_BUFFER);
+        can(kWrite, D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW);
+        if (format.Can(kWrite)) second |= D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE;
+        support->Support1 = static_cast<D3D12_FORMAT_SUPPORT1>(first);
+        support->Support2 = static_cast<D3D12_FORMAT_SUPPORT2>(second);
+        return S_OK;
+    }
+    case D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS: {
+        auto* levels = static_cast<D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS*>(data);
+        if (size != sizeof *levels || !levels->SampleCount) return E_INVALIDARG;
+        levels->NumQualityLevels = levels->SampleCount == 1 && FormatOf(levels->Format).Can(kTarget) ? 1 : 0;  // no multisampling yet
+        return S_OK;
+    }
     case D3D12_FEATURE_D3D12_OPTIONS: {
         auto* options = static_cast<D3D12_FEATURE_DATA_D3D12_OPTIONS*>(data);
         if (size != sizeof *options) return E_INVALIDARG;
         *options = {};  // not supported, apart from:
-        options->ResourceBindingTier = D3D12_RESOURCE_BINDING_TIER_1;  // the lowest that there is
+        options->ResourceBindingTier = D3D12_RESOURCE_BINDING_TIER_2;  // all views of a heap. An M2 takes 1024 different samplers, and not 2048
         options->ResourceHeapTier = D3D12_RESOURCE_HEAP_TIER_2;        // buffers, textures and targets can share a heap
         options->MaxGPUVirtualAddressBitsPerResource = 31;             // 2 GB for one resource
         return S_OK;

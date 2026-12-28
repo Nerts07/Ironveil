@@ -60,6 +60,8 @@ private:
     MTL::IndexType IndexType() const;
     iv_status Draw(const iv_cmd_draw& draw);
     iv_status DrawIndexed(const iv_cmd_draw_indexed& draw);
+    MTL::Texture* IgnoredDepth(const MTL::Texture* target);
+    NS::SharedPtr<MTL::Texture> ignored_depth_;
     void StartPass(MTL::Texture* target, MTL::Texture* depth);
     void EndPass();
 

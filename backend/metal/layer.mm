@@ -31,18 +31,25 @@ void PrepareLayer(CA::MetalLayer* layer, MTL::Device* device) {
         CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
         target.colorspace = space;
         CGColorSpaceRelease(space);
+        target.backgroundColor = CGColorGetConstantColor(kCGColorBlack);  // around a picture that is not stretched
     });
 }
 
-void UpdateLayer(CA::MetalLayer* layer, MTL::PixelFormat format, size_t width, size_t height, bool wait_for_display) {
+void UpdateLayer(CA::MetalLayer* layer, MTL::PixelFormat format, size_t width, size_t height, bool wait_for_display, bool stretch) {
     CAMetalLayer* target = (__bridge CAMetalLayer*)layer;
     const CGSize size = CGSizeMake(static_cast<CGFloat>(width), static_cast<CGFloat>(height));
     const bool same_size = CGSizeEqualToSize(target.drawableSize, size), same_format = target.pixelFormat == static_cast<MTLPixelFormat>(format);
-    if (same_size && same_format && target.displaySyncEnabled == wait_for_display) return;
+    // Without stretching, one pixel of the program takes one point of the window. That is also how Wine and our own test
+    // windows count the size of a window, so a picture as large as the window fills it.
+    CALayerContentsGravity const gravity = stretch ? kCAGravityResize : kCAGravityTopLeft;
+    const bool same_place = [target.contentsGravity isEqual:gravity] && (stretch || target.contentsScale == 1);
+    if (same_size && same_format && same_place && target.displaySyncEnabled == wait_for_display) return;
     Commit([&] {
         if (!same_size) target.drawableSize = size;
         if (!same_format) target.pixelFormat = static_cast<MTLPixelFormat>(format);
         target.displaySyncEnabled = wait_for_display;
+        target.contentsGravity = gravity;
+        if (!stretch) target.contentsScale = 1;
     });
 }
 

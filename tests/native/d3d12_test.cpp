@@ -107,7 +107,15 @@ void TestFeatures(Setup& setup) {
     Expect(SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_FEATURE_LEVELS, &levels, sizeof levels)) && levels.MaxSupportedFeatureLevel == D3D_FEATURE_LEVEL_11_0,
            "claims feature level 11_0 and no more");
     D3D12_FEATURE_DATA_FORMAT_SUPPORT format = {DXGI_FORMAT_R8G8B8A8_UNORM, {}, {}};
-    Expect(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &format, sizeof format) == E_NOTIMPL, "a question that has no answer yet");
+    D3D12_FEATURE_DATA_FORMAT_SUPPORT depth = {DXGI_FORMAT_D16_UNORM, {}, {}}, unknown = {DXGI_FORMAT_BC7_UNORM, {}, {}};
+    Expect(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &format, sizeof format) == S_OK && format.Support1 & D3D12_FORMAT_SUPPORT1_RENDER_TARGET && format.Support1 & D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE &&
+               !(format.Support1 & D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL) && device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &depth, sizeof depth) == S_OK && depth.Support1 & D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL &&
+               !(depth.Support1 & D3D12_FORMAT_SUPPORT1_RENDER_TARGET) && device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &unknown, sizeof unknown) == S_OK && !unknown.Support1 && !unknown.Support2, "what each format can do");
+    D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS one = {DXGI_FORMAT_R8G8B8A8_UNORM, 1, {}, 9}, four = {DXGI_FORMAT_R8G8B8A8_UNORM, 4, {}, 9};
+    Expect(device->CheckFeatureSupport(D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &one, sizeof one) == S_OK && one.NumQualityLevels == 1 &&
+               device->CheckFeatureSupport(D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &four, sizeof four) == S_OK && !four.NumQualityLevels, "no multisampling yet");
+    UINT nothing = 0;
+    Expect(device->CheckFeatureSupport(static_cast<D3D12_FEATURE>(999), &nothing, sizeof nothing) == E_NOTIMPL, "a question that has no answer yet");
     Expect(device->CheckFeatureSupport(D3D12_FEATURE_FEATURE_LEVELS, &levels, 4) == E_INVALIDARG, "a question with the wrong size");
     ComPtr<ID3D12Resource> tiled;
     const auto desc = TargetDesc();
@@ -138,7 +146,7 @@ void TestPipelines(Setup& setup) {
         Expect(setup.device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipeline)) == want && !pipeline, std::string("a pipeline with ") + what + " is refused");
     };
     refuse("a stencil test", E_NOTIMPL, [](auto& d) { d.DepthStencilState.StencilEnable = TRUE; });
-    refuse("an untested depth format", E_NOTIMPL, [](auto& d) { d.DepthStencilState.DepthEnable = TRUE; d.DSVFormat = DXGI_FORMAT_D16_UNORM; });
+    refuse("an untested depth format", E_NOTIMPL, [](auto& d) { d.DepthStencilState.DepthEnable = TRUE; d.DSVFormat = DXGI_FORMAT_D24_UNORM_S8_UINT; });
     refuse("alpha to coverage", E_NOTIMPL, [](auto& d) { d.BlendState.AlphaToCoverageEnable = TRUE; });
     refuse("logic operations", E_NOTIMPL, [](auto& d) { d.BlendState.RenderTarget[0].LogicOpEnable = TRUE; });
     refuse("wireframe", E_NOTIMPL, [](auto& d) { d.RasterizerState.FillMode = D3D12_FILL_MODE_WIREFRAME; });
@@ -447,6 +455,10 @@ void TestDxgi(Setup& setup) {
     Expect(factory->EnumAdapters1(1, &more) == DXGI_ERROR_NOT_FOUND && !more, "the list of adapters ends");
     DXGI_ADAPTER_DESC1 desc = {};
     Need(adapter->GetDesc1(&desc), "GetDesc1");
+    LARGE_INTEGER driver = {};
+    const GUID dxgi_device = {0x54ec77fa, 0x1377, 0x44e6, {0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c}};
+    Expect(adapter->CheckInterfaceSupport(dxgi_device, &driver) == S_OK && driver.QuadPart > 0 && adapter->CheckInterfaceSupport(__uuidof(ID3D12Device), &driver) == DXGI_ERROR_UNSUPPORTED,
+           "the driver has a version");
     const LUID luid = setup.device->GetAdapterLuid();
     Expect(luid.LowPart == desc.AdapterLuid.LowPart && luid.HighPart == desc.AdapterLuid.HighPart && desc.DedicatedVideoMemory > (1u << 30), "the adapter and the device are the same GPU");
     Expect(SUCCEEDED(factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&same))), "an adapter can be found by its number");
@@ -471,7 +483,7 @@ void TestDxgi(Setup& setup) {
     wrong.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
     Expect(make(setup.queue.Get(), wrong) == DXGI_ERROR_INVALID_CALL, "Direct3D 12 allows only flip swap chains");
     wrong = chain;
-    wrong.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    wrong.Format = DXGI_FORMAT_B8G8R8X8_UNORM;
     Expect(make(setup.queue.Get(), wrong) == E_NOTIMPL, "a format we cannot show yet");
 #ifdef _WIN32
     wrong = chain;
@@ -514,6 +526,7 @@ void TestDxgi(Setup& setup) {
     // Formats with more bits. The colours of the last one are amounts of light, and we have no HDR.
     const struct { DXGI_FORMAT format; DXGI_COLOR_SPACE_TYPE space, other; } formats[] = {
         {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709},
+        {DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709},
         {DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020},
         {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709}};
     bool good = true;
@@ -527,6 +540,54 @@ void TestDxgi(Setup& setup) {
         setup.Finish();
     }
     Expect(good, "pictures with 8, 10 and 16 bits for each colour, one after another");
+
+    // A picture of half the size, stretched over the window or not. Look at what the window really shows.
+    for (const bool stretch : {true, false}) {
+        newest.Reset();
+        swapchain.Reset();
+        auto small = chain;
+        small.Scaling = stretch ? DXGI_SCALING_STRETCH : DXGI_SCALING_NONE;
+        small.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        UINT width = 0, height = 0;
+        platform::WindowSize(width, height);
+        small.Width = width / 2;
+        small.Height = height / 2;
+        Need(make(setup.queue.Get(), small), "a swap chain for a small picture");
+        Need(swapchain.As(&newest), "IDXGISwapChain3");
+        ComPtr<ID3D12DescriptorHeap> heap;
+        ComPtr<ID3D12CommandAllocator> allocator;
+        ComPtr<ID3D12GraphicsCommandList> list;
+        const D3D12_DESCRIPTOR_HEAP_DESC one = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+        Need(setup.device->CreateDescriptorHeap(&one, IID_PPV_ARGS(&heap)), "CreateDescriptorHeap");
+        Need(setup.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)), "CreateCommandAllocator");
+        Need(setup.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list)), "CreateCommandList");
+        Need(list->Close(), "Close");
+        const auto view = heap->GetCPUDescriptorHandleForHeapStart();
+        const float orange[4] = {1, 0.5f, 0, 1};
+        bool shown_right = false;
+        for (int i = 0; i < 90 && !shown_right; ++i) {  // macOS needs a moment
+            platform::PumpEvents();
+            ComPtr<ID3D12Resource> buffer;
+            Need(newest->GetBuffer(newest->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&buffer)), "GetBuffer");
+            setup.device->CreateRenderTargetView(buffer.Get(), nullptr, view);
+            Need(allocator->Reset(), "Reset");
+            Need(list->Reset(allocator.Get(), nullptr), "Reset");
+            list->ClearRenderTargetView(view, orange, 0, nullptr);
+            Need(list->Close(), "Close");
+            ID3D12CommandList* lists[] = {list.Get()};
+            setup.queue->ExecuteCommandLists(1, lists);
+            Need(newest->Present(1, 0), "Present");
+            setup.Finish();
+            const int w = static_cast<int>(width), h = static_cast<int>(height);
+            const int first = platform::ShownAt(w / 4, h / 4), last = platform::ShownAt(w * 3 / 4, h * 3 / 4), right = platform::ShownAt(w * 3 / 4, h / 4), below = platform::ShownAt(w / 4, h * 3 / 4);
+            if (first < 0) { shown_right = true; break; }  // not known here
+            const auto is_orange = [](int c) { return (c >> 16) > 200 && (c >> 8 & 255) > 90 && (c >> 8 & 255) < 170 && (c & 255) < 90; };
+            const auto is_dark = [](int c) { return (c >> 16) < 60 && (c >> 8 & 255) < 60 && (c & 255) < 60; };
+            shown_right = is_orange(first) && (stretch ? is_orange(last) && is_orange(right) && is_orange(below) : is_dark(last) && is_dark(right) && is_dark(below));
+            if (i == 89) printf("  shown: %06x %06x %06x %06x\n", first, right, below, last);
+        }
+        Expect(shown_right, stretch ? "a small picture is stretched over the window" : "or stays small at the top left");
+    }
 
     // Without waiting for the display.
     ComPtr<IDXGIFactory5> factory5;

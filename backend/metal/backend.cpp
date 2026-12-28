@@ -25,7 +25,9 @@ MTL::PixelFormat ToMetalFormat(uint32_t dxgi_format) {
     case 41: return MTL::PixelFormatR32Float;      // DXGI_FORMAT_R32_FLOAT
     case 42: return MTL::PixelFormatR32Uint;       // DXGI_FORMAT_R32_UINT
     case 43: return MTL::PixelFormatR32Sint;       // DXGI_FORMAT_R32_SINT
+    case 55: return MTL::PixelFormatDepth16Unorm;  // DXGI_FORMAT_D16_UNORM
     case 71: return MTL::PixelFormatBC1_RGBA;      // DXGI_FORMAT_BC1_UNORM
+    case 87: return MTL::PixelFormatBGRA8Unorm;    // DXGI_FORMAT_B8G8R8A8_UNORM
     default: return MTL::PixelFormatInvalid;
     }
 }
@@ -386,6 +388,12 @@ iv_status CreateSampler(iv_sampler_create_params& params) {
     const std::vector<uint32_t> key = {params.linear_min, params.linear_mag, params.linear_mip, params.anisotropy, params.address_u,
                                        params.address_v, params.address_w, bits(params.min_lod), bits(params.max_lod), params.border};
     const std::lock_guard lock(device->samplers_mutex);
+    // Metal ends the program when it makes more different samplers than this, which is 1024 on an M2.
+    if (!device->samplers.contains(key) && device->samplers.size() >= device->metal->maxArgumentBufferSamplerCount()) {
+        static std::once_flag once;
+        std::call_once(once, [] { fprintf(stderr, "ironveil: error: the program uses more different samplers than this GPU allows\n"); });
+        return IV_ERROR_UNSUPPORTED;
+    }
     auto& sampler = device->samplers[key];
     if (!sampler) {
         const auto descriptor = Own(MTL::SamplerDescriptor::alloc()->init());

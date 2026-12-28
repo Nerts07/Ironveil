@@ -431,6 +431,26 @@ void TestCopies(Scene& scene) {
         scene.list->CopyBufferRegion(target.Get(), 100, middle.Get(), 16, 1020);
     });
     Expect(!memcmp(data + 100, numbers.data() + 1, 1020), "bytes go through a buffer that only the GPU can use");
+
+    // Every combination of places and sizes that are no multiple of 4. Each copy reads what the one before has written.
+    std::vector<uint8_t> bytes(4096), want;
+    for (size_t i = 0; i < bytes.size(); ++i) bytes[i] = static_cast<uint8_t>(i * 7 + i / 256 * 13 + 1);
+    want = bytes;
+    const auto turn = [&](UINT64 to, UINT64 from, UINT64 size) {
+        scene.list->CopyBufferRegion(middle.Get(), 0, target.Get(), 0, 4096);
+        scene.Transition(middle.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        scene.list->CopyBufferRegion(target.Get(), to, middle.Get(), from, size);
+        scene.Transition(middle.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+        const std::vector<uint8_t> before = want;
+        std::copy_n(before.begin() + static_cast<ptrdiff_t>(from), size, want.begin() + static_cast<ptrdiff_t>(to));
+    };
+    scene.Do([&] {
+        scene.list->CopyBufferRegion(target.Get(), 0, scene.arena.buffer.Get(), scene.arena.Put(bytes.data(), 4096), 4096);
+        for (UINT64 i = 0; i < 64; ++i) turn(1000 + i * 40 + i % 4, i * 31 + i / 4 % 4, 1 + i % 7 + i / 16 * 100);
+        turn(4093, 5, 3);
+        turn(7, 9, 0);
+    });
+    Expect(!memcmp(data, want.data(), 4096), "copies of any number of bytes from any place, one after another");
     void* nothing = nullptr;
     Expect(middle->Map(0, nullptr, &nothing) == E_INVALIDARG && !nothing, "and the CPU cannot map that one");
 }
@@ -985,7 +1005,6 @@ void TestMistakes(Scene& scene) {
     wrong("a draw without the depth buffer", E_INVALIDARG, [&] { list->OMSetRenderTargets(1, &scene.canvas.view, FALSE, nullptr); list->DrawIndexedInstanced(6, 1, 0, 0, 0); });
     wrong("a draw with the root signature of another pipeline", E_INVALIDARG, [&] { list->SetGraphicsRootSignature(scene.setup.root.Get()); list->DrawIndexedInstanced(6, 1, 0, 0, 0); });
     wrong("a copy beyond the end of a buffer", E_INVALIDARG, [&] { list->CopyBufferRegion(scene.canvas.readback.Get(), 0, scene.arena.buffer.Get(), scene.arena.size - 4, 8); });
-    wrong("a copy of three bytes says it is missing", E_NOTIMPL, [&] { list->CopyBufferRegion(scene.canvas.readback.Get(), 0, scene.arena.buffer.Get(), 0, 3); });
     wrong("a picture that does not fit into its level", E_INVALIDARG, [&] {
         const D3D12_PLACED_SUBRESOURCE_FOOTPRINT place = {0, {DXGI_FORMAT_R8G8B8A8_UNORM, 33, 32, 1, 256}};
         scene.CopyIn(scene.levels.Get(), 1, place, 0, 0, nullptr);

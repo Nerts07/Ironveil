@@ -54,7 +54,7 @@
     IronveilWineView* _view;
     BOOL _detached;
     NSString* _snapshotPath;
-    int _presents;
+    int _presents, _snapshotAt;
 }
 
 - (instancetype)initWithWindow:(uint64_t)hwnd {
@@ -63,6 +63,8 @@
         _layer = [CAMetalLayer layer];
         const char* snapshot = getenv("IRONVEIL_SNAPSHOT");
         if (snapshot) _snapshotPath = @(snapshot);
+        const char* frame = getenv("IRONVEIL_SNAPSHOT_FRAME");
+        _snapshotAt = frame ? atoi(frame) : 60;
     }
     return self;
 }
@@ -97,7 +99,7 @@
     ++_presents;
     // Looking is cheap but not free, so after the first frames only do it twice a second.
     if (_presents <= 10 || _presents % 30 == 0) dispatch_async(dispatch_get_main_queue(), ^{ [self attach]; });
-    if (_snapshotPath && _presents == 60) dispatch_async(dispatch_get_main_queue(), ^{ [self saveSnapshot]; });
+    if (_snapshotPath && _presents == _snapshotAt) dispatch_async(dispatch_get_main_queue(), ^{ [self saveSnapshot]; });
 }
 
 - (void)detachSoon {
@@ -108,7 +110,8 @@
     });
 }
 
-// For tests: IRONVEIL_SNAPSHOT=/path/file.png saves what the window really shows after 60 frames. A program may always
+// For tests: IRONVEIL_SNAPSHOT=/path/file.png saves what the window really shows after 60 frames,
+// or after as many as IRONVEIL_SNAPSHOT_FRAME says. A program may always
 // take a picture of its own windows. The function is looked up by name, because new SDKs hide it.
 - (void)saveSnapshot {
     using Capture = CGImageRef (*)(CGRect, uint32_t, CGWindowID, uint32_t);

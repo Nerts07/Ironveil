@@ -37,10 +37,10 @@ constexpr UINT kKnownFlags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING | DXGI_SWAP_CHAI
 HRESULT CheckDesc(const DXGI_SWAP_CHAIN_DESC1& desc) {
     if (desc.SwapEffect != DXGI_SWAP_EFFECT_FLIP_DISCARD && desc.SwapEffect != DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL) return DXGI_ERROR_INVALID_CALL;  // a rule of Direct3D 12
     if (desc.BufferCount < 2 || desc.BufferCount > DXGI_MAX_SWAP_CHAIN_BUFFERS || desc.SampleDesc.Count != 1) return DXGI_ERROR_INVALID_CALL;
-    if (desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && desc.Format != DXGI_FORMAT_R10G10B10A2_UNORM && desc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT)
-        return NotImplemented("a swap chain format other than RGBA with 8, 10 or 16 bits");
+    if (desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM && desc.Format != DXGI_FORMAT_R10G10B10A2_UNORM && desc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT)
+        return NotImplemented("a swap chain format other than RGBA or BGRA with 8, 10 or 16 bits");
     if (desc.Stereo) return NotImplemented("a stereo swap chain");
-    if (desc.Scaling != DXGI_SCALING_STRETCH) return NotImplemented("a swap chain that is not stretched to the window");
+    if (desc.Scaling != DXGI_SCALING_STRETCH && desc.Scaling != DXGI_SCALING_NONE) return NotImplemented("a swap chain that keeps its proportions in the window");
     if (desc.AlphaMode != DXGI_ALPHA_MODE_UNSPECIFIED && desc.AlphaMode != DXGI_ALPHA_MODE_IGNORE) return NotImplemented("a transparent swap chain");
     if (desc.Flags & ~kKnownFlags) return NotImplemented("a swap chain with special flags");
 #ifndef _WIN32
@@ -65,7 +65,7 @@ HRESULT SwapChain::Create(Factory& factory, CommandQueue& queue, HWND window, co
     if (const HRESULT hr = CheckDesc(desc); FAILED(hr)) return hr;
     ComPtr<SwapChain> swapchain;
     swapchain.Attach(new SwapChain(factory, queue, window, desc));
-    iv_swapchain_create_params params = {queue.Handle(), NumberOf(window), desc.Width, desc.Height, static_cast<uint32_t>(desc.Format), 0, 0};
+    iv_swapchain_create_params params = {queue.Handle(), NumberOf(window), desc.Width, desc.Height, static_cast<uint32_t>(desc.Format), static_cast<uint32_t>(desc.Scaling), 0};
     if (const iv_status status = iv_call(IV_SWAPCHAIN_CREATE, &params); status != IV_OK) return ToHresult(status);
     swapchain->handle_ = BridgeObject(params.swapchain);
     if (const HRESULT hr = swapchain->MakeBuffers(desc, swapchain->buffers_); FAILED(hr)) return hr;

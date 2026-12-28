@@ -155,7 +155,7 @@ HRESULT PipelineState::Check(const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc, Pla
     if (raster.DepthBias || raster.DepthBiasClamp != 0 || raster.SlopeScaledDepthBias != 0) return NotImplemented("depth bias");
     if (raster.ConservativeRaster || raster.ForcedSampleCount) return NotImplemented("conservative rasterization");
     if (desc.DepthStencilState.StencilEnable) return NotImplemented("stencil tests");
-    if (uses.depth && desc.DSVFormat != DXGI_FORMAT_D32_FLOAT) return NotImplemented("a depth buffer that is not D32_FLOAT");
+    if (uses.depth && desc.DSVFormat != DXGI_FORMAT_D32_FLOAT && desc.DSVFormat != DXGI_FORMAT_D16_UNORM) return NotImplemented("a depth buffer other than D32_FLOAT and D16_UNORM");
     if (desc.IBStripCutValue != D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED) return NotImplemented("cutting triangle strips");
     if (uses.topology != D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE && !(uses.topology == D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT && uses.geometry))
         return NotImplemented("a pipeline for lines or patches, or for points without a geometry shader");

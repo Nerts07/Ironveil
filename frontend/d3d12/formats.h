@@ -29,14 +29,32 @@ inline Format FormatOf(DXGI_FORMAT format) {
     case DXGI_FORMAT_R32G32_FLOAT: return {8, kVertex};
     case DXGI_FORMAT_R16G16B16A16_FLOAT: return {8, kTexture | kWrite | kTarget | kValues};
     case DXGI_FORMAT_R10G10B10A2_UNORM: return {4, kTexture | kTarget};
+    case DXGI_FORMAT_B8G8R8A8_UNORM: return {4, kTexture | kTarget};
     case DXGI_FORMAT_R8G8B8A8_UNORM: return {4, kTexture | kWrite | kTarget | kValues | kVertex};
     case DXGI_FORMAT_R32_FLOAT:
     case DXGI_FORMAT_R32_UINT:
     case DXGI_FORMAT_R32_SINT: return {4, kTexture | kWrite | kValues};
-    case DXGI_FORMAT_D32_FLOAT: return {4, kDepth};
-    case DXGI_FORMAT_R32_TYPELESS: return {4, kDepth};  // the views of such a texture say what it is: D32 to draw, R32 to read
+    case DXGI_FORMAT_D32_FLOAT:
+    case DXGI_FORMAT_R32_TYPELESS: return {4, kDepth};  // see DepthOf
+    case DXGI_FORMAT_D16_UNORM:
+    case DXGI_FORMAT_R16_TYPELESS: return {2, kDepth};
     case DXGI_FORMAT_BC1_UNORM: return {8, kTexture, 4};
     default: return {0, 0};
+    }
+}
+
+// A depth buffer that shaders can read is made without a type. Its views say what it is: one format to draw into it, and
+// another to read it.
+struct DepthFormat {
+    DXGI_FORMAT draw, read;  // read is unknown when shaders cannot read it
+};
+inline DepthFormat DepthOf(DXGI_FORMAT format) {
+    switch (format) {
+    case DXGI_FORMAT_R32_TYPELESS: return {DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R32_FLOAT};
+    case DXGI_FORMAT_R16_TYPELESS: return {DXGI_FORMAT_D16_UNORM, DXGI_FORMAT_R16_UNORM};
+    case DXGI_FORMAT_D32_FLOAT:
+    case DXGI_FORMAT_D16_UNORM: return {format, DXGI_FORMAT_UNKNOWN};
+    default: return {DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN};
     }
 }
 

@@ -68,6 +68,15 @@ std::string CheckContainer(std::span<const uint8_t> data, ShaderStage wanted) {
     return "the shader has no DXIL";
 }
 
+// Calls `use` with the place and the size of the content of each part of a container that was checked before.
+template <typename Use>
+void ForEachPart(std::span<const uint8_t> data, uint32_t wanted, const Use& use) {
+    uint32_t count = 0, offset = 0, tag = 0, length = 0;
+    if (!Read(data, 28, count)) return;
+    for (uint32_t i = 0; i < count; ++i)
+        if (Read(data, 32 + size_t{i} * 4, offset) && Read(data, offset, tag) && Read(data, size_t{offset} + 4, length) && tag == wanted) use(size_t{offset} + 8, length);
+}
+
 std::string Describe(const char* what, const IRError* error) {
     const uint32_t code = error ? IRErrorGetCode(error) : uint32_t{IRErrorCodeUnknown};
     const char* reason = "";
@@ -117,6 +126,18 @@ MetalShader Failure(std::string reason) {
 }
 
 }  // namespace
+
+bool WritesDepth(std::span<const uint8_t> shader) {
+    // The part OSG1 lists what the shader gives: a count, the offset of the list, and 32 bytes for each value. The fourth
+    // number of these is what the value means. 64 to 66 are SV_Depth and its two relatives.
+    bool found = false;
+    ForEachPart(shader, Tag("OSG1"), [&](size_t start, uint32_t) {
+        uint32_t count = 0, list = 0, meaning = 0;
+        if (!Read(shader, start, count) || !Read(shader, start + 4, list)) return;
+        for (uint32_t i = 0; i < count && Read(shader, start + list + size_t{i} * 32 + 12, meaning); ++i) found |= meaning >= 64 && meaning <= 66;
+    });
+    return found;
+}
 
 MetalShader ConvertShader(std::span<const uint8_t> bytecode, ShaderStage stage, std::span<const uint8_t> root_signature, const BeforeGeometry* geometry) {
     if (std::string problem = CheckContainer(bytecode, stage); !problem.empty()) return Failure(std::move(problem));

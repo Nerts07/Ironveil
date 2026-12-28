@@ -54,6 +54,13 @@ kernel void answer_yes_or_no(device const ulong* answers [[buffer(0)]], device u
     target[id] = answers[id] != 0;
 }
 
+// ---- Copies of buffers that Metal cannot do, because a place or the size is no multiple of 4 ----
+
+struct ByteCopy { ulong to, from; };
+kernel void copy_bytes(device uchar* target [[buffer(0)]], device const uchar* source [[buffer(1)]], constant ByteCopy& copy [[buffer(2)]], uint id [[thread_position_in_grid]]) {
+    target[copy.to + id] = source[copy.from + id];
+}
+
 // ---- Clears ----
 
 kernel void clear_words(device uint* words [[buffer(0)]], constant uint& value [[buffer(1)]], uint id [[thread_position_in_grid]]) { words[id] = value; }

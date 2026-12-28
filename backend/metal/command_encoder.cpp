@@ -164,7 +164,7 @@ Encoder::Ready Encoder::Prepare(bool with_arguments) {
     if (!pipeline) return Ready::kInvalid;
     // Metal wants a pass to have exactly what the pipeline has. Direct3D allows more to be set than the pipeline uses.
     MTL::Texture* target = pipeline->target_format != MTL::PixelFormatInvalid ? state_.target : nullptr;
-    MTL::Texture* depth = IsDepth(pipeline->depth_format) ? state_.depth : nullptr;
+    MTL::Texture* depth = pipeline->ignored_depth ? IgnoredDepth(target) : IsDepth(pipeline->depth_format) ? state_.depth : nullptr;
     if ((target ? target->pixelFormat() : MTL::PixelFormatInvalid) != pipeline->target_format || (depth ? depth->pixelFormat() : MTL::PixelFormatInvalid) != pipeline->depth_format)
         return Ready::kInvalid;
     const MTL::Texture* picture = target ? target : depth;
@@ -304,11 +304,22 @@ void Encoder::EndCopy(MTL::BlitCommandEncoder* encoder) {
 iv_status Encoder::CopyBuffer(const iv_cmd_copy_buffer& copy) {
     const auto *to = Get<Buffer>(copy.to), *from = Get<Buffer>(copy.from);
     if (!to || !from || !Fits(*to, copy.to_offset, copy.size) || !Fits(*from, copy.from_offset, copy.size)) return IV_ERROR_INVALID;
-    if (copy.to_offset % 4 || copy.from_offset % 4 || copy.size % 4) return IV_ERROR_UNSUPPORTED;  // a rule of Metal
-    if (!copy.size) return IV_OK;
-    auto* encoder = StartCopy();
-    encoder->copyFromBuffer(from->metal.get(), copy.from_offset, to->metal.get(), copy.to_offset, copy.size);
-    EndCopy(encoder);
+    // Metal wants both places and the size to be multiples of 4. A small GPU program copies what does not fit that.
+    const uint64_t whole = copy.to_offset % 4 || copy.from_offset % 4 ? 0 : copy.size & ~uint64_t{3};
+    if (whole) {
+        auto* encoder = StartCopy();
+        encoder->copyFromBuffer(from->metal.get(), copy.from_offset, to->metal.get(), copy.to_offset, whole);
+        EndCopy(encoder);
+    }
+    if (whole == copy.size) return IV_OK;
+    if (copy.size - whole > UINT32_MAX) return IV_ERROR_UNSUPPORTED;
+    if (!device_.GetKernels()) return IV_ERROR_FAILED;
+    StartKernel(device_.GetKernels()->copy_bytes);
+    SetBuffer(to->metal.get(), 0, 0);
+    SetBuffer(from->metal.get(), 0, 1);
+    const uint64_t places[2] = {copy.to_offset + whole, copy.from_offset + whole};
+    SetBytes(places, sizeof places, 2);
+    compute_->dispatchThreads(MTL::Size(copy.size - whole, 1, 1), MTL::Size(std::min<uint64_t>(copy.size - whole, 64), 1, 1));
     return IV_OK;
 }
 
@@ -354,6 +365,20 @@ void Encoder::EndPass() {
     pass_can_count_ = counting_ = false;
 }
 
+// A depth buffer as large as the picture, for shaders whose depth goes nowhere. It exists only inside the GPU while a pass
+// draws, and takes no memory.
+MTL::Texture* Encoder::IgnoredDepth(const MTL::Texture* target) {
+    if (!target) return nullptr;
+    if (!ignored_depth_ || ignored_depth_->width() != target->width() || ignored_depth_->height() != target->height()) {
+        auto* descriptor = MTL::TextureDescriptor::texture2DDescriptor(ToMetalFormat(kIgnoredDepth), target->width(), target->height(), false);
+        descriptor->setUsage(MTL::TextureUsageRenderTarget);
+        descriptor->setStorageMode(MTL::StorageModeMemoryless);
+        EndPass();  // it may use the old one
+        ignored_depth_ = Own(device_.metal->newTexture(descriptor));
+    }
+    return ignored_depth_.get();
+}
+
 void Encoder::ClearAllNow() {
     if (clears_.empty()) return;
     EndPass();
@@ -382,7 +407,11 @@ void Encoder::StartPass(MTL::Texture* target, MTL::Texture* depth) {
         clears_.erase(clear);
     };
     if (target) attach(descriptor->colorAttachments()->object(0), target);
-    if (depth) attach(descriptor->depthAttachment(), depth);
+    if (depth && depth == ignored_depth_.get()) {
+        descriptor->depthAttachment()->setTexture(depth);
+        descriptor->depthAttachment()->setLoadAction(MTL::LoadActionDontCare);
+        descriptor->depthAttachment()->setStoreAction(MTL::StoreActionDontCare);
+    } else if (depth) attach(descriptor->depthAttachment(), depth);
     descriptor->setVisibilityResultBuffer(parts_);  // or none, when nobody has asked for pixels yet
     pass_can_count_ = parts_ != nullptr;
     pass_ = commands_->renderCommandEncoder(descriptor);

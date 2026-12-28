@@ -55,7 +55,7 @@ using SharedStatus = std::shared_ptr<std::atomic<iv_status>>;
 // signed integers.
 struct Kernels {
     using Kernel = NS::SharedPtr<MTL::ComputePipelineState>;
-    Kernel prepare_indirect, read_predicate, add_pixels, answer_yes_or_no, clear_words, clear_texture[3], clear_values[3];
+    Kernel prepare_indirect, read_predicate, add_pixels, answer_yes_or_no, clear_words, copy_bytes, clear_texture[3], clear_values[3];
 };
 
 // The GPU writes times only into buffers of a special kind. Metal allows 32 of them for each program, so all queries of a
@@ -152,6 +152,8 @@ struct Texture final : Memory {
 };
 
 // Direct3D keeps the cull mode and similar settings in the pipeline. Metal sets them while drawing.
+constexpr uint32_t kIgnoredDepth = 40;  // DXGI_FORMAT_D32_FLOAT
+
 struct Pipeline final : Object {
     static constexpr Kind kKind = Kind::kPipeline;
     Pipeline() : Object(kKind) {}
@@ -163,6 +165,7 @@ struct Pipeline final : Object {
     bool needs_draw_params = false;
     MTL::PixelFormat depth_format = MTL::PixelFormatInvalid;  // invalid: draws without a depth buffer
     NS::SharedPtr<MTL::DepthStencilState> depth;
+    bool ignored_depth = false;                               // the shader gives a depth that goes nowhere, see Encoder::Prepare
     bool vertex_arguments = false, pixel_arguments = false;   // whether each shader reads root arguments
     uint32_t vertex_slots = 0;                                // one bit for each vertex buffer it reads
     uint32_t topology = 3;                                    // a D3D12_PRIMITIVE_TOPOLOGY_TYPE number
@@ -202,6 +205,7 @@ struct SwapChain final : Object {
     SwapChain() : Object(kKind) {}
     Queue* queue = nullptr;
     std::unique_ptr<WindowSurface> surface;
+    bool stretch = true;
 };
 
 // ---- Helpers ----
@@ -212,7 +216,7 @@ inline NS::String* Text(const char* text) { return NS::String::string(text, NS::
 
 // PixelFormatInvalid for a DXGI_FORMAT that has no test yet.
 MTL::PixelFormat ToMetalFormat(uint32_t dxgi_format);
-inline bool IsDepth(MTL::PixelFormat format) { return format == MTL::PixelFormatDepth32Float; }
+inline bool IsDepth(MTL::PixelFormat format) { return format == MTL::PixelFormatDepth32Float || format == MTL::PixelFormatDepth16Unorm; }
 inline MTL::CompareFunction ToMetalCompare(uint32_t d3d12) { return static_cast<MTL::CompareFunction>(d3d12 - 1); }  // same order, from 1
 
 // Compressed formats store squares of 4 by 4 pixels, called blocks. In all others, a block is one pixel.
@@ -238,6 +242,6 @@ iv_status Present(const iv_swapchain_present_params& params);
 
 // layer.mm: the only place that may change a layer.
 void PrepareLayer(CA::MetalLayer* layer, MTL::Device* device);
-void UpdateLayer(CA::MetalLayer* layer, MTL::PixelFormat format, size_t width, size_t height, bool wait_for_display);
+void UpdateLayer(CA::MetalLayer* layer, MTL::PixelFormat format, size_t width, size_t height, bool wait_for_display, bool stretch);
 
 }  // namespace ironveil::metal

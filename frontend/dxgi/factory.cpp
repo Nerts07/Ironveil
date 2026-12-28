@@ -23,6 +23,14 @@ HRESULT Adapter::Create(Factory& factory, Adapter** result) {
     return S_OK;
 }
 
+// Programs ask this for the version of the driver. It answers only for IDXGIDevice, as Windows does for Direct3D 12.
+HRESULT Adapter::CheckInterfaceSupport(REFGUID name, LARGE_INTEGER* version) {
+    static constexpr GUID kDxgiDevice = {0x54ec77fa, 0x1377, 0x44e6, {0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c}};
+    if (memcmp(&name, &kDxgiDevice, sizeof name)) return DXGI_ERROR_UNSUPPORTED;
+    if (version) version->QuadPart = int64_t{1} << 48;  // 1.0.0.0, four parts of 16 bits
+    return S_OK;
+}
+
 HRESULT Adapter::GetDesc1(DXGI_ADAPTER_DESC1* desc) {
     if (!desc) return E_INVALIDARG;
     *desc = desc_;

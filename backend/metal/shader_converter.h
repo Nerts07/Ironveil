@@ -21,6 +21,9 @@ struct BeforeGeometry {
     std::vector<Element> inputs;
 };
 
+// Whether a pixel shader gives a depth of its own (SV_Depth) instead of that of the triangle.
+bool WritesDepth(std::span<const uint8_t> pixel_shader);
+
 struct MetalShader {
     std::vector<uint8_t> metallib;  // a complete Metal library with one function
     std::string entry_point;        // the name of that function

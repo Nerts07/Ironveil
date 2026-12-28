@@ -1,5 +1,7 @@
 #include "window.h"
 
+#include <dlfcn.h>
+
 #import <AppKit/AppKit.h>
 #import <QuartzCore/CAMetalLayer.h>
 
@@ -127,6 +129,25 @@ bool Window::PumpEvents(double seconds) {
 }
 
 bool Window::Visible() const { return (state_->window.occlusionState & NSWindowOcclusionStateVisible) != 0; }
+
+int Window::ShownAt(int x, int y) const {
+    // A program may always take a picture of its own windows. The function is looked up by name, because new SDKs hide it.
+    using Capture = CGImageRef (*)(CGRect, uint32_t, CGWindowID, uint32_t);
+    const auto capture = reinterpret_cast<Capture>(dlsym(RTLD_DEFAULT, "CGWindowListCreateImage"));
+    CGImageRef image = capture ? capture(CGRectNull, 1 << 3, static_cast<CGWindowID>(state_->window.windowNumber), 1 << 0) : nullptr;
+    if (!image) return -1;
+    const NSSize frame = state_->window.frame.size, content = state_->view.bounds.size;
+    const double scale = static_cast<double>(CGImageGetWidth(image)) / frame.width;
+    uint8_t pixel[4] = {};
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef one = CGBitmapContextCreate(pixel, 1, 1, 8, 4, space, static_cast<uint32_t>(kCGImageAlphaPremultipliedLast));
+    const double left = x * scale, top = (frame.height - content.height + y) * scale, height = static_cast<double>(CGImageGetHeight(image));
+    CGContextDrawImage(one, CGRectMake(-left, top - height + 1, static_cast<double>(CGImageGetWidth(image)), height), image);
+    CGContextRelease(one);
+    CGColorSpaceRelease(space);
+    CGImageRelease(image);
+    return pixel[0] << 16 | pixel[1] << 8 | pixel[2];
+}
 
 bool Window::WaitsForDisplay() const { return static_cast<CAMetalLayer*>(state_->view.layer).displaySyncEnabled; }
 

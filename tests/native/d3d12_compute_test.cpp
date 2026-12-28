@@ -406,6 +406,80 @@ Numbers Chain(Numbers halves, uint32_t steps, uint32_t work, uint32_t first = 0)
     return halves;
 }
 
+// What "resource binding tier 2" promises: a table of all 1000000 textures and buffers in a heap, all 2048 samplers, 14
+// constant buffers and 64 writable views. Most places are empty, and the shader uses some from the start to the end.
+void TestManyDescriptors(Lab& lab) {
+    D3D12_FEATURE_DATA_D3D12_OPTIONS options = {};
+    Need(lab.device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof options), "the options");
+    Expect(options.ResourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_2, "resource binding tier 2");
+    constexpr UINT kAll = 1000000, kSamplers = 2048, kOthers = 500001, kThreads = 64;
+    const D3D12_DESCRIPTOR_RANGE reads = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, UINT_MAX, 0, 1, 0}, samplers = {D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, kSamplers, 0, 1, 0};
+    const D3D12_DESCRIPTOR_RANGE others[] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 2, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 64, 0, 1, 1}, {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 14, 0, 1, 65}};
+    D3D12_ROOT_PARAMETER parameters[3] = {};
+    const D3D12_ROOT_DESCRIPTOR_TABLE tables[] = {{1, &reads}, {3, others}, {1, &samplers}};
+    for (int i = 0; i < 3; ++i) parameters[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, parameters[i].DescriptorTable = tables[i];
+    const D3D12_ROOT_SIGNATURE_DESC desc = {3, parameters, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+    ComPtr<ID3DBlob> blob;
+    ComPtr<ID3D12RootSignature> root;
+    Need(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr), "D3D12SerializeRootSignature");
+    Need(lab.device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)), "a root signature with very large tables");
+    const Bytes code = Load("compute.many_cs.dxil");
+    D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc = {};
+    pipeline_desc.pRootSignature = root.Get();
+    pipeline_desc.CS = {code.data(), code.size()};
+    ComPtr<ID3D12PipelineState> pipeline;
+    Need(lab.device->CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(&pipeline)), "a pipeline with very large tables");
+    ComPtr<ID3D12DescriptorHeap> views, many;
+    const D3D12_DESCRIPTOR_HEAP_DESC views_desc = {kViews, kAll, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0}, many_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, kSamplers, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+    Need(lab.device->CreateDescriptorHeap(&views_desc, IID_PPV_ARGS(&views)), "a heap for 1000000 views");
+    Need(lab.device->CreateDescriptorHeap(&many_desc, IID_PPV_ARGS(&many)), "a heap for 2048 samplers");
+    const SIZE_T step = lab.device->GetDescriptorHandleIncrementSize(kViews), sampler_step = lab.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+    const auto at = [&](UINT place) { return D3D12_CPU_DESCRIPTOR_HANDLE{views->GetCPUDescriptorHandleForHeapStart().ptr + place * step}; };
+
+    const Numbers numbers = Noise(kThreads * 4, 91), constants = Noise(14 * 64, 92);
+    const auto from = lab.Buffer(numbers), factors = lab.Buffer(constants), to = lab.Buffer(kThreads * 16);
+    for (UINT i = 0; i < kThreads; ++i) {
+        const auto read = Lab::ReadDesc(DXGI_FORMAT_R32_TYPELESS, i * 4, 4, 0, D3D12_BUFFER_SRV_FLAG_RAW);
+        const auto write = Lab::WriteDesc(DXGI_FORMAT_R32_TYPELESS, i * 4, 4, 0, 0, D3D12_BUFFER_UAV_FLAG_RAW);
+        lab.device->CreateShaderResourceView(from.Get(), &read, at(i * 15872));
+        lab.device->CreateUnorderedAccessView(to.Get(), nullptr, &write, at(kOthers + 1 + i));
+    }
+    for (UINT i = 0; i < 14; ++i) {
+        const D3D12_CONSTANT_BUFFER_VIEW_DESC view = {factors->GetGPUVirtualAddress() + i * 256, 256};
+        lab.device->CreateConstantBufferView(&view, at(kOthers + 65 + i));
+    }
+    const auto picture = Make(lab.device, D3D12_HEAP_TYPE_DEFAULT, TargetDesc(), kCommon);
+    lab.device->CreateShaderResourceView(picture.Get(), nullptr, at(kOthers));
+    for (UINT i = 0; i < kSamplers; ++i) {  // 900 different ones, because an M2 has room for 1024. Outside of the picture, every other one is white
+        D3D12_SAMPLER_DESC sampler = {};
+        sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
+        sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+        for (float& c : sampler.BorderColor) c = i % 2 ? 1.0f : 0.0f;
+        sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+        sampler.MaxLOD = static_cast<float>(i % 900);
+        lab.device->CreateSampler(&sampler, {many->GetCPUDescriptorHandleForHeapStart().ptr + i * sampler_step});
+    }
+    lab.Do([&] {
+        ID3D12DescriptorHeap* heaps[] = {views.Get(), many.Get()};
+        lab.list->SetDescriptorHeaps(2, heaps);
+        lab.list->SetComputeRootSignature(root.Get());
+        lab.list->SetPipelineState(pipeline.Get());
+        const auto start = views->GetGPUDescriptorHandleForHeapStart();
+        lab.list->SetComputeRootDescriptorTable(0, start);
+        lab.list->SetComputeRootDescriptorTable(1, {start.ptr + kOthers * step});
+        lab.list->SetComputeRootDescriptorTable(2, many->GetGPUDescriptorHandleForHeapStart());
+        lab.list->Dispatch(1, 1, 1);
+    });
+    const Numbers got = lab.Get(to.Get(), kThreads * 4);
+    int right = 0, white = 0;
+    for (UINT i = 0; i < kThreads; ++i) {
+        right += got[i * 4] == numbers[i * 4] + constants[i % 14 * 64];
+        white += got[i * 4 + 1] == (i * 32 + i % 31) % 2 * 2;
+    }
+    Expect(right == static_cast<int>(kThreads), "a shader reaches views at 64 places of a heap for 1000000, " + std::to_string(right) + " right");
+    Expect(white == static_cast<int>(kThreads), "and 2048 samplers, " + std::to_string(white) + " right");
+}
+
 void TestOrder(Lab& lab) {
     const Numbers start = Noise(128, 21);
     const auto chain = lab.Buffer(start);
@@ -1233,6 +1307,7 @@ int main(int argc, char** argv) {
         TestLists(*lab);
         TestSizes(*lab);
         TestBounds(*lab);
+        TestManyDescriptors(*lab);
         TestOrder(*lab);
         TestClears(*lab);
         {
@@ -1253,6 +1328,14 @@ int main(int argc, char** argv) {
         TestThreads(setup);
         TestReleases(setup);
         const auto stage = std::make_unique<Stage>(*lab);
+        for (int i = 0; i < 1500; ++i) {  // more different ones than Metal has room for. They must fail one by one, and not end the program
+            D3D12_SAMPLER_DESC sampler = {};
+            sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+            sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+            sampler.MaxLOD = 2000.0f + static_cast<float>(i);
+            setup.device->CreateSampler(&sampler, lab->samplers->GetCPUDescriptorHandleForHeapStart());
+        }
+        Expect(setup.device->GetDeviceRemovedReason() == S_OK, "more different samplers than the GPU allows do no harm");
         TestMistakes(*lab, *stage);  // last, because other engines do not get over them
     }
     setup.Finish();

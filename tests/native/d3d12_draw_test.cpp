@@ -740,27 +740,29 @@ void TestCompressed(Lab& lab) {
 
 // ---- Depth buffers that shaders read ----
 
-void TestDepthTextures(Lab& lab, Painter& paint) {
+void TestDepthTextures(Lab& lab, Painter& paint, DXGI_FORMAT without, DXGI_FORMAT draw, DXGI_FORMAT read_as) {
+    printf("depth buffers with %d bits\n", draw == DXGI_FORMAT_D16_UNORM ? 16 : 32);
+    const auto stored = [&](float depth) { return draw == DXGI_FORMAT_D16_UNORM ? std::round(depth * 65535) / 65535 : depth; };
     ID3D12GraphicsCommandList* list = lab.list.Get();
     constexpr auto kDepthWrite = D3D12_RESOURCE_STATE_DEPTH_WRITE;
     constexpr auto kShaderRead = static_cast<D3D12_RESOURCE_STATES>(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     auto desc = TargetDesc();
-    desc.Format = DXGI_FORMAT_R32_TYPELESS;
+    desc.Format = without;
     desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
     desc.MipLevels = 0;  // all, as in many samples. Only the first one is used
     const auto shadow = Make(lab.device, D3D12_HEAP_TYPE_DEFAULT, desc, kDepthWrite);
-    Expect(shadow->GetDesc().Format == DXGI_FORMAT_R32_TYPELESS && shadow->GetDesc().MipLevels == 9, "a depth buffer without a type says so, and has 9 levels");
+    Expect(shadow->GetDesc().Format == without && shadow->GetDesc().MipLevels == 9, "a depth buffer without a type says so, and has 9 levels");
     const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
     ComPtr<ID3D12DescriptorHeap> heap;
     Need(lab.device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap)), "CreateDescriptorHeap");
     const auto view = heap->GetCPUDescriptorHandleForHeapStart();
     D3D12_DEPTH_STENCIL_VIEW_DESC draw_desc = {};
-    draw_desc.Format = DXGI_FORMAT_D32_FLOAT;
+    draw_desc.Format = draw;
     draw_desc.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
     lab.device->CreateDepthStencilView(shadow.Get(), &draw_desc, view);
     const UINT views = lab.Take(8);
     D3D12_SHADER_RESOURCE_VIEW_DESC read_desc = {};
-    read_desc.Format = DXGI_FORMAT_R32_FLOAT;
+    read_desc.Format = read_as;
     read_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
     read_desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     read_desc.Texture2D.MipLevels = 1;
@@ -770,7 +772,7 @@ void TestDepthTextures(Lab& lab, Painter& paint) {
 
     // Neither a render target nor a pixel shader, as for shadows.
     ComPtr<ID3D12PipelineState> depth_only, counting;
-    const auto no_target = [](auto& d) { d.NumRenderTargets = 0; d.RTVFormats[0] = DXGI_FORMAT_UNKNOWN; };
+    const auto no_target = [&](auto& d) { d.DSVFormat = draw; d.NumRenderTargets = 0; d.RTVFormats[0] = DXGI_FORMAT_UNKNOWN; };
     Need(paint.stage.MakePipeline("rect_vs", "", no_target, depth_only), "a pipeline that draws only depth");
     Need(paint.stage.MakePipeline("rect_vs", "count_ps", no_target, counting), "a pipeline that draws only depth and counts");
     const auto read = [&] {
@@ -806,8 +808,8 @@ void TestDepthTextures(Lab& lab, Painter& paint) {
         paint.stage.Draw(4, 0.0625f);
         calculate();
     });
-    std::vector<float> want(160, 0.75f);
-    want[1] = 0.25f, want[2] = 0.5f, want[4] = 0.0625f;
+    std::vector<float> want(160, stored(0.75f));
+    want[1] = stored(0.25f), want[2] = stored(0.5f), want[4] = stored(0.0625f);
     ExpectSame(read(), want, "a calculation reads what was drawn into a depth buffer");
     ExpectSame(paint.Counts(), Only({4, 4}), "a pixel shader without a render target still runs");
 
@@ -826,7 +828,8 @@ void TestDepthTextures(Lab& lab, Painter& paint) {
         paint.stage.Draw(32, 0.5f, 3);
         lab.Transition(shadow.Get(), kShaderRead, kDepthWrite);
     });
-    ExpectSame(read(), std::vector<float>(160, 0.5f), "a calculation reads a cleared depth buffer");
+    const auto cleared = read();  // with 16 bits, 0.5 is exactly between two steps, and either is right
+    Expect(std::all_of(cleared.begin(), cleared.end(), [&](float d) { return d == cleared[0]; }) && std::abs(cleared[0] - 0.5f) <= (draw == DXGI_FORMAT_D16_UNORM ? 0.51f / 65535 : 0), "a calculation reads a cleared depth buffer");
     Expect(paint.Is(32, {128, 0, 0, 255}, 1) && paint.Is(33, {51, 0, 0, 255}, 1) && paint.Is(34, {128, 0, 0, 255}, 1) && paint.Is(35, kBlack), "a pixel shader reads a depth buffer that was drawn before in the same list");
 }
 
@@ -1025,6 +1028,38 @@ void TestWithoutDepth(Lab& lab, Painter& paint) {
         paint.stage.Draw(5, 0.3f);  // behind the first
     });
     Expect(paint.Is(5, {0, 200, 0, 255}) && paint.Is(6, {0, 0, 200, 255}) && paint.Is(7, {0, 200, 0, 255}), "a pipeline without a depth test ignores the depth buffer and leaves it alone");
+
+    // A shader that gives a depth of its own. With a test it counts, and without one it goes nowhere.
+    ComPtr<ID3D12PipelineState> deep, deep_flat, deep_alone;
+    Need(paint.stage.MakePipeline("rect_vs", "deep_ps", {}, deep), "a pipeline whose shader gives a depth");
+    Need(paint.stage.MakePipeline("rect_vs", "deep_ps", [](auto& d) { d.DepthStencilState.DepthEnable = FALSE; }, deep_flat), "the same without a depth test");
+    Need(paint.stage.MakePipeline("rect_vs", "deep_ps", [](auto& d) { d.DepthStencilState.DepthEnable = FALSE; d.DSVFormat = DXGI_FORMAT_UNKNOWN; }, deep_alone), "and without a depth buffer");
+    const auto use = [&](ID3D12PipelineState* pipeline, const Color& color, float depth) {
+        uint32_t bits = 0;
+        memcpy(&bits, &depth, 4);
+        paint.Start("packed_ps", 0, Pack(color));
+        lab.list->SetPipelineState(pipeline);
+        lab.list->SetGraphicsRoot32BitConstant(0, bits, 7);
+    };
+    paint.Do([&] {
+        paint.stage.Clear();
+        use(deep.Get(), {200, 0, 0, 255}, 0.3f);
+        paint.stage.Draw(10, 0.9f);  // stored as 0.3
+        paint.stage.Draw(11, 0.1f);
+        paint.Start("packed_ps", 0, Pack({0, 200, 0, 255}));
+        paint.stage.Draw(10, 0.5f);  // behind it
+        paint.stage.Draw(11, 0.2f);  // before it
+        use(deep_flat.Get(), {0, 0, 200, 255}, 0.0f);
+        paint.stage.Draw(12, 0.5f);  // must not leave its depth
+        paint.stage.Draw(11, 0.9f);
+        lab.list->OMSetRenderTargets(1, &paint.stage.canvas.view, FALSE, nullptr);
+        lab.list->SetPipelineState(deep_alone.Get());
+        paint.stage.Draw(13, 0.5f);
+        paint.Start("packed_ps", 0, Pack({9, 9, 9, 255}));
+        paint.stage.Draw(12, 0.8f);
+        paint.stage.Draw(11, 0.25f);  // still behind the 0.2 from above
+    });
+    Expect(paint.Is(10, {200, 0, 0, 255}) && paint.Is(11, {0, 0, 200, 255}) && paint.Is(12, {9, 9, 9, 255}) && paint.Is(13, {0, 0, 200, 255}), "the depth of a shader counts only with a depth test");
 }
 
 // ---- Pipelines that are described as a stream of parts ----
@@ -1119,7 +1154,7 @@ void TestStreams(Lab& lab, Painter& paint) {
 void TestTargetFormats(Lab& lab, Painter& paint) {
     const auto colors = lab.Buffer(kWidth * kHeight * 16);
     const auto add = [](auto& d) { d.BlendState.RenderTarget[0] = {TRUE, FALSE, D3D12_BLEND_ONE, D3D12_BLEND_ONE, D3D12_BLEND_OP_ADD, D3D12_BLEND_ONE, D3D12_BLEND_ONE, D3D12_BLEND_OP_ADD, D3D12_LOGIC_OP_NOOP, D3D12_COLOR_WRITE_ENABLE_ALL}; };
-    const struct { DXGI_FORMAT format; const char* name; double most, step; } formats[] = {{DXGI_FORMAT_R10G10B10A2_UNORM, "10 bits", 1, 1.0 / 1023}, {DXGI_FORMAT_R16G16B16A16_FLOAT, "16 bits, also beyond 1", 100, 1.0 / 1024}};
+    const struct { DXGI_FORMAT format; const char* name; double most, step; } formats[] = {{DXGI_FORMAT_B8G8R8A8_UNORM, "blue first", 1, 1.0 / 255}, {DXGI_FORMAT_R10G10B10A2_UNORM, "10 bits", 1, 1.0 / 1023}, {DXGI_FORMAT_R16G16B16A16_FLOAT, "16 bits, also beyond 1", 100, 1.0 / 1024}};
     for (const auto& [format, name, most, step] : formats) {
         auto desc = TargetDesc();
         desc.Format = format;
@@ -1301,7 +1336,8 @@ int main() {
         TestPredication(*lab, *paint);
         TestBorders(*lab);
         TestCompressed(*lab);
-        TestDepthTextures(*lab, *paint);
+        TestDepthTextures(*lab, *paint, DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R32_FLOAT);
+        TestDepthTextures(*lab, *paint, DXGI_FORMAT_R16_TYPELESS, DXGI_FORMAT_D16_UNORM, DXGI_FORMAT_R16_UNORM);
         TestTargetLevels(*lab, *paint);
         TestTargetFormats(*lab, *paint);
         TestGeometry(*lab, *paint);

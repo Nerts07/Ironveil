@@ -84,13 +84,14 @@ void Device::CreateDepthStencilView(ID3D12Resource* resource, const D3D12_DEPTH_
     const D3D12_RESOURCE_DESC& made = texture->Desc();
     if (!(made.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) return Log(LogLevel::kError, "CreateDepthStencilView for a resource that is not a depth buffer");
     const DXGI_FORMAT wish = desc ? desc->Format : DXGI_FORMAT_UNKNOWN;
-    if (made.Format == DXGI_FORMAT_R32_TYPELESS && wish == DXGI_FORMAT_UNKNOWN) return Log(LogLevel::kError, "CreateDepthStencilView without a format for a texture that has none");
-    if (desc && ((wish != DXGI_FORMAT_UNKNOWN && wish != DXGI_FORMAT_D32_FLOAT) || desc->ViewDimension != D3D12_DSV_DIMENSION_TEXTURE2D ||
+    const DepthFormat depth = DepthOf(made.Format);
+    if (depth.read != DXGI_FORMAT_UNKNOWN && wish == DXGI_FORMAT_UNKNOWN) return Log(LogLevel::kError, "CreateDepthStencilView without a format for a texture that has none");
+    if (desc && ((wish != DXGI_FORMAT_UNKNOWN && wish != depth.draw) || desc->ViewDimension != D3D12_DSV_DIMENSION_TEXTURE2D ||
                  desc->Texture2D.MipSlice || desc->Flags != D3D12_DSV_FLAG_NONE)) {
         NotImplemented("CreateDepthStencilView with another format, read-only or for only a part of the texture");
         return;
     }
-    descriptor = {texture->Handle(), DXGI_FORMAT_D32_FLOAT, 0};
+    descriptor = {texture->Handle(), depth.draw, 0};
 }
 
 void Device::CreateConstantBufferView(const D3D12_CONSTANT_BUFFER_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE target) {
@@ -195,10 +196,10 @@ void Device::CreateShaderResourceView(ID3D12Resource* resource, const D3D12_SHAD
         return;
     }
     // Shaders read a depth buffer as ordinary numbers. Direct3D allows that only when it was made without a type.
-    const bool depth = made.Format == DXGI_FORMAT_R32_TYPELESS;
+    const bool depth = DepthOf(made.Format).read != DXGI_FORMAT_UNKNOWN;
     if (made.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE || (!depth && !FormatOf(made.Format).Can(kTexture))) return Log(LogLevel::kError, "CreateShaderResourceView for a depth buffer that shaders cannot read");
     if (depth && (!desc || desc->Format == DXGI_FORMAT_UNKNOWN)) return Log(LogLevel::kError, "CreateShaderResourceView without a format for a texture that has none");
-    const DXGI_FORMAT format = depth ? DXGI_FORMAT_R32_FLOAT : made.Format;
+    const DXGI_FORMAT format = depth ? DepthOf(made.Format).read : made.Format;
     iv_texture_view_create_params params = {};
     params.texture = made_from->Handle();
     params.levels = made.MipLevels;

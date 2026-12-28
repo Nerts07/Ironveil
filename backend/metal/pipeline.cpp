@@ -327,15 +327,20 @@ iv_status CreatePipeline(iv_pipeline_create_params& params) {
         if (!SetBlending(target, params.blend)) return fail(IV_ERROR_INVALID, "the way of blending");
     }
 
-    if (params.depth_format) {
-        pipeline->depth_format = ToMetalFormat(params.depth_format);
+    // Direct3D ignores the depth of a shader when there is no depth test. Metal demands a depth buffer for it, so there is
+    // one that changes nothing.
+    pipeline->ignored_depth = !params.depth_format && params.pixel_shader && WritesDepth(Bytes(params.pixel_shader, params.pixel_shader_size));
+    const uint32_t depth_format = pipeline->ignored_depth ? kIgnoredDepth : params.depth_format;
+    const uint32_t depth_compare = pipeline->ignored_depth ? 8 : params.depth_compare;  // 8: always
+    if (depth_format) {
+        pipeline->depth_format = ToMetalFormat(depth_format);
         if (!IsDepth(pipeline->depth_format)) return fail(IV_ERROR_UNSUPPORTED, "the depth format");
-        if (params.depth_compare < 1 || params.depth_compare > 8) return fail(IV_ERROR_INVALID, "the depth comparison");
+        if (depth_compare < 1 || depth_compare > 8) return fail(IV_ERROR_INVALID, "the depth comparison");
         if (before) mesh_descriptor->setDepthAttachmentPixelFormat(pipeline->depth_format);
         else descriptor->setDepthAttachmentPixelFormat(pipeline->depth_format);
         const auto depth = Own(MTL::DepthStencilDescriptor::alloc()->init());
-        depth->setDepthCompareFunction(ToMetalCompare(params.depth_compare));
-        depth->setDepthWriteEnabled(params.depth_write != 0);
+        depth->setDepthCompareFunction(ToMetalCompare(depth_compare));
+        depth->setDepthWriteEnabled(!pipeline->ignored_depth && params.depth_write != 0);
         pipeline->depth = Own(device->metal->newDepthStencilState(depth.get()));
         if (!pipeline->depth) return fail(IV_ERROR_OUT_OF_MEMORY, "the depth state");
     }

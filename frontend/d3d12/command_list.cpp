@@ -457,7 +457,6 @@ void CommandList::CopyBufferRegion(ID3D12Resource* to, UINT64 to_offset, ID3D12R
     const auto *target = static_cast<Resource*>(to), *source = static_cast<Resource*>(from);
     if (!target || !source || !IsBuffer(*target) || !IsBuffer(*source)) return Fail(E_INVALIDARG, "CopyBufferRegion without two buffers");
     if (!Fits(*target, to_offset, size) || !Fits(*source, from_offset, size)) return Fail(E_INVALIDARG, "CopyBufferRegion beyond the end of a buffer");
-    if (to_offset % 4 || from_offset % 4 || size % 4) return Missing("CopyBufferRegion with a place or size that is no multiple of 4");  // a rule of Metal
     Record(IV_CMD_COPY_BUFFER, iv_cmd_copy_buffer{{}, target->Handle(), to_offset, source->Handle(), from_offset, size});
 }
 

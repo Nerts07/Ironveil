@@ -39,10 +39,14 @@ int main(int argc, char** argv) {
 
     STARTUPINFOA startup = {};
     startup.cb = sizeof startup;
+    startup.dwFlags = STARTF_USESTDHANDLES;  // so that what the game and the engine write reaches our log
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
     PROCESS_INFORMATION game = {};
     char command[MAX_PATH + 2];
     snprintf(command, sizeof command, "\"%s\"", argv[1]);
-    if (!CreateProcessA(nullptr, command, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &game)) {
+    if (!CreateProcessA(nullptr, command, nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &game)) {
         printf("PLAY could not start %s, error %lu\n", argv[1], GetLastError());
         return 1;
     }

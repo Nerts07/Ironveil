@@ -342,6 +342,7 @@ typedef struct {
 /* ---- Swap chains ---- */
 
 enum { IV_MAX_BACK_BUFFERS = 16 };
+enum { IV_SCALING_STRETCH = 0, IV_SCALING_NONE = 1 }; /* the numbers of DXGI_SCALING */
 
 typedef struct {
     iv_object queue;
@@ -349,11 +350,11 @@ typedef struct {
     uint32_t width;
     uint32_t height;
     uint32_t format;
-    uint32_t reserved;
+    uint32_t scaling;           /* for a picture and a window of different sizes. NONE: at the top left, with black around */
     iv_object swapchain;        /* out */
 } iv_swapchain_create_params;
 
-/* Shows a texture in the window, scaled to fit. The texture can be used again right after the call. */
+/* Shows a texture in the window. The texture can be used again right after the call. */
 typedef struct {
     iv_object swapchain;
     iv_object texture;
