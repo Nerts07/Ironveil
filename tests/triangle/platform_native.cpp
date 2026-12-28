@@ -27,6 +27,7 @@ void WindowSize(UINT& width, UINT& height) {
     height = static_cast<UINT>(h);
 }
 void ResizeWindow(UINT width, UINT height) { window->Resize(static_cast<int>(width), static_cast<int>(height)); }
+int WaitsForDisplay() { return window->WaitsForDisplay(); }
 void CloseWindow() {
     ironveil::UnregisterNativeWindow(handle);
     window.reset();

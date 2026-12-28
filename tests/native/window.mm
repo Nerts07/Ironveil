@@ -128,6 +128,8 @@ bool Window::PumpEvents(double seconds) {
 
 bool Window::Visible() const { return (state_->window.occlusionState & NSWindowOcclusionStateVisible) != 0; }
 
+bool Window::WaitsForDisplay() const { return static_cast<CAMetalLayer*>(state_->view.layer).displaySyncEnabled; }
+
 void Window::Size(int& width, int& height) const {
     const NSSize size = state_->view.bounds.size;
     width = static_cast<int>(size.width);

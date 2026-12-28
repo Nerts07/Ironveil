@@ -544,19 +544,23 @@ void TestDxgi(Setup& setup) {
     Need(make(setup.queue.Get(), chain), "a swap chain that allows tearing");
     Need(swapchain.As(&newest), "IDXGISwapChain3");
     Expect(newest->Present(1, DXGI_PRESENT_ALLOW_TEARING) == DXGI_ERROR_INVALID_CALL && newest->ResizeBuffers(0, 320, 200, DXGI_FORMAT_UNKNOWN, 0) == DXGI_ERROR_INVALID_CALL, "tearing with a wait for the display, or lost at a resize");
-    // macOS slows down windows that others cover, and tests run side by side. One fast series is enough to prove it.
-    double fastest = 1000;
-    for (int round = 0; round < 20 && fastest > 0.6; ++round) {
-        const double start = platform::Seconds();
-        for (int i = 0; i < 60; ++i) {
+    // The speed is no measure: macOS shows every new window at most 60 times a second for its first 20 seconds, and more
+    // than 500 times later. So look at the switch that our engine sets.
+    bool shown = true, right = true;
+    const auto show = [&](UINT interval, UINT flags) {
+        for (int i = 0; i < 3; ++i) {
             platform::PumpEvents();
-            Need(newest->Present(0, DXGI_PRESENT_ALLOW_TEARING), "Present");
+            shown &= newest->Present(interval, flags) == S_OK;
         }
-        setup.Finish();
-        fastest = std::min(fastest, platform::Seconds() - start);
-    }
-    printf("60 pictures took %.2f s\n", fastest);
-    Expect(fastest < 0.6, "60 pictures take much less than the second that a display with 60 Hz needs");
+        const int waits = platform::WaitsForDisplay();
+        right &= waits < 0 || waits == static_cast<int>(interval);
+    };
+    show(0, DXGI_PRESENT_ALLOW_TEARING);
+    show(1, 0);
+    show(0, 0);
+    show(1, 0);
+    setup.Finish();
+    Expect(shown && right, platform::WaitsForDisplay() < 0 ? "pictures with and without vsync, one after another" : "a window has vsync only when the program asks for it");
     newest.Reset();
     swapchain.Reset();
 

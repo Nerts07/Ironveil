@@ -20,6 +20,7 @@ public:
 
     // False when the window is minimized or completely covered, so there is no reason to draw.
     bool Visible() const;
+    bool WaitsForDisplay() const;  // whether pictures appear only together with a refresh of the display (vsync)
 
     // The size of the content, in points.
     void Size(int& width, int& height) const;

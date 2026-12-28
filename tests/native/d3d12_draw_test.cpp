@@ -489,11 +489,25 @@ void TestPredication(Lab& lab, Painter& paint) {
         predicate(0, kZero);
         list->ExecuteBundle(bundle.Get());
         list->SetPredication(nullptr, 0, kZero);
-        lab.Transition(values.Get(), D3D12_RESOURCE_STATE_PREDICATION, kCommon);
-        list->SetPredication(values.Get(), 0, kZero);  // still on at the end of the list
-        list->SetPredication(nullptr, 0, kZero);
     });
     ExpectSame(paint.Counts(), Only({5}), "a bundle is skipped like the list around it");
+
+    // Two lists in one submission. The first ends while its predication is still on.
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList> before;
+    Need(lab.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)), "CreateCommandAllocator");
+    Need(lab.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&before)), "CreateCommandList");
+    before->SetPredication(values.Get(), 0, kZero);
+    Need(before->Close(), "Close");
+    paint.ResetCounts();
+    Need(lab.allocator->Reset(), "reset the allocator");
+    Need(list->Reset(lab.allocator.Get(), nullptr), "reset the list");
+    paint.Start("count_ps");
+    paint.stage.Draw(6);
+    Need(list->Close(), "Close");
+    ID3D12CommandList* both[] = {before.Get(), list};
+    lab.queue->ExecuteCommandLists(2, both);
+    ExpectSame(paint.Counts(), Only({6}), "predication ends with its list");
 
     // The way it is meant: count the visible pixels of a simple shape, and draw the real one only if there are some.
     const D3D12_QUERY_HEAP_DESC heap_desc = {D3D12_QUERY_HEAP_TYPE_OCCLUSION, 2, 0};
@@ -941,6 +955,26 @@ void TestGeometry(Lab& lab, Painter& paint) {
     });
     Expect(paint.Is(0, {0, 255, 77, 255}) && paint.Is(1, kBlack) && paint.Is(72, {225, 30, 77, 255}, 1), "a geometry shader gets values from vertex buffers, and points stay in order");
 
+    // Each colour is written at the end of a large copy, so a geometry shader that does not wait gets an old one.
+    constexpr UINT64 kLarge = 16 << 20;
+    const auto large = lab.Buffer(kLarge), moving = lab.Buffer(kLarge);
+    draw(tinted.Get(), kPointList, 0, [&] {
+        for (uint32_t i = 0; i < 16; ++i) {
+            lab.Transition(moving.Get(), i ? D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER : kCommon, kTo);
+            list->CopyBufferRegion(moving.Get(), 0, large.Get(), 0, kLarge);
+            list->CopyBufferRegion(moving.Get(), kLarge - 4, color_buffer.Get(), 4 + i * 4, 4);
+            lab.Transition(moving.Get(), kTo, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+            const D3D12_VERTEX_BUFFER_VIEW color_view = {moving->GetGPUVirtualAddress() + kLarge - 4, 4, 4}, shift_view = {shift_buffer->GetGPUVirtualAddress() + 16, 16, 16};
+            list->IASetVertexBuffers(1, 1, &color_view);
+            list->IASetVertexBuffers(3, 1, &shift_view);
+            list->SetGraphicsRoot32BitConstant(0, 40 + i, 0);
+            list->DrawInstanced(1, 1, 0, 0);
+        }
+    });
+    int fresh = 0;
+    for (uint32_t i = 0; i < 16; ++i) fresh += paint.Is(40 + i, {static_cast<int>(i * 15), 255 - static_cast<int>(i * 15), 77, 255});
+    Expect(fresh == 16, "a geometry shader waits for the copy that it reads, " + std::to_string(fresh) + " of 16");
+
     // Such pipelines can be saved, too.
     ComPtr<ID3DBlob> blob;
     ComPtr<ID3D12PipelineState> again;
@@ -1004,7 +1038,7 @@ struct alignas(void*) Part {
 void TestStreams(Lab& lab, Painter& paint) {
     ComPtr<ID3D12Device2> device;
     Need(lab.setup.device.As(&device), "ID3D12Device2");
-    const Bytes vertex = Load("compute.rect_vs.dxil"), pixel = Load("compute.count_ps.dxil"), sums = Load("compute.sums_cs.dxil");
+    const Bytes vertex = Load("compute.rect_vs.dxil"), pixel = Load("compute.early_ps.dxil"), sums = Load("compute.sums_cs.dxil");
     const auto make = [&](auto& stream, ComPtr<ID3D12PipelineState>& pipeline, size_t less = 0) {
         const D3D12_PIPELINE_STATE_STREAM_DESC desc = {sizeof stream - less, &stream};
         return device->CreatePipelineState(&desc, IID_PPV_ARGS(pipeline.ReleaseAndGetAddressOf()));
@@ -1046,12 +1080,12 @@ void TestStreams(Lab& lab, Painter& paint) {
         lab.list->SetPipelineState(plain.Get());
         paint.stage.Draw(5, 0.5f);
         paint.stage.Draw(5, 0.4f);
-        paint.stage.Draw(5, 0.4f);  // without a description, the depth must be less, so only the first two are visible
+        paint.stage.Draw(5, 0.4f);  // without a description, the depth must be less, so only the first two count
         lab.list->SetPipelineState(greater.Get());
-        paint.stage.Draw(6, 0.9f);  // behind the empty background: visible only with the other comparison, which fails here
-        paint.stage.Draw(5, 0.6f);  // but not here
+        paint.stage.Draw(6, 0.9f);  // before the empty background, so it is not greater
+        paint.stage.Draw(5, 0.6f);  // but this is
     });
-    Expect(paint.Is(5, kCounted) && paint.Is(6, kBlack), "pipelines from streams draw, with the usual values for parts that are left out");
+    ExpectSame(paint.Counts(), Only({5, 5, 5}), "pipelines from streams draw, with the usual values for parts that are left out");
     const Numbers ones(64, 1);
     const auto from = lab.Buffer(ones), to = lab.Buffer(256);
     const UINT views = lab.Take(8);
@@ -1068,7 +1102,7 @@ void TestStreams(Lab& lab, Painter& paint) {
     ComPtr<ID3D12PipelineLibrary1> library;
     ComPtr<ID3D12PipelineState> same;
     Need(device->CreatePipelineLibrary(nullptr, 0, IID_PPV_ARGS(&library)), "CreatePipelineLibrary");
-    Need(paint.stage.MakePipeline("rect_vs", "count_ps", [](auto& d) { d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER; }, same), "the same pipeline in the older way");
+    Need(paint.stage.MakePipeline("rect_vs", "early_ps", [](auto& d) { d.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER; }, same), "the same pipeline in the older way");
     Need(library->StorePipeline(L"x", same.Get()), "StorePipeline");
     const D3D12_PIPELINE_STATE_STREAM_DESC deep_desc = {sizeof deep, &deep}, simple_desc = {sizeof simple, &simple};
     Expect(library->LoadPipeline(L"x", &deep_desc, IID_PPV_ARGS(&none)) == S_OK && library->LoadPipeline(L"x", &simple_desc, IID_PPV_ARGS(none.ReleaseAndGetAddressOf())) == E_INVALIDARG, "a library finds a pipeline by its stream");

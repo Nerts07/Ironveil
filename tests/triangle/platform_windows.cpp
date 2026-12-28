@@ -47,6 +47,7 @@ void ResizeWindow(UINT width, UINT height) {
     SetWindowPos(window, nullptr, 0, 0, rect.right - rect.left, rect.bottom - rect.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 void CloseWindow() { DestroyWindow(window); }
+int WaitsForDisplay() { return -1; }
 double Seconds() {
     LARGE_INTEGER now, frequency;
     QueryPerformanceCounter(&now);

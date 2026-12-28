@@ -326,7 +326,7 @@ void TestResidency(Lab& lab) {
     const auto tiny = Make(device, D3D12_HEAP_TYPE_DEFAULT, WritableBuffer(256), kCommon);
     lab.Fill(tiny.Get(), 0, 256, nullptr);  // Metal lets go of memory with the next work
     lab.Fill(tiny.Get(), 0, 256, nullptr);
-    Expect(usage() < rest + kLittle, "released objects do not count, whether they were there or not");
+    Expect(near_to(usage(), rest), "released objects do not count, whether they were there or not");
 
     // Objects without memory of their own are always there.
     ID3D12Pageable* others[] = {lab.views.Get(), lab.hidden.Get(), lab.Compute("chain_cs"), fence.Get()};

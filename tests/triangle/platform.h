@@ -25,5 +25,6 @@ void WindowSize(UINT& width, UINT& height);
 void ResizeWindow(UINT width, UINT height);
 void CloseWindow();
 double Seconds();
+int WaitsForDisplay();  // whether the window has vsync: 1 or 0, or -1 when this system does not tell
 
 }  // namespace platform

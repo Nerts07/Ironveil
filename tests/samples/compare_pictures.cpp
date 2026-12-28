@@ -1,9 +1,10 @@
-// Compares two pictures that capture.cpp has saved. Usage: compare_pictures A.raw B.raw
+// Compares two pictures that capture.cpp has saved. Usage: compare_pictures A.raw B.raw [column of pixels to leave out]
 // Prints one line and ends with 0 when they are the same, apart from rounding. Used by scripts/run-samples.sh.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -41,7 +42,7 @@ void Decode(const Picture& p, size_t x, size_t y, float (&color)[3]) {
 
 int main(int argc, char** argv) {
     Picture a, b;
-    if (argc != 3 || !Load(argv[1], a) || !Load(argv[2], b)) {
+    if (argc < 3 || argc > 4 || !Load(argv[1], a) || !Load(argv[2], b)) {
         puts("a picture is missing");
         return 1;
     }
@@ -49,10 +50,12 @@ int main(int argc, char** argv) {
         printf("%ux%u format %u is not %ux%u format %u\n", a.width, a.height, a.format, b.width, b.height, b.format);
         return 1;
     }
+    const size_t skip = argc == 4 ? strtoul(argv[3], nullptr, 10) : SIZE_MAX;
     size_t rounding = 0, wrong = 0;
     float largest = 0;
     for (size_t y = 0; y < a.height; ++y)
         for (size_t x = 0; x < a.width; ++x) {
+            if (x == skip) continue;
             float ca[3], cb[3], difference = 0;
             Decode(a, x, y, ca);
             Decode(b, x, y, cb);
@@ -64,5 +67,5 @@ int main(int argc, char** argv) {
     const double all = static_cast<double>(a.width) * a.height;
     if (!wrong && !rounding) puts("equal");
     else printf("%.3f%% rounded differently, %zu pixels (%.3f%%) wrong, by up to %.0f\n", 100 * static_cast<double>(rounding) / all, wrong, 100 * static_cast<double>(wrong) / all, largest);
-    return static_cast<double>(wrong) > all / 1000;  // one in a thousand, for edges that round to the other side
+    return static_cast<double>(wrong) > all / 10000;  // one in ten thousand, for edges that round to the other side
 }

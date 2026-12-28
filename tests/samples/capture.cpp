@@ -3,13 +3,16 @@
 //  - The clock of the sample moves by a 60th of a second with every picture. So each run shows the same movement.
 //  - After the last picture it closes the window, as a person would.
 // It uses only normal Direct3D calls, so it works in the same way on every engine. In SAMPLE_KEYS, 30:0x20 presses the
-// space bar before picture 30.
+// space bar before picture 30. SAMPLE_STEPS=40 is for a sample that calculates on a thread of its own, as fast as it
+// can: its compute queue gets exactly 40 lists for each picture that is saved. Without it, no two runs are the same.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
+
+#include <io.h>
 
 #include <cstdint>
 #include <cstdio>
@@ -30,10 +33,54 @@ UINT64 picture = 0;  // how many the sample has shown
 std::set<UINT64> wanted;
 std::multimap<UINT64, WPARAM> keys;
 std::string out;
+UINT64 steps = 0;  // from SAMPLE_STEPS, or 0 for no limit
+
+// Counts the lists that compute queues got. The lock protects all of it, because they come from another thread.
+struct Quota {
+    SRWLOCK lock = SRWLOCK_INIT;
+    CONDITION_VARIABLE changed = CONDITION_VARIABLE_INIT;
+    UINT64 allowed = 0, used = 0;
+    bool waiting = false, over = false;
+
+    void Take() {
+        AcquireSRWLockExclusive(&lock);
+        while (used == allowed && !over) {
+            waiting = true;
+            SleepConditionVariableSRW(&changed, &lock, INFINITE, 0);
+        }
+        waiting = false;
+        ++used;
+        ReleaseSRWLockExclusive(&lock);
+    }
+    void Give(UINT64 more, bool all = false) {
+        AcquireSRWLockExclusive(&lock);
+        allowed += more;
+        over = all;
+        if (more || all) waiting = false;
+        ReleaseSRWLockExclusive(&lock);
+        WakeAllConditionVariable(&changed);
+    }
+    bool Waiting() {
+        AcquireSRWLockShared(&lock);
+        const bool result = waiting;
+        ReleaseSRWLockShared(&lock);
+        return result;
+    }
+} quota;
+
+// Where the output of the program goes at its start. One sample sends its own output to a new console window later.
+FILE* const messages = [] {
+    FILE* copy = _fdopen(_dup(_fileno(stdout)), "w");
+    return copy ? copy : stdout;
+}();
+template <typename... Values>
+void Say(const char* text, Values... values) {
+    fprintf(messages, text, values...);
+    fflush(messages);
+}
 
 void Stop(const char* what, HRESULT hr) {
-    printf("CAPTURE FAILED %s (HRESULT 0x%08x)\n", what, static_cast<unsigned>(hr));
-    fflush(stdout);
+    Say("CAPTURE FAILED %s (HRESULT 0x%08x)\n", what, static_cast<unsigned>(hr));
     ExitProcess(9);
 }
 #define NEED(call) do { if (const HRESULT need_hr = (call); FAILED(need_hr)) Stop(#call, need_hr); } while (0)
@@ -44,6 +91,8 @@ void ReadSettings() {
     done = true;
     const auto get = [](const char* name) { const char* value = getenv(name); return std::string(value ? value : ""); };
     out = get("SAMPLE_OUT");
+    steps = strtoull(get("SAMPLE_STEPS").c_str(), nullptr, 0);
+    quota.Give(steps);
     for (std::string list = get("SAMPLE_FRAMES"); !list.empty();) {
         wanted.insert(strtoull(list.c_str(), nullptr, 0));
         const size_t comma = list.find(',');
@@ -116,15 +165,16 @@ void Capture(IDXGISwapChain* swapchain) {
     Save(path, static_cast<const uint8_t*>(data), chain.Width, chain.Height, chain.Format, row, pitch);
     char title[256] = "";
     GetWindowTextA(window, title, sizeof title);  // some samples show numbers there
-    printf("CAPTURED %llu %ux%u format %d, title: %s\n", static_cast<unsigned long long>(picture), chain.Width, chain.Height, static_cast<int>(chain.Format), title);
-    fflush(stdout);
+    Say("CAPTURED %llu %ux%u format %d, title: %s\n", static_cast<unsigned long long>(picture), chain.Width, chain.Height, static_cast<int>(chain.Format), title);
 }
 
 using PresentFunction = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
 using CreateFunction = HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory2*, IUnknown*, HWND, const DXGI_SWAP_CHAIN_DESC1*, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC*, IDXGIOutput*, IDXGISwapChain1**);
+using ExecuteFunction = void(STDMETHODCALLTYPE*)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*);
 PresentFunction present = nullptr;
 CreateFunction create = nullptr;
-constexpr size_t kPresent = 8, kCreateSwapChainForHwnd = 15;  // the places of these functions in their interfaces
+ExecuteFunction execute = nullptr;
+constexpr size_t kPresent = 8, kCreateSwapChainForHwnd = 15, kExecuteCommandLists = 10;  // the places of these functions in their interfaces
 
 // Replaces one entry in the table of functions of a COM object, and returns what was there. All objects of this kind
 // share the table, and it may have more entries than the interface, so it cannot be copied.
@@ -140,18 +190,33 @@ Function Replace(void* object, size_t place, Function replacement) {
     return original;
 }
 
+void STDMETHODCALLTYPE ExecuteCommandLists(ID3D12CommandQueue* self, UINT count, ID3D12CommandList* const* lists) {
+    if (self->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_COMPUTE) quota.Take();
+    execute(self, count, lists);
+}
+
 HRESULT STDMETHODCALLTYPE Present(IDXGISwapChain* swapchain, UINT interval, UINT flags) {
+    // Until all steps are done, the same picture is shown again and does not count. Waiting here instead could last
+    // for ever, because the calculation may wait for this picture.
+    static UINT64 again = 0;
+    if (steps && wanted.count(picture + 2) && !quota.Waiting()) {
+        if (++again > 3000) Stop("the calculation does not get to its last step", E_FAIL);
+        return present(swapchain, interval, flags);
+    }
     ++picture;
-    if (wanted.count(picture)) Capture(swapchain);
+    if (wanted.count(picture)) {
+        Capture(swapchain);
+        quota.Give(steps);
+    }
     const HRESULT hr = present(swapchain, interval, flags);
-    if (FAILED(hr)) printf("PRESENT FAILED at picture %llu (HRESULT 0x%08x)\n", static_cast<unsigned long long>(picture), static_cast<unsigned>(hr));
+    if (FAILED(hr)) Say("PRESENT FAILED at picture %llu (HRESULT 0x%08x)\n", static_cast<unsigned long long>(picture), static_cast<unsigned>(hr));
     for (auto [key, end] = keys.equal_range(picture); key != end; ++key) {
         PostMessageW(window, WM_KEYDOWN, key->second, 1);
         PostMessageW(window, WM_KEYUP, key->second, static_cast<LPARAM>(0xc0000001));
     }
     if (!wanted.empty() && picture == *wanted.rbegin()) {
-        printf("CLOSING after %llu pictures\n", static_cast<unsigned long long>(picture));
-        fflush(stdout);
+        Say("CLOSING after %llu pictures\n", static_cast<unsigned long long>(picture));
+        quota.Give(0, true);  // the sample waits for its threads
         PostMessageW(window, WM_CLOSE, 0, 0);
     }
     return hr;
@@ -164,14 +229,15 @@ HRESULT STDMETHODCALLTYPE CreateSwapChainForHwnd(IDXGIFactory2* factory, IUnknow
         window = hwnd;
         device->QueryInterface(IID_PPV_ARGS(&queue));
         if (const auto original = Replace(*result, kPresent, &Present)) present = original;
+        if (steps && queue)
+            if (const auto original = Replace(queue.Get(), kExecuteCommandLists, &ExecuteCommandLists)) execute = original;
     }
     return hr;
 }
 
 struct Goodbye {  // at the very end, when everything of the sample is gone
     ~Goodbye() {
-        printf("DONE %llu pictures\n", static_cast<unsigned long long>(picture));
-        fflush(stdout);
+        Say("DONE %llu pictures\n", static_cast<unsigned long long>(picture));
     }
 } goodbye;
 
