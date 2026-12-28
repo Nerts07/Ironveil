@@ -19,7 +19,7 @@ final class AppModel {
         var log: URL?
     }
 
-    /// An .exe the player opened for the first time and has not yet agreed to run.
+    /// A game the player opened for the first time and has not yet agreed to run.
     struct Request: Identifiable {
         let game: Game
         let icon: Data?
@@ -33,12 +33,22 @@ final class AppModel {
         var id: UUID { game.id }
     }
 
+    /// The old Mac games that Steam has installed, while their list is open.
+    struct SteamGames: Identifiable {
+        let id = UUID()
+        let apps: [URL]
+    }
+
     private(set) var games: [Game] = []
     private(set) var running: Set<UUID> = []
+    /// The download for Windows games.
     private(set) var setup = Setup.needed
+    /// How much of 32Silicon is there, from 0 to 1, while the first old Mac game waits for it.
+    private(set) var oldMacDownload: Double?
     var problem: Problem?
     var request: Request?
     var choice: Choice?
+    var steamGames: SteamGames?
 
     /// Called when the last game has ended.
     @ObservationIgnored var onIdle: () -> Void = {}
@@ -48,7 +58,9 @@ final class AppModel {
     @ObservationIgnored private let prefixes: PrefixManager
     @ObservationIgnored private let shortcuts: ShortcutBuilder
     @ObservationIgnored private var manager: RuntimeManager?
+    @ObservationIgnored private var oldMac: OldMacRuntime?
     @ObservationIgnored private var stopped: Set<UUID> = []
+    @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var icons: [UUID: NSImage] = [:]
 
     init(paths: AppPaths = .standard(), shortcuts: ShortcutBuilder = ShortcutBuilder()) {
@@ -60,6 +72,7 @@ final class AppModel {
             games = try store.load()
             let manager = RuntimeManager(paths: paths, manifest: try .bundled())
             self.manager = manager
+            oldMac = OldMacRuntime(paths: paths, part: try OldMacRuntime.bundledPart())
             if let runtime = manager.installed {
                 // Everything is downloaded, but an earlier setup may have been interrupted before its last step.
                 if prefixes.hasTemplate(for: runtime) { setup = .ready } else { installRuntime() }
@@ -100,12 +113,16 @@ final class AppModel {
 
     // MARK: Opening and playing
 
-    /// Opens an .exe from Finder, the Open panel or a drop.
+    /// Whether Ironveil opens this kind of file.
+    static func canOpen(_ url: URL) -> Bool { ["exe", "app"].contains(url.pathExtension.lowercased()) }
+
+    /// Opens an .exe or an old Mac app from Finder, the Open panel or a drop.
     func open(_ url: URL) {
-        if let known = games.first(where: { $0.executable == url.standardizedFileURL }) { return play(known) }
+        // Compared as text, because a Mac app is a folder, whose URL may end with a slash.
+        if let known = games.first(where: { $0.executable.path == url.standardizedFileURL.path }) { return play(known) }
         do {
-            let (game, info) = try Game.open(url)
-            request = Request(game: game, icon: info.icon)
+            let (game, icon) = try Game.open(url)
+            request = Request(game: game, icon: icon)
         } catch {
             report("\(url.lastPathComponent) cannot be opened", error)
         }
@@ -131,56 +148,70 @@ final class AppModel {
         if let game = games.first(where: { $0.id == id }) {
             play(game)
         } else {
-            problem = Problem(title: "This game is no longer in Ironveil", message: "Open its .exe again to add it.")
+            problem = Problem(title: "This game is no longer in Ironveil", message: "Open it in Ironveil again to add it.")
+        }
+    }
+
+    /// Nil while the download that this kind of game needs is missing. Old Mac games fetch theirs by themselves.
+    private func runner(for game: Game) -> (any Runner)? {
+        switch game.kind {
+        case .windows:
+            guard setup == .ready, let runtime = manager?.installed else { return nil }
+            return GameRunner(paths: paths, runtime: runtime, prefixes: prefixes)
+        case .oldMac:
+            return oldMac.map { runtime in
+                OldMacRunner(paths: paths, runtime: runtime) { value in
+                    Task { @MainActor in self.oldMacDownload = value < 1 ? max(self.oldMacDownload ?? 0, value) : nil }
+                }
+            }
         }
     }
 
     func play(_ game: Game) {
-        guard setup == .ready, let runtime = manager?.installed else {
+        guard let runner = runner(for: game) else {
             problem = Problem(
                 title: "One download is needed first", message: IronveilError.runtimeMissing.localizedDescription)
             return
         }
         guard running.insert(game.id).inserted else { return }
         stopped.remove(game.id)
-        let runner = GameRunner(paths: paths, runtime: runtime, prefixes: prefixes)
-        let folder = paths.folder(for: game.id)
-        Task {
+        let log = paths.folder(for: game.id).log(for: game.kind)
+        tasks[game.id] = Task {
             let started = Date.now
             do {
-                let outcome = try await runner.run(game)
+                let outcome = try await runner.run(game, extraEnvironment: [:])
                 // Many games end with a strange status, so only a quick exit the player did not ask for is reported.
                 if outcome.status != 0, !stopped.contains(game.id), Date.now.timeIntervalSince(started) < 15 {
                     problem = Problem(
                         title: "\(game.name) closed right after starting",
-                        message: "It ended with code \(outcome.status). The log may say why.", log: folder.wineLog)
+                        message: "It ended with code \(outcome.status). The log may say why.", log: log)
                 }
                 if !outcome.newPrograms.isEmpty {
                     choice = Choice(game: game, programs: outcome.newPrograms.sorted { $0.path < $1.path })
                 }
             } catch {
-                report("\(game.name) could not start", error)
+                if !stopped.contains(game.id) { report("\(game.name) could not start", error) }
             }
+            tasks[game.id] = nil
+            if game.kind == .oldMac { oldMacDownload = nil }
             running.remove(game.id)
             if running.isEmpty { onIdle() }
         }
     }
 
     func stop(_ game: Game) {
-        guard let runtime = manager?.installed else { return }
+        guard let runner = runner(for: game) else { return }
         stopped.insert(game.id)
-        let runner = GameRunner(paths: paths, runtime: runtime, prefixes: prefixes)
+        tasks[game.id]?.cancel()  // for a game that still waits for its download
         Task {
             do { try await runner.stop(game) } catch { report("\(game.name) could not be stopped", error) }
         }
     }
 
     func stopAll() async {
-        guard let runtime = manager?.installed else { return }
-        let runner = GameRunner(paths: paths, runtime: runtime, prefixes: prefixes)
         for game in games where running.contains(game.id) {
             stopped.insert(game.id)
-            try? await runner.stop(game)
+            try? await runner(for: game)?.stop(game)
         }
     }
 
@@ -197,19 +228,19 @@ final class AppModel {
         choice = nil
         guard var changed = games.first(where: { $0.id == game.id }) else { return }
         do {
-            let (installed, info) = try Game.open(program)
+            let (installed, icon) = try Game.open(program)
             changed.name = installed.name
             changed.executable = installed.executable
             changed.sharedFolder = installed.sharedFolder
             icons[game.id] = nil
-            if let icon = info.icon { try icon.write(to: paths.folder(for: game.id).icon) }
+            if let icon { try icon.write(to: paths.folder(for: game.id).icon) }
             update(changed)
         } catch {
             report("\(program.lastPathComponent) cannot be opened", error)
         }
     }
 
-    /// Removes the game from Ironveil with its Windows drive, saves and shortcut. The game's own folder stays.
+    /// Removes the game from Ironveil with its Windows drive or home folder, saves and shortcut. The game itself stays.
     func remove(_ game: Game) {
         guard !running.contains(game.id) else { return }
         do {
@@ -217,6 +248,7 @@ final class AppModel {
             let folder = paths.folder(for: game.id).url
             if FileManager.default.fileExists(atPath: folder.path) { try FileManager.default.removeItem(at: folder) }
             try deleteCaches(of: game)
+            if game.kind == .oldMac, let oldMac { OldMacRunner(paths: paths, runtime: oldMac).removeSettings(of: game) }
             games.removeAll { $0.id == game.id }
             icons[game.id] = nil
             try store.save(games)
@@ -234,8 +266,16 @@ final class AppModel {
         }
     }
 
+    nonisolated private func caches(of game: Game) -> [URL] {
+        let folder = paths.folder(for: game.id)
+        return switch game.kind {
+        case .windows: [folder.shaderCache, paths.pipelineCache(for: game)]
+        case .oldMac: [folder.homeCaches]
+        }
+    }
+
     private func deleteCaches(of game: Game) throws {
-        for cache in [paths.folder(for: game.id).shaderCache, paths.pipelineCache(for: game)]
+        for cache in caches(of: game)
         where FileManager.default.fileExists(atPath: cache.path) {
             try FileManager.default.removeItem(at: cache)
         }
@@ -257,15 +297,18 @@ final class AppModel {
     }
 
     struct Storage: Sendable {
-        var windowsDrive: Int64
+        /// The Windows drive, or the home folder of an old Mac game without its caches.
+        var saves: Int64
         var shaderCache: Int64
     }
 
     nonisolated func storage(of game: Game) async -> Storage {
         let folder = paths.folder(for: game.id)
-        return Storage(windowsDrive: DiskUsage.privateBytes(below: folder.prefix),
-                       shaderCache: DiskUsage.privateBytes(below: folder.shaderCache)
-                           + DiskUsage.privateBytes(below: paths.pipelineCache(for: game)))
+        let cached = caches(of: game).reduce(0) { $0 + DiskUsage.privateBytes(below: $1) }
+        return switch game.kind {
+        case .windows: Storage(saves: DiskUsage.privateBytes(below: folder.prefix), shaderCache: cached)
+        case .oldMac: Storage(saves: DiskUsage.privateBytes(below: folder.home) - cached, shaderCache: cached)
+        }
     }
 
     func icon(for game: Game) -> NSImage? {

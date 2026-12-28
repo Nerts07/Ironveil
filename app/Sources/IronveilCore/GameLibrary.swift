@@ -13,19 +13,28 @@ public struct GameSettings: Codable, Equatable, Sendable {
 }
 
 public struct Game: Codable, Identifiable, Equatable, Sendable {
+    public enum Kind: String, Codable, Sendable {
+        case windows
+        /// An app for 32-bit Intel Macs, which macOS has refused to start since version 10.15.
+        case oldMac
+    }
+
     public let id: UUID
+    public let kind: Kind
     public var name: String
+    /// The .exe, or the whole .app of an old Mac game.
     public var executable: URL
-    /// The only Mac folder the game can see, apart from its own Windows drive.
+    /// The only Mac folder a Windows game can see, apart from its own Windows drive.
     public var sharedFolder: URL
     public var added: Date
     public var settings: GameSettings
 
     public init(
-        id: UUID = UUID(), name: String, executable: URL, sharedFolder: URL? = nil, added: Date = .now,
-        settings: GameSettings = GameSettings()
+        id: UUID = UUID(), kind: Kind = .windows, name: String, executable: URL, sharedFolder: URL? = nil,
+        added: Date = .now, settings: GameSettings = GameSettings()
     ) {
         self.id = id
+        self.kind = kind
         self.name = name
         self.executable = executable.standardizedFileURL
         self.sharedFolder = (sharedFolder ?? Game.rootFolder(for: executable)).standardizedFileURL
@@ -33,12 +42,29 @@ public struct Game: Codable, Identifiable, Equatable, Sendable {
         self.settings = settings
     }
 
-    /// Reads the .exe and refuses one that cannot work.
-    public static func open(_ executable: URL) throws -> (game: Game, info: ExeInfo) {
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        // Libraries from before old Mac games do not name a kind.
+        kind = try values.decodeIfPresent(Kind.self, forKey: .kind) ?? .windows
+        name = try values.decode(String.self, forKey: .name)
+        executable = try values.decode(URL.self, forKey: .executable)
+        sharedFolder = try values.decode(URL.self, forKey: .sharedFolder)
+        added = try values.decode(Date.self, forKey: .added)
+        settings = try values.decode(GameSettings.self, forKey: .settings)
+    }
+
+    /// Reads an .exe or a Mac app, and refuses one that cannot work.
+    public static func open(_ executable: URL) throws -> (game: Game, icon: Data?) {
+        let fileName = executable.deletingPathExtension().lastPathComponent
+        if executable.pathExtension.lowercased() == "app" {
+            let info = try MachOInspector.inspect(executable)
+            try MachOInspector.checkSupported(info, name: executable.lastPathComponent)
+            return (Game(kind: .oldMac, name: fileName, executable: executable), info.icon)
+        }
         let info = try ExeInspector.inspect(executable)
         try ExeInspector.checkSupported(info, name: executable.lastPathComponent)
-        let fileName = executable.deletingPathExtension().lastPathComponent
-        return (Game(name: info.productName ?? fileName, executable: executable), info)
+        return (Game(name: info.productName ?? fileName, executable: executable), info.icon)
     }
 
     /// Unreal Engine keeps the real .exe in `Project/Binaries/Win64`, with its data in the folders above.

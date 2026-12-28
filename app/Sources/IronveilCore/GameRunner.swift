@@ -1,14 +1,23 @@
 import Foundation
 
-public struct GameRunner: Sendable {
+/// Starts and stops one kind of game.
+public protocol Runner: Sendable {
+    /// Returns once every process of the game has ended, also when a launcher started the real game and closed.
+    func run(_ game: Game, extraEnvironment: [String: String]) async throws -> Outcome
+    /// Ends every process of this game, and of no other.
+    func stop(_ game: Game) async throws
+}
+
+public struct Outcome: Sendable {
+    public let status: Int32
+    /// Programs that appeared on the game's C: drive while it ran, which means it was a setup program.
+    public let newPrograms: Set<URL>
+}
+
+/// Runs Windows games with Wine.
+public struct GameRunner: Runner {
     /// Metal's pipeline cache for all games together, in MB. Mullion's own default is 8192, too much for a 256 GB Mac.
     static let metalCacheLimit = 1024
-
-    public struct Outcome: Sendable {
-        public let status: Int32
-        /// Programs that appeared on the game's C: drive while it ran, which means it was a setup program.
-        public let newPrograms: Set<URL>
-    }
 
     private let paths: AppPaths
     private let runtime: Runtime
@@ -20,7 +29,6 @@ public struct GameRunner: Sendable {
         self.prefixes = prefixes
     }
 
-    /// Runs the game, and returns once every Windows process it started has ended.
     public func run(_ game: Game, extraEnvironment: [String: String] = [:]) async throws -> Outcome {
         guard FileManager.default.fileExists(atPath: game.executable.path) else {
             throw IronveilError.fileMissing(path: game.executable.path)
@@ -42,7 +50,6 @@ public struct GameRunner: Sendable {
         return Outcome(status: status, newPrograms: InstalledPrograms.find(in: folder).subtracting(before))
     }
 
-    /// Ends every Windows process of this game, and of no other.
     public func stop(_ game: Game) async throws {
         let environment = WineEnvironment.base(prefix: paths.folder(for: game.id).prefix)
         _ = try await Tool.run(runtime.wineserver, ["-k"], environment: environment)

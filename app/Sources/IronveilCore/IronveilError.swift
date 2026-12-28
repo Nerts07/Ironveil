@@ -14,6 +14,10 @@ public enum IronveilError: LocalizedError, Equatable {
     case armProgram(name: String)
     case dx12Needs64Bit(name: String)
     case prefixFailed
+    case notMacGame(name: String)
+    case modernMacApp(name: String)
+    case powerPCApp(name: String)
+    case scriptApp(name: String)
 
     public var errorDescription: String? {
         switch self {
@@ -41,6 +45,14 @@ public enum IronveilError: LocalizedError, Equatable {
             "\(name) is a 32-bit DirectX 12 program, which is not supported. Look for a 64-bit version."
         case .prefixFailed:
             "Could not prepare a Windows drive for this game."
+        case .notMacGame(let name):
+            "\(name) is not a Mac app that Ironveil can open."
+        case .modernMacApp(let name):
+            "\(name) does not need Ironveil. macOS can run it, so open it in Finder."
+        case .powerPCApp(let name):
+            "\(name) was made for PowerPC Macs, which Apple sold until 2006. Ironveil cannot run these. Look for a later version."
+        case .scriptApp(let name):
+            "\(name) starts through a script. Ironveil cannot open such old Mac games yet."
         }
     }
 }

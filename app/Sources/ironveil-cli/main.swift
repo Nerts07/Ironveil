@@ -6,12 +6,30 @@ let usage = """
 usage: ironveil-cli install
        ironveil-cli storage
        ironveil-cli inspect <file.exe>
-       ironveil-cli run [--fps <n|off>] [--env NAME=VALUE]... [--share <folder>] <file.exe> [arguments]
+       ironveil-cli run [--fps <n|off>] [--env NAME=VALUE]... [--share <folder>] <file.exe or Mac app> [arguments]
+       ironveil-cli stop <file.exe or Mac app>
 """
 
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data((message + "\n").utf8))
     exit(1)
+}
+
+func runner(for game: Game, paths: AppPaths) throws -> any Runner {
+    if game.kind == .oldMac {
+        return OldMacRunner(paths: paths, runtime: OldMacRuntime(paths: paths, part: try OldMacRuntime.bundledPart()))
+    }
+    guard let runtime = RuntimeManager(paths: paths, manifest: try .bundled()).installed else {
+        throw IronveilError.runtimeMissing
+    }
+    return GameRunner(paths: paths, runtime: runtime, prefixes: PrefixManager(paths: paths))
+}
+
+func stop(_ path: String) async throws {
+    let paths = AppPaths.standard(), executable = URL(filePath: path).standardizedFileURL
+    guard let game = try LibraryStore(url: paths.library).load().first(where: { $0.executable.path == executable.path })
+    else { fail("\(path) is not in the library") }
+    try await runner(for: game, paths: paths).stop(game)
 }
 
 func run(_ words: [String]) async throws {
@@ -36,22 +54,18 @@ func run(_ words: [String]) async throws {
     settings.arguments = Array(words)
 
     let paths = AppPaths.standard()
-    guard let runtime = RuntimeManager(paths: paths, manifest: try .bundled()).installed else {
-        throw IronveilError.runtimeMissing
-    }
     // The same .exe keeps the same prefix between runs, as it would in the app.
     let store = LibraryStore(url: paths.library)
     var games = try store.load()
     let executable = URL(filePath: path).standardizedFileURL
-    var game = try games.first { $0.executable == executable } ?? Game.open(executable).game
+    var game = try games.first { $0.executable.path == executable.path } ?? Game.open(executable).game
     game.settings = settings
     if let share { game.sharedFolder = share }  // the program sees this folder as G:
     games.removeAll { $0.id == game.id }
     try store.save(games + [game])
 
-    let outcome = try await GameRunner(paths: paths, runtime: runtime, prefixes: PrefixManager(paths: paths))
-        .run(game, extraEnvironment: environment)
-    let log = try Data(contentsOf: paths.folder(for: game.id).wineLog)
+    let outcome = try await runner(for: game, paths: paths).run(game, extraEnvironment: environment)
+    let log = try Data(contentsOf: paths.folder(for: game.id).log(for: game.kind))
     FileHandle.standardOutput.write(log)
     for program in outcome.newPrograms { print("NEW PROGRAM \(program.path)") }
     exit(outcome.status)
@@ -73,12 +87,21 @@ do {
         }
     case "inspect" where arguments.count == 2:
         let url = URL(filePath: arguments[1])
+        if url.pathExtension == "app" {
+            let info = try MachOInspector.inspect(url)
+            print("processors: \(info.processors)")
+            print("icon: \(info.icon.map { "\($0.count) bytes" } ?? "-")")
+            try MachOInspector.checkSupported(info, name: url.lastPathComponent)
+            break
+        }
         let info = try ExeInspector.inspect(url)
         print("machine: \(info.machine)")
         print("name: \(info.productName ?? "-")")
         print("imports: \(info.imports.joined(separator: " "))")
         print("icon: \(info.icon.map { "\($0.count) bytes" } ?? "-")")
         try ExeInspector.checkSupported(info, name: url.lastPathComponent)
+    case "stop" where arguments.count == 2:
+        try await stop(arguments[1])
     case "run":
         try await run(Array(arguments.dropFirst()))
     default:

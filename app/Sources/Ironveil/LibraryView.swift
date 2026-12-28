@@ -11,15 +11,15 @@ struct LibraryView: View {
     var body: some View {
         @Bindable var model = model
         Group {
-            if model.setup != .ready {
+            if model.setup != .ready && !model.games.contains(where: { $0.kind == .oldMac }) {
                 SetupView()
             } else if model.games.isEmpty {
                 ContentUnavailableView {
                     Label("No games yet", systemImage: "gamecontroller")
                 } description: {
-                    Text("Double-click a Windows .exe in Finder, or drop it here.")
+                    Text("Drop a Windows .exe or an old 32-bit Mac game here.")
                 } actions: {
-                    Button("Open Windows Program…", action: chooseProgram)
+                    Button("Open Game…", action: chooseProgram)
                 }
             } else {
                 grid
@@ -27,17 +27,16 @@ struct LibraryView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .toolbar {
-            if model.setup == .ready {
-                Button("Open Windows Program", systemImage: "plus", action: chooseProgram)
-            }
+            Button("Open Game", systemImage: "plus", action: chooseProgram)
         }
         .dropDestination(for: URL.self) { urls, _ in
-            guard let program = urls.first(where: { $0.pathExtension.lowercased() == "exe" }) else { return false }
+            guard let program = urls.first(where: AppModel.canOpen) else { return false }
             model.open(program)
             return true
         }
         .sheet(item: $model.request) { RequestView(request: $0) }
         .sheet(item: $model.choice) { ChoiceView(choice: $0) }
+        .sheet(item: $model.steamGames) { SteamGamesView(found: $0) }
         .sheet(item: $details) { game in
             GameSettingsView(game: game) {
                 details = nil
@@ -71,6 +70,9 @@ struct LibraryView: View {
     }
 
     private func removalMessage(for game: Game) -> String {
+        if game.kind == .oldMac {
+            return "Its settings, and the saves that Ironveil keeps for it, are deleted. This cannot be undone. The game itself stays where it is."
+        }
         let installed = game.executable.path.hasPrefix(model.paths.folder(for: game.id).driveC.path)
         return installed
             ? "The game, its saves and its settings are deleted. This cannot be undone."
@@ -79,6 +81,7 @@ struct LibraryView: View {
 
     private var grid: some View {
         ScrollView {
+            if model.setup != .ready { SetupView().padding(.bottom, -20) }  // Windows games still need it
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 130, maximum: 170), spacing: 16)], spacing: 20) {
                 ForEach(model.games) { game in
                     GameTile(game: game) { details = game }
@@ -126,7 +129,9 @@ private struct GameTile: View {
             .help(isRunning ? "\(game.name) is running" : "Play \(game.name)")
             .accessibilityLabel(isRunning ? "\(game.name), running" : "Play \(game.name)")
 
-            if isRunning {
+            if isRunning, game.kind == .oldMac, let value = model.oldMacDownload {
+                ProgressView(value: value) { Text("Getting 32Silicon") }.frame(width: 100)
+            } else if isRunning {
                 Button("Stop", systemImage: "stop.fill") { model.stop(game) }
                     .help("Close \(game.name) now. Unsaved progress is lost.")
             } else {
@@ -175,7 +180,7 @@ private struct SetupView: View {
         VStack(spacing: 14) {
             Image(systemName: "arrow.down.circle").font(.system(size: 44)).foregroundStyle(.secondary)
             Text("One download before you play").font(.title2.bold())
-            Text("Ironveil uses Wine and Mullion, two free programs, to run Windows games. The download is 257 MB and takes about 1 GB of disk space. It happens once.")
+            Text("Ironveil uses Wine and Mullion, two free programs, to run Windows games. The download is 257 MB and takes about 1 GB of disk space. It happens once. Old 32-bit Mac games do not need it, so you can drop one here now.")
                 .multilineTextAlignment(.center).foregroundStyle(.secondary).frame(maxWidth: 400)
             switch model.setup {
             case .needed, .ready:
@@ -195,21 +200,31 @@ private struct RequestView: View {
     @Environment(AppModel.self) private var model
     let request: AppModel.Request
 
+    private var needsSetup: Bool { request.game.kind == .windows && model.setup != .ready }
+
     var body: some View {
         VStack(spacing: 12) {
             GameIcon(image: request.icon.flatMap(NSImage.init(data:)), size: 72)
             Text("Run \(request.game.name)?").font(.title3.bold()).multilineTextAlignment(.center)
-            Text("Only run programs you trust. This one will be able to read and change everything in this folder:")
-                .multilineTextAlignment(.center).foregroundStyle(.secondary)
-            Text(request.game.sharedFolder.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
-                .font(.callout.monospaced()).textSelection(.enabled).multilineTextAlignment(.center)
+            switch request.game.kind {
+            case .windows:
+                Text("Only run programs you trust. This one will be able to read and change everything in this folder:")
+                    .multilineTextAlignment(.center).foregroundStyle(.secondary)
+                Text(request.game.sharedFolder.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                    .font(.callout.monospaced()).textSelection(.enabled).multilineTextAlignment(.center)
+            case .oldMac:
+                Text("Only run games you trust. An old Mac game can read and change **all your files**, like any other Mac app without protection.")
+                    .multilineTextAlignment(.center).foregroundStyle(.secondary)
+                Text("Ironveil runs it with 32Silicon, a free program that Apple has not checked. The first old Mac game downloads it once, 17 MB.")
+                    .multilineTextAlignment(.center).foregroundStyle(.secondary)
+            }
             HStack {
                 Button("Cancel", role: .cancel) { model.request = nil }.keyboardShortcut(.cancelAction)
                 Button("Run") { model.accept(request) }.keyboardShortcut(.defaultAction)
-                    .disabled(model.setup != .ready)
+                    .disabled(needsSetup)
             }
             .padding(.top, 6)
-            if model.setup != .ready {
+            if needsSetup {
                 Text("Finish the download first, then open the program again.").font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -246,5 +261,44 @@ private struct ChoiceView: View {
         .padding(24)
         .frame(width: 440)
         .onAppear { selection = choice.programs.first }
+    }
+}
+
+/// The old Mac games in Steam's library folders on this Mac.
+private struct SteamGamesView: View {
+    @Environment(AppModel.self) private var model
+    let found: AppModel.SteamGames
+    @State private var selection: URL?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Old Mac games in Steam").font(.title3.bold())
+            if found.apps.isEmpty {
+                Text("Steam has no 32-bit Mac game installed on this Mac. Install one in Steam first, then look here again.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("Games that need Steam only start while Steam is open and you are signed in.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                List(found.apps, id: \.self, selection: $selection) { app in
+                    Text(app.deletingPathExtension().lastPathComponent)
+                }
+                .frame(height: 180)
+            }
+            HStack {
+                Spacer()
+                Button(found.apps.isEmpty ? "OK" : "Cancel", role: .cancel) { model.steamGames = nil }
+                    .keyboardShortcut(.cancelAction)
+                if !found.apps.isEmpty {
+                    Button("Open") {
+                        model.steamGames = nil
+                        if let selection { model.open(selection) }
+                    }
+                    .keyboardShortcut(.defaultAction).disabled(selection == nil)
+                }
+            }
+        }
+        .padding(24)
+        .frame(width: 440)
+        .onAppear { selection = found.apps.first }
     }
 }

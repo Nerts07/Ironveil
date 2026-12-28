@@ -36,7 +36,7 @@ public struct AppPaths: Sendable {
     }
 }
 
-/// One game's private files: its Windows drive, shader cache and log.
+/// One game's private files: its Windows drive or Mac home folder, shader cache and log.
 public struct GameFolder: Sendable {
     public let url: URL
 
@@ -46,4 +46,14 @@ public struct GameFolder: Sendable {
     public var logs: URL { url.appending(path: "logs", directoryHint: .isDirectory) }
     public var icon: URL { url.appending(path: "icon.ico") }
     public var wineLog: URL { logs.appending(path: "wine.log") }
+
+    /// An old Mac game sees this as the user's home folder, so its saves and settings stay with it.
+    public var home: URL { url.appending(path: "home", directoryHint: .isDirectory) }
+    public var homeCaches: URL { home.appending(path: "Library/Caches", directoryHint: .isDirectory) }
+    /// Holds the game's own copy of 32Silicon.
+    var player: URL { url.appending(path: "player", directoryHint: .isDirectory) }
+    var macLog: URL { logs.appending(path: "mac.log") }
+
+    /// What the game itself wrote while it ran.
+    public func log(for kind: Game.Kind) -> URL { kind == .windows ? wineLog : macLog }
 }

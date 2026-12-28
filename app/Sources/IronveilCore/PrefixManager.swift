@@ -128,15 +128,22 @@ struct GraphicsConfig {
 }
 
 enum WineEnvironment {
-    /// Built from nothing instead of inherited, so a developer's own Wine or Metal variables cannot change a game.
     static func base(
         prefix: URL, inherited: [String: String] = ProcessInfo.processInfo.environment
     ) -> [String: String] {
-        var environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8"]
-        for key in ["HOME", "USER", "LOGNAME", "TMPDIR", "SHELL"] { environment[key] = inherited[key] }
+        var environment = CleanEnvironment.base(inherited: inherited)
         environment["WINEPREFIX"] = prefix.path
         environment["WINEDEBUG"] = "-all"  // Wine's debug output costs CPU time
         environment["MVK_CONFIG_LOG_LEVEL"] = "1"  // errors only
+        return environment
+    }
+}
+
+enum CleanEnvironment {
+    /// Built from nothing instead of inherited, so a developer's own Wine or Metal variables cannot change a game.
+    static func base(inherited: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
+        var environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8"]
+        for key in ["HOME", "USER", "LOGNAME", "TMPDIR", "SHELL"] { environment[key] = inherited[key] }
         return environment
     }
 }

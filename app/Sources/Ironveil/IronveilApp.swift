@@ -12,7 +12,8 @@ struct IronveilApp: App {
             .commands {
                 CommandGroup(replacing: .appSettings) {}
                 CommandGroup(replacing: .newItem) {
-                    Button("Open Windows Program…") { delegate.chooseProgram() }.keyboardShortcut("o")
+                    Button("Open Game…") { delegate.chooseProgram() }.keyboardShortcut("o")
+                    Button("Old Mac Games in Steam…") { delegate.showSteamGames() }
                 }
             }
     }
@@ -106,11 +107,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate()
     }
 
+    func showSteamGames() {
+        showWindow()
+        model.steamGames = AppModel.SteamGames(apps: SteamLibrary.oldMacGames())
+    }
+
     func chooseProgram() {
         showWindow()
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.exe]
-        panel.message = "Choose a Windows game or its setup program."
+        panel.allowedContentTypes = [.exe, .applicationBundle]
+        panel.message = "Choose a Windows game, its setup program, or an old 32-bit Mac game."
         guard let window else { return }
         panel.beginSheetModal(for: window) { [model] response in
             if response == .OK, let url = panel.url { model.open(url) }

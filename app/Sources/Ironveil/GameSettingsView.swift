@@ -25,21 +25,24 @@ struct GameSettingsView: View {
             Form {
                 Section {
                     TextField("Name", text: $name)
-                    Picker("Frame rate", selection: $frameCap) {
-                        Text("30, longest battery life").tag(Int?.some(30))
-                        Text("60, recommended").tag(Int?.some(60))
-                        Text("120").tag(Int?.some(120))
-                        Text("Match the display").tag(Int?.none)
+                    if game.kind == .windows {
+                        Picker("Frame rate", selection: $frameCap) {
+                            Text("30, longest battery life").tag(Int?.some(30))
+                            Text("60, recommended").tag(Int?.some(60))
+                            Text("120").tag(Int?.some(120))
+                            Text("Match the display").tag(Int?.none)
+                        }
                     }
                     TextField("Start options", text: $arguments, prompt: Text("-windowed"))
                 } footer: {
-                    Text("Changes apply the next time the game starts. The frame rate limit works for DirectX 10, 11 and 12. Older games follow their own settings, so turn on VSync in them to save battery.")
+                    Text("Changes apply the next time the game starts. " + frameRateNote)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 Section("Disk space") {
-                    LabeledContent("Windows drive and saves", value: text(storage?.windowsDrive))
+                    LabeledContent(
+                        game.kind == .windows ? "Windows drive and saves" : "Settings and saves", value: text(storage?.saves))
                     LabeledContent("Shader cache") {
                         Text(text(storage?.shaderCache))
                         Button("Clear") {
@@ -67,6 +70,15 @@ struct GameSettingsView: View {
         }
         .frame(width: 480, height: 390)
         .task { storage = await model.storage(of: game) }
+    }
+
+    private var frameRateNote: String {
+        switch game.kind {
+        case .windows:
+            "The frame rate limit works for DirectX 10, 11 and 12. Older games follow their own settings, so turn on VSync in them to save battery."
+        case .oldMac:
+            "Ironveil cannot limit the frame rate of old Mac games. Turn on VSync in the game to save battery, and do not leave it running behind other windows, where macOS lets it draw faster."
+        }
     }
 
     private func text(_ bytes: Int64?) -> String {

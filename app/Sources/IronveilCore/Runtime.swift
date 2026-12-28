@@ -123,25 +123,10 @@ public struct RuntimeManager: Sendable {
 
     // MARK: Steps
 
-    func fetch(_ part: RuntimeManifest.Part, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
-        let file = paths.downloads.appending(path: part.file)
-        if FileManager.default.fileExists(atPath: file.path) {
-            if try Self.sha256(of: file) == part.sha256 {
-                progress(1)
-                return file
-            }
-            try FileManager.default.removeItem(at: file)
-        }
-        do {
-            try await download(part.url, file, progress)
-        } catch {
-            throw IronveilError.downloadFailed(file: part.file, reason: error.localizedDescription)
-        }
-        guard try Self.sha256(of: file) == part.sha256 else {
-            try FileManager.default.removeItem(at: file)
-            throw IronveilError.hashMismatch(file: part.file)
-        }
-        return file
+    private func fetch(
+        _ part: RuntimeManifest.Part, progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> URL {
+        try await PartFetcher(folder: paths.downloads, download: download).fetch(part, progress: progress)
     }
 
     private func unpack(_ archive: URL, into folder: URL) async throws -> URL {
@@ -203,6 +188,34 @@ public struct RuntimeManager: Sendable {
             observation.set(task.progress.observe(\.fractionCompleted) { value, _ in progress(value.fractionCompleted) })
             task.resume()
         }
+    }
+}
+
+/// Downloads one pinned file, and deletes it when it is not the expected one.
+struct PartFetcher: Sendable {
+    let folder: URL
+    let download: RuntimeManager.Downloader
+
+    func fetch(_ part: RuntimeManifest.Part, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appending(path: part.file)
+        if FileManager.default.fileExists(atPath: file.path) {
+            if try RuntimeManager.sha256(of: file) == part.sha256 {
+                progress(1)
+                return file
+            }
+            try FileManager.default.removeItem(at: file)
+        }
+        do {
+            try await download(part.url, file, progress)
+        } catch {
+            throw IronveilError.downloadFailed(file: part.file, reason: error.localizedDescription)
+        }
+        guard try RuntimeManager.sha256(of: file) == part.sha256 else {
+            try FileManager.default.removeItem(at: file)
+            throw IronveilError.hashMismatch(file: part.file)
+        }
+        return file
     }
 }
 
