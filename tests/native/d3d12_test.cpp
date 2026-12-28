@@ -105,13 +105,13 @@ void TestFeatures(Setup& setup) {
     D3D12_FEATURE_DATA_FEATURE_LEVELS levels = {3, wanted, {}};
     Expect(SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_FEATURE_LEVELS, &levels, sizeof levels)) && levels.MaxSupportedFeatureLevel == D3D_FEATURE_LEVEL_11_0,
            "claims feature level 11_0 and no more");
-    D3D12_FEATURE_DATA_D3D12_OPTIONS options = {};
-    Expect(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof options) == E_NOTIMPL, "does not claim options without a test");
+    D3D12_FEATURE_DATA_FORMAT_SUPPORT format = {DXGI_FORMAT_R8G8B8A8_UNORM, {}, {}};
+    Expect(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &format, sizeof format) == E_NOTIMPL, "a question that has no answer yet");
     Expect(device->CheckFeatureSupport(D3D12_FEATURE_FEATURE_LEVELS, &levels, 4) == E_INVALIDARG, "a question with the wrong size");
-    ComPtr<ID3D12Heap> heap;
-    const D3D12_HEAP_DESC heap_desc = {65536, {D3D12_HEAP_TYPE_DEFAULT, {}, {}, 0, 0}, 0, D3D12_HEAP_FLAG_NONE};
-    Expect(device->CreateHeap(&heap_desc, IID_PPV_ARGS(&heap)) == E_NOTIMPL && !heap, "a missing function says so");
-    Expect(device->GetResourceAllocationInfo(0, 0, nullptr).SizeInBytes == UINT64_MAX, "a missing function without HRESULT gives Direct3D's sign for failure");
+    ComPtr<ID3D12Resource> tiled;
+    const auto desc = TargetDesc();
+    Expect(device->CreateReservedResource(&desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&tiled)) == E_NOTIMPL && !tiled, "a missing function says so");
+    Expect(setup.device->GetResourceAllocationInfo(0, 0, nullptr).SizeInBytes == UINT64_MAX, "a wrong question about sizes gives Direct3D's sign for failure");
 }
 
 void TestRootSignature(Setup& setup) {
@@ -141,7 +141,7 @@ void TestPipelines(Setup& setup) {
     refuse("alpha to coverage", E_NOTIMPL, [](auto& d) { d.BlendState.AlphaToCoverageEnable = TRUE; });
     refuse("logic operations", E_NOTIMPL, [](auto& d) { d.BlendState.RenderTarget[0].LogicOpEnable = TRUE; });
     refuse("wireframe", E_NOTIMPL, [](auto& d) { d.RasterizerState.FillMode = D3D12_FILL_MODE_WIREFRAME; });
-    refuse("an untested format", E_NOTIMPL, [](auto& d) { d.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT; });
+    refuse("an untested format", E_NOTIMPL, [](auto& d) { d.RTVFormats[0] = DXGI_FORMAT_R11G11B10_FLOAT; });
     refuse("no vertex shader", E_INVALIDARG, [](auto& d) { d.VS = {}; });
     refuse("swapped shaders", E_NOTIMPL, [](auto& d) { std::swap(d.VS, d.PS); });
     Bytes damaged = setup.vertex;
@@ -433,7 +433,7 @@ void TestDxgi(Setup& setup) {
     wrong.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
     Expect(make(setup.queue.Get(), wrong) == DXGI_ERROR_INVALID_CALL, "Direct3D 12 allows only flip swap chains");
     wrong = chain;
-    wrong.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
+    wrong.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     Expect(make(setup.queue.Get(), wrong) == E_NOTIMPL, "a format we cannot show yet");
 #ifdef _WIN32
     wrong = chain;
@@ -472,6 +472,95 @@ void TestDxgi(Setup& setup) {
     Expect(held->GetDesc().Width == 400, "and its buffers have it");
     setup.Finish();
     held.Reset();
+
+    // Formats with more bits. The colours of the last one are amounts of light, and we have no HDR.
+    const struct { DXGI_FORMAT format; DXGI_COLOR_SPACE_TYPE space, other; } formats[] = {
+        {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709},
+        {DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020},
+        {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709}};
+    bool good = true;
+    for (const auto& [format, space, other] : formats) {
+        UINT yes = 0, no = 1;
+        good &= newest->ResizeBuffers(0, 320, 200, format, 0) == S_OK && newest->GetBuffer(1, IID_PPV_ARGS(&held)) == S_OK && held->GetDesc().Format == format;
+        held.Reset();
+        for (int i = 0; i < 3; ++i) good &= newest->Present(1, 0) == S_OK;
+        good &= newest->CheckColorSpaceSupport(space, &yes) == S_OK && yes == DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT && newest->SetColorSpace1(space) == S_OK;
+        good &= newest->CheckColorSpaceSupport(other, &no) == S_OK && !no && newest->SetColorSpace1(other) == E_NOTIMPL;
+        setup.Finish();
+    }
+    Expect(good, "pictures with 8, 10 and 16 bits for each colour, one after another");
+
+    // Without waiting for the display.
+    ComPtr<IDXGIFactory5> factory5;
+    ComPtr<IDXGIFactory6> factory6;
+    BOOL tearing = FALSE;
+    Need(factory.As(&factory5), "IDXGIFactory5");
+    Need(factory.As(&factory6), "IDXGIFactory6");
+    Expect(factory5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, sizeof tearing) == S_OK && tearing, "pictures can go to the display without waiting for it");
+    Expect(SUCCEEDED(factory6->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(more.ReleaseAndGetAddressOf()))) &&
+               factory6->EnumAdapterByGpuPreference(1, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(more.ReleaseAndGetAddressOf())) == DXGI_ERROR_NOT_FOUND, "the fastest GPU is the only one");
+    Expect(newest->Present(0, DXGI_PRESENT_ALLOW_TEARING) == DXGI_ERROR_INVALID_CALL, "but not when the swap chain was made without the flag");
+    newest.Reset();
+    swapchain.Reset();
+    chain.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+    Need(make(setup.queue.Get(), chain), "a swap chain that allows tearing");
+    Need(swapchain.As(&newest), "IDXGISwapChain3");
+    Expect(newest->Present(1, DXGI_PRESENT_ALLOW_TEARING) == DXGI_ERROR_INVALID_CALL && newest->ResizeBuffers(0, 320, 200, DXGI_FORMAT_UNKNOWN, 0) == DXGI_ERROR_INVALID_CALL, "tearing with a wait for the display, or lost at a resize");
+    // macOS slows down windows that others cover, and tests run side by side. One fast series is enough to prove it.
+    double fastest = 1000;
+    for (int round = 0; round < 20 && fastest > 0.6; ++round) {
+        const double start = platform::Seconds();
+        for (int i = 0; i < 60; ++i) {
+            platform::PumpEvents();
+            Need(newest->Present(0, DXGI_PRESENT_ALLOW_TEARING), "Present");
+        }
+        setup.Finish();
+        fastest = std::min(fastest, platform::Seconds() - start);
+    }
+    printf("60 pictures took %.2f s\n", fastest);
+    Expect(fastest < 0.6, "60 pictures take much less than the second that a display with 60 Hz needs");
+    newest.Reset();
+    swapchain.Reset();
+
+    chain.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+#ifndef _WIN32
+    Expect(make(setup.queue.Get(), chain) == E_NOTIMPL && !swapchain, "a waitable object outside of Windows says it is missing");
+#else
+    // The program may have one picture in work, then three. Each one that is done allows one more.
+    Need(make(setup.queue.Get(), chain), "a swap chain with a waitable object");
+    Need(swapchain.As(&newest), "IDXGISwapChain3");
+    const HANDLE ready = newest->GetFrameLatencyWaitableObject();
+    const auto count = [&](int most) {
+        int found = 0;
+        while (found < most && WaitForSingleObject(ready, 200) == WAIT_OBJECT_0) ++found;
+        return found;
+    };
+    UINT latency = 0;
+    Expect(ready && newest->GetMaximumFrameLatency(&latency) == S_OK && latency == 1 && count(9) == 1, "a new swap chain allows one picture");
+    bool turns = true;
+    for (int i = 0; i < 20; ++i) turns &= newest->Present(1, 0) == S_OK && WaitForSingleObject(ready, 1000) == WAIT_OBJECT_0;
+    Expect(turns && count(9) == 0, "and one more after each");
+    Expect(newest->SetMaximumFrameLatency(3) == S_OK && count(9) == 2, "then two more at once");
+    Expect(newest->SetMaximumFrameLatency(1) == S_OK && newest->Present(1, 0) == S_OK && newest->Present(1, 0) == S_OK && newest->Present(1, 0) == S_OK && count(9) == 1, "and fewer again");
+    Expect(newest->SetMaximumFrameLatency(0) == DXGI_ERROR_INVALID_CALL && newest->SetMaximumFrameLatency(17) == DXGI_ERROR_INVALID_CALL, "wrong numbers of pictures");
+    CloseHandle(ready);
+
+    // Displays.
+    ComPtr<IDXGIOutput> output, containing, none;
+    ComPtr<IDXGIOutput6> newer;
+    DXGI_OUTPUT_DESC display = {}, same_display = {};
+    DXGI_OUTPUT_DESC1 colors = {};
+    Need(adapter->EnumOutputs(0, &output), "EnumOutputs");
+    Need(output->GetDesc(&display), "GetDesc");
+    Need(newest->GetContainingOutput(&containing), "GetContainingOutput");
+    Need(containing->GetDesc(&same_display), "GetDesc");
+    Need(output.As(&newer), "IDXGIOutput6");
+    Need(newer->GetDesc1(&colors), "GetDesc1");
+    Expect(display.DesktopCoordinates.right == GetSystemMetrics(SM_CXSCREEN) && display.DesktopCoordinates.bottom == GetSystemMetrics(SM_CYSCREEN) && display.AttachedToDesktop && display.DeviceName[0], "the first display is the main one");
+    Expect(same_display.DesktopCoordinates.right > same_display.DesktopCoordinates.left && colors.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 && colors.Monitor == display.Monitor, "a window knows its display, which shows sRGB");
+    Expect(adapter->EnumOutputs(99, &none) == DXGI_ERROR_NOT_FOUND && !none, "the list of displays ends");
+#endif
+    setup.Finish();
     newest.Reset();
     swapchain.Reset();
     platform::CloseWindow();

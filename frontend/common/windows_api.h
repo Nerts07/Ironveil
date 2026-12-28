@@ -12,7 +12,7 @@
 #include <directx/d3d12.h>
 #include <dxguids/dxguids.h>
 
-#include <dxgi1_4.h>
+#include <dxgi1_6.h>
 #else
 #include <wsl/winadapter.h>
 

@@ -1,5 +1,6 @@
 // Checks a picture of a whole window, saved with IRONVEIL_SNAPSHOT.
 // Usage: check_snapshot FILE.png              does it show the orange triangle on blue?
+//        check_snapshot FILE.png --light      the same, when the program gave its colours as amounts of light
 //        check_snapshot FILE.png REFERENCE    does it show the cube scene? The cube turns, so only the rest is compared
 // The picture has a title bar and the colours of the display, so this converts them back to sRGB and compares a few
 // places or averages instead of every pixel.
@@ -7,6 +8,7 @@
 #include <ImageIO/ImageIO.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -33,7 +35,11 @@ static Picture Load(const char* path) {
     return picture;
 }
 
-static int CheckTriangle(const Picture& window) {
+static int CheckTriangle(const Picture& window, bool light) {
+    const auto wanted = [&](int color) {  // the definition of sRGB
+        const double c = color / 255.0;
+        return !light ? color : static_cast<int>(std::lround(255 * (c <= 0.0031308 ? c * 12.92 : 1.055 * std::pow(c, 1 / 2.4) - 0.055)));
+    };
     // As parts of the window. The title bar takes about 5% at the top, so stay away from the triangle's edges.
     const struct { const char* name; double x, y; const int* color; } places[] = {
         {"middle", 0.5, 0.6, expected::kTriangle},       {"above the bottom edge", 0.3, 0.85, expected::kTriangle},
@@ -45,8 +51,8 @@ static int CheckTriangle(const Picture& window) {
         const unsigned char* p = &window.rgba[(static_cast<size_t>(place.y * static_cast<double>(window.height)) * window.width +
                                                static_cast<size_t>(place.x * static_cast<double>(window.width))) * 4];
         bool ok = true;
-        for (int i = 0; i < 3; ++i) ok &= std::abs(p[i] - place.color[i]) <= 12;
-        if (!ok) printf("wrong colour at the %s: got %d,%d,%d expected %d,%d,%d\n", place.name, p[0], p[1], p[2], place.color[0], place.color[1], place.color[2]);
+        for (int i = 0; i < 3; ++i) ok &= std::abs(p[i] - wanted(place.color[i])) <= 12;
+        if (!ok) printf("wrong colour at the %s: got %d,%d,%d expected %d,%d,%d\n", place.name, p[0], p[1], p[2], wanted(place.color[0]), wanted(place.color[1]), wanted(place.color[2]));
         wrong += !ok;
     }
     return wrong;
@@ -89,7 +95,8 @@ static int CheckScene(const Picture& window, const Picture& reference) {
 int main(int argc, char** argv) {
     if (argc != 2 && argc != 3) return 2;
     const Picture window = Load(argv[1]);
-    const int wrong = argc == 3 ? CheckScene(window, Load(argv[2])) : CheckTriangle(window);
+    const bool light = argc == 3 && !strcmp(argv[2], "--light");
+    const int wrong = argc == 3 && !light ? CheckScene(window, Load(argv[2])) : CheckTriangle(window, light);
     printf("%s the window on the screen, %zux%zu\n", wrong ? "FAIL" : "PASS", window.width, window.height);
     return wrong ? 1 : 0;
 }

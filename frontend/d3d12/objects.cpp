@@ -127,7 +127,7 @@ HRESULT PipelineState::Create(Device& device, const D3D12_GRAPHICS_PIPELINE_STAT
     if (desc.IBStripCutValue != D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED) return NotImplemented("cutting triangle strips");
     if (desc.PrimitiveTopologyType != D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE) return NotImplemented("a pipeline for points, lines or patches");
     if (desc.NumRenderTargets > 1) return NotImplemented("a pipeline for several render targets");
-    if (uses.target && !FormatOf(desc.RTVFormats[0]).Can(kTarget)) return NotImplemented("a pipeline for a target that is not RGBA with 8 bits");
+    if (uses.target && !FormatOf(desc.RTVFormats[0]).Can(kTarget)) return NotImplemented("a pipeline for a render target in a format that has no test");
     if (!uses.target && !uses.depth) return NotImplemented("a pipeline without a render target and a depth buffer");
     if (desc.SampleDesc.Count != 1) return NotImplemented("multisampling");
     if (desc.Flags != D3D12_PIPELINE_STATE_FLAG_NONE) return NotImplemented("pipeline flags");

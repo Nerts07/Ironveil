@@ -38,6 +38,10 @@ bool MayHave(D3D12_COMMAND_LIST_TYPE list, iv_command_type command) {
     case IV_CMD_DRAW:
     case IV_CMD_DRAW_INDEXED:
     case IV_CMD_BEGIN_QUERY: return list == D3D12_COMMAND_LIST_TYPE_DIRECT;
+    case IV_CMD_COPY_BUFFER:
+    case IV_CMD_COPY_BUFFER_TO_TEXTURE:
+    case IV_CMD_COPY_TEXTURE_TO_BUFFER:
+    case IV_CMD_BARRIER: return list != D3D12_COMMAND_LIST_TYPE_BUNDLE;
     default: return list == D3D12_COMMAND_LIST_TYPE_DIRECT || list == D3D12_COMMAND_LIST_TYPE_COMPUTE;
     }
 }
@@ -63,7 +67,7 @@ void CommandList::Record(iv_command_type type, Command command) {
     static_assert(sizeof(Command) % 8 == 0);
     if (!recording_) return Fail(E_FAIL, "a command was recorded into a closed command list");
     if (FAILED(error_)) return;
-    if (!MayHave(type_, type)) return Fail(E_INVALIDARG, type_ == D3D12_COMMAND_LIST_TYPE_BUNDLE ? "a command that a bundle may not have" : "a command for drawing in a compute list");
+    if (!MayHave(type_, type)) return Fail(E_INVALIDARG, type_ == D3D12_COMMAND_LIST_TYPE_BUNDLE ? "a command that a bundle may not have" : "a command in a list that is only for calculations or copies");
     if (state_.predicated && IsClearOrCopy(type)) return Missing("clears and copies under predication");
     command.header = {static_cast<uint32_t>(type), sizeof(Command)};
     const auto* bytes = reinterpret_cast<const uint8_t*>(&command);
@@ -123,7 +127,7 @@ HRESULT CommandList::Reset(ID3D12CommandAllocator* allocator, ID3D12PipelineStat
     open_queries_.clear();
     calls_.clear();
     error_ = S_OK;
-    if (pipeline) SetPipelineState(pipeline);
+    if (pipeline && type_ != D3D12_COMMAND_LIST_TYPE_COPY) SetPipelineState(pipeline);  // a list for copies has no use for one
     return S_OK;
 }
 
@@ -243,8 +247,8 @@ void CommandList::IASetVertexBuffers(UINT first, UINT count, const D3D12_VERTEX_
         command.slot = first + i;
         if (views && views[i].BufferLocation) {  // otherwise the slot becomes empty
             const D3D12_VERTEX_BUFFER_VIEW& view = views[i];
-            const auto place = Parent().Buffers().Find(view.BufferLocation);
-            if (!place.handle || place.left < view.SizeInBytes) return Fail(E_INVALIDARG, "IASetVertexBuffers outside of a buffer");
+            const auto place = Parent().Buffers().Find(view.BufferLocation, view.SizeInBytes);
+            if (!place.handle) return Fail(E_INVALIDARG, "IASetVertexBuffers outside of a buffer");
             if (!view.StrideInBytes || view.StrideInBytes % 4 || place.offset % 4) return Missing("IASetVertexBuffers with a stride of 0 or no multiple of 4");
             command.buffer = place.handle;
             command.offset = place.offset;
@@ -261,8 +265,8 @@ void CommandList::IASetIndexBuffer(const D3D12_INDEX_BUFFER_VIEW* view) {
     if (view && view->BufferLocation) {
         if (view->Format != DXGI_FORMAT_R16_UINT && view->Format != DXGI_FORMAT_R32_UINT) return Fail(E_INVALIDARG, "IASetIndexBuffer with a wrong format");
         command.index_size = view->Format == DXGI_FORMAT_R16_UINT ? 2 : 4;
-        const auto place = Parent().Buffers().Find(view->BufferLocation);
-        if (!place.handle || place.left < view->SizeInBytes || place.offset % command.index_size) return Fail(E_INVALIDARG, "IASetIndexBuffer outside of a buffer or between two indices");
+        const auto place = Parent().Buffers().Find(view->BufferLocation, view->SizeInBytes);
+        if (!place.handle || place.offset % command.index_size) return Fail(E_INVALIDARG, "IASetIndexBuffer outside of a buffer or between two indices");
         command.buffer = place.handle;
         command.offset = place.offset;
         command.size = view->SizeInBytes;
@@ -308,8 +312,8 @@ void CommandList::SetPipelineState(ID3D12PipelineState* pipeline) {
 // ---- Arguments for the shaders ----
 
 bool CommandList::Belongs(const Arguments& arguments) {
-    if (type_ == D3D12_COMMAND_LIST_TYPE_DIRECT || &arguments == &state_.computing) return true;
-    Fail(E_INVALIDARG, "arguments for drawing in a compute list");
+    if (type_ == D3D12_COMMAND_LIST_TYPE_DIRECT || (type_ == D3D12_COMMAND_LIST_TYPE_COMPUTE && &arguments == &state_.computing)) return true;
+    Fail(E_INVALIDARG, "arguments for drawing in a compute list, or any in a list for copies");
     return false;
 }
 
@@ -381,15 +385,17 @@ void CommandList::SetDescriptorHeaps(UINT count, ID3D12DescriptorHeap* const* he
 void CommandList::ResourceBarrier(UINT count, const D3D12_RESOURCE_BARRIER* barriers) {
     if (count && !barriers) return Fail(E_INVALIDARG, "ResourceBarrier without barriers");
     // The backend runs all passes one after another, so there is nothing to wait for between them. Only draws in one pass
-    // need to know when the ones before have written something. An aliasing barrier is about resources that share memory,
-    // which we do not have yet.
-    bool written = false;
+    // need to know when the ones before have written something, and that another resource now uses the same memory.
+    bool written = false, aliasing = false;
     for (UINT i = 0; i < count; ++i) {
         const D3D12_RESOURCE_BARRIER& barrier = barriers[i];
-        if (barrier.Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING) return Missing("ResourceBarrier for aliasing");
+        if (barrier.Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING) {
+            aliasing = true;
+            continue;
+        }
         written |= barrier.Type == D3D12_RESOURCE_BARRIER_TYPE_UAV || ((barrier.Transition.StateBefore | barrier.Transition.StateAfter) & D3D12_RESOURCE_STATE_UNORDERED_ACCESS) != 0;
     }
-    if (written) Record(IV_CMD_BARRIER, iv_cmd_barrier{});
+    if (written || aliasing) Record(IV_CMD_BARRIER, iv_cmd_barrier{{}, aliasing, 0});
 }
 
 void CommandList::OMSetRenderTargets(UINT count, const D3D12_CPU_DESCRIPTOR_HANDLE* targets, BOOL, const D3D12_CPU_DESCRIPTOR_HANDLE* depth) {

@@ -30,7 +30,7 @@ std::unique_ptr<WindowSurface> OpenWindowSurface(uint64_t window);
 
 // ---- Objects behind the handles. A handle is the object's address, and the kind catches most wrong ones. ----
 
-enum class Kind : uint32_t { kDevice = 0x49560001, kQueue, kBuffer, kTexture, kPipeline, kComputePipeline, kQueryHeap, kFence, kSwapChain };
+enum class Kind : uint32_t { kDevice = 0x49560001, kQueue, kHeap, kBuffer, kTexture, kPipeline, kComputePipeline, kQueryHeap, kFence, kSwapChain };
 
 struct Object {
     explicit Object(Kind k) : kind(k) {}
@@ -74,8 +74,6 @@ struct Device final : Object {
 
     // Shaders find textures and buffers through descriptors, where Metal cannot see them. So everything that is made goes
     // into this set, which keeps it ready for the GPU.
-    void AddToGpu(MTL::Allocation* allocation);
-    void RemoveFromGpu(MTL::Allocation* allocation);
     void Commit(MTL::CommandBuffer* commands);  // hands finished work to the GPU. Nothing else may do that
     NS::SharedPtr<MTL::ResidencySet> resident;
     // Protects the set and the flag. Metal also reads the set whenever work is handed over, on any queue, and crashes
@@ -88,7 +86,7 @@ struct Device final : Object {
 
     // Made when first needed. The flags make that safe when two threads need them at once.
     std::once_flag present_once;
-    NS::SharedPtr<MTL::RenderPipelineState> present_pipeline;
+    NS::SharedPtr<MTL::RenderPipelineState> present_pipelines[2];  // for layers with 8 and with 10 bits for each colour
     const Kernels* GetKernels();  // nullptr when they cannot be made
     std::once_flag kernels_once;
     std::unique_ptr<Kernels> kernels;
@@ -108,11 +106,29 @@ struct Queue final : Object {
     NS::SharedPtr<MTL::Fence> order;  // see command_encoder.cpp
 };
 
-struct Buffer final : Object {
-    static constexpr Kind kKind = Kind::kBuffer;
-    explicit Buffer(Device& d) : Object(kKind), device(d) {}
-    ~Buffer() override { if (metal) device.RemoveFromGpu(metal.get()); }
+// Something that takes memory. Unless it lies in a heap, the device keeps it ready for the GPU as long as there are
+// requests for that. A new object has one.
+struct Memory : Object {
+    Memory(Kind k, Device& d) : Object(k), device(d) {}
+    ~Memory() override;
+    void Keep(MTL::Allocation* own);  // begins with it. Never called for something in a heap
+    void Request(bool resident);      // adds a request or takes one back
     Device& device;
+
+private:
+    NS::SharedPtr<MTL::Allocation> allocation;
+    int64_t requests = 0;  // protected by the device's lock for its set
+};
+
+struct Heap final : Memory {
+    static constexpr Kind kKind = Kind::kHeap;
+    explicit Heap(Device& d) : Memory(kKind, d) {}
+    NS::SharedPtr<MTL::Heap> metal;
+};
+
+struct Buffer final : Memory {
+    static constexpr Kind kKind = Kind::kBuffer;
+    explicit Buffer(Device& d) : Memory(kKind, d) {}
     NS::SharedPtr<MTL::Buffer> metal;
 
     // Metal converts values only in textures. So a view with a format is a texture that lies on a part of the buffer.
@@ -123,11 +139,9 @@ struct Buffer final : Object {
     std::map<std::array<uint64_t, 5>, Values> values;
 };
 
-struct Texture final : Object {
+struct Texture final : Memory {
     static constexpr Kind kKind = Kind::kTexture;
-    explicit Texture(Device& d) : Object(kKind), device(d) {}
-    ~Texture() override { if (metal) device.RemoveFromGpu(metal.get()); }
-    Device& device;
+    explicit Texture(Device& d) : Memory(kKind, d) {}
     NS::SharedPtr<MTL::Texture> metal;
     std::mutex views_mutex;  // protects the views, by first level and number of levels
     std::map<std::pair<uint32_t, uint32_t>, NS::SharedPtr<MTL::Texture>> views;
@@ -159,11 +173,9 @@ struct ComputePipeline final : Object {
 };
 
 // The answers lie in a buffer, 8 bytes for each. See queries.cpp.
-struct QueryHeap final : Object {
+struct QueryHeap final : Memory {
     static constexpr Kind kKind = Kind::kQueryHeap;
-    explicit QueryHeap(Device& d) : Object(kKind), device(d) {}
-    ~QueryHeap() override { if (answers) device.RemoveFromGpu(answers.get()); }
-    Device& device;
+    explicit QueryHeap(Device& d) : Memory(kKind, d) {}
     uint32_t type = 0, count = 0;
     NS::SharedPtr<MTL::Buffer> answers;
 };
@@ -212,7 +224,7 @@ iv_status CreateSwapChain(iv_swapchain_create_params& params);
 iv_status Present(const iv_swapchain_present_params& params);
 
 // layer.mm: the only place that may change a layer.
-void PrepareLayer(CA::MetalLayer* layer, MTL::Device* device, MTL::PixelFormat format);
-void UpdateLayer(CA::MetalLayer* layer, size_t width, size_t height, bool wait_for_display);
+void PrepareLayer(CA::MetalLayer* layer, MTL::Device* device);
+void UpdateLayer(CA::MetalLayer* layer, MTL::PixelFormat format, size_t width, size_t height, bool wait_for_display);
 
 }  // namespace ironveil::metal

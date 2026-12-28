@@ -4,27 +4,30 @@
 
 #include "../common/bridge_object.h"
 #include "../common/com.h"
+#include "gaps.h"
 
 namespace ironveil {
 
 // Finds the buffer behind an address. Direct3D gives vertices, indices and constants only by their address on the GPU,
-// and Metal wants to know the buffer.
+// and Metal wants to know the buffer. Buffers in a heap may overlap. Then any that holds the whole range will do.
 class BufferMap {
 public:
     struct Buffer { iv_object handle; uint64_t size; };
-    struct Place { iv_object handle; uint64_t offset, left; };  // the handle is 0 when no buffer is there
+    struct Place { iv_object handle; uint64_t offset; };  // the handle is 0 when no buffer holds all of the range
     void Add(uint64_t address, Buffer buffer);
-    void Remove(uint64_t address);
-    Place Find(uint64_t address) const;
+    void Remove(uint64_t address, iv_object handle);
+    Place Find(uint64_t address, uint64_t size) const;
 
 private:
     mutable std::shared_mutex mutex_;  // protects the map: any thread makes, releases and uses buffers
-    std::map<uint64_t, Buffer> buffers_;
+    std::multimap<uint64_t, Buffer> buffers_;
+    uint64_t largest_ = 0;  // no buffer was ever larger, so the search can end early
 };
 
 // The GPU as the program sees it. It makes all other objects.
 // Any thread may call it. What changes in it has locks of its own: the private data and the map of buffers.
-class Device final : public ComObject<ID3D12Device, ID3D12Object> {
+class Device final : public DeviceGaps<ComObject<ID3D12Device10, ID3D12Device9, ID3D12Device8, ID3D12Device7, ID3D12Device6, ID3D12Device5, ID3D12Device4, ID3D12Device3, ID3D12Device2, ID3D12Device1,
+                                                ID3D12Device, ID3D12Object>> {
 public:
     // Direct3D 12 has one device for each GPU in a program. Asking again gives the same one. While that device is
     // removed, asking fails until the program has released it everywhere.
@@ -63,10 +66,10 @@ public:
                                            const D3D12_CPU_DESCRIPTOR_HANDLE* from, const UINT* from_sizes, D3D12_DESCRIPTOR_HEAP_TYPE type) override;
     void STDMETHODCALLTYPE CopyDescriptorsSimple(UINT count, D3D12_CPU_DESCRIPTOR_HANDLE to, D3D12_CPU_DESCRIPTOR_HANDLE from, D3D12_DESCRIPTOR_HEAP_TYPE type) override;
 #ifdef _WIN32  // see IRONVEIL_RETURNS_STRUCT
-    D3D12_RESOURCE_ALLOCATION_INFO* STDMETHODCALLTYPE GetResourceAllocationInfo(D3D12_RESOURCE_ALLOCATION_INFO* result, UINT, UINT, const D3D12_RESOURCE_DESC*) override { *result = AllocationInfo(); return result; }
+    D3D12_RESOURCE_ALLOCATION_INFO* STDMETHODCALLTYPE GetResourceAllocationInfo(D3D12_RESOURCE_ALLOCATION_INFO* result, UINT, UINT count, const D3D12_RESOURCE_DESC* descs) override { *result = AllocationInfo(count, descs); return result; }
     D3D12_HEAP_PROPERTIES* STDMETHODCALLTYPE GetCustomHeapProperties(D3D12_HEAP_PROPERTIES* result, UINT, D3D12_HEAP_TYPE) override { *result = CustomHeap(); return result; }
 #else
-    D3D12_RESOURCE_ALLOCATION_INFO STDMETHODCALLTYPE GetResourceAllocationInfo(UINT, UINT, const D3D12_RESOURCE_DESC*) override { return AllocationInfo(); }
+    D3D12_RESOURCE_ALLOCATION_INFO STDMETHODCALLTYPE GetResourceAllocationInfo(UINT, UINT count, const D3D12_RESOURCE_DESC* descs) override { return AllocationInfo(count, descs); }
     D3D12_HEAP_PROPERTIES STDMETHODCALLTYPE GetCustomHeapProperties(UINT, D3D12_HEAP_TYPE) override { return CustomHeap(); }
 #endif
     HRESULT STDMETHODCALLTYPE CreateCommittedResource(const D3D12_HEAP_PROPERTIES* heap, D3D12_HEAP_FLAGS flags, const D3D12_RESOURCE_DESC* desc,
@@ -92,10 +95,16 @@ public:
                                              D3D12_SUBRESOURCE_TILING* tilings) override;
     IRONVEIL_RETURNS_STRUCT(LUID, GetAdapterLuid, luid_)
 
+    // Of the newer versions. Everything else in them is in gaps.h.
+    HRESULT STDMETHODCALLTYPE CreatePipelineLibrary(const void* blob, SIZE_T size, REFIID riid, void** result) override;
+    HRESULT STDMETHODCALLTYPE EnqueueMakeResident(D3D12_RESIDENCY_FLAGS flags, UINT count, ID3D12Pageable* const* objects, ID3D12Fence* fence, UINT64 value) override;
+    HRESULT STDMETHODCALLTYPE CreateCommandList1(UINT node, D3D12_COMMAND_LIST_TYPE type, D3D12_COMMAND_LIST_FLAGS flags, REFIID riid, void** result) override;
+
 private:
     Device(BridgeObject handle, LUID luid) : handle_(std::move(handle)), luid_(luid) {}
     ~Device() override;
-    static D3D12_RESOURCE_ALLOCATION_INFO AllocationInfo();
+    D3D12_RESOURCE_ALLOCATION_INFO AllocationInfo(UINT count, const D3D12_RESOURCE_DESC* descs);
+    HRESULT SetResident(UINT count, ID3D12Pageable* const* objects, bool resident);
     static D3D12_HEAP_PROPERTIES CustomHeap();
 
     BridgeObject handle_;

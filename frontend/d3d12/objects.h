@@ -19,11 +19,32 @@ private:
     std::vector<uint8_t> bytes_;
 };
 
+// Memory in which the program places buffers and textures by itself. They may overlap.
+class Heap final : public DeviceChild<ID3D12Heap, ID3D12Pageable> {
+public:
+    static HRESULT Create(Device& device, const D3D12_HEAP_DESC& desc, Heap** result);
+    iv_object Handle() const { return handle_.Get(); }
+    const D3D12_HEAP_DESC& Desc() const { return desc_; }
+    IRONVEIL_RETURNS_STRUCT(D3D12_HEAP_DESC, GetDesc, desc_)
+
+private:
+    Heap(Device& device, const D3D12_HEAP_DESC& desc, BridgeObject handle) : DeviceChild(device), desc_(desc), handle_(std::move(handle)) {}
+    D3D12_HEAP_DESC desc_;
+    BridgeObject handle_;
+};
+
 // Memory for the GPU: a buffer or a texture.
 class Resource final : public DeviceChild<ID3D12Resource, ID3D12Pageable> {
 public:
-    static HRESULT CreateBuffer(Device& device, const D3D12_RESOURCE_DESC& desc, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state, bool has_clear, Resource** result);
-    static HRESULT CreateTexture(Device& device, D3D12_RESOURCE_DESC desc, Resource** result);
+    struct Place {
+        D3D12_HEAP_TYPE type = D3D12_HEAP_TYPE_DEFAULT;
+        Heap* heap = nullptr;  // nullptr: memory of its own
+        UINT64 offset = 0;
+    };
+    static HRESULT Create(Device& device, const D3D12_RESOURCE_DESC& desc, const Place& place, D3D12_RESOURCE_STATES state, bool has_clear, Resource** result);
+    static HRESULT CreateTexture(Device& device, D3D12_RESOURCE_DESC desc, const Place& place, Resource** result);
+    // How much of a heap it needs, and at which multiples it may start.
+    static HRESULT Measure(Device& device, const D3D12_RESOURCE_DESC& desc, UINT64& size, UINT64& alignment);
     ~Resource() override;
 
     iv_object Handle() const { return handle_.Get(); }
@@ -38,9 +59,11 @@ public:
     HRESULT STDMETHODCALLTYPE GetHeapProperties(D3D12_HEAP_PROPERTIES* properties, D3D12_HEAP_FLAGS* flags) override;
 
 private:
-    Resource(Device& device, const D3D12_RESOURCE_DESC& desc, D3D12_HEAP_TYPE heap) : DeviceChild(device), desc_(desc), heap_(heap) {}
+    static HRESULT CreateBuffer(Device& device, const D3D12_RESOURCE_DESC& desc, const Place& place, D3D12_RESOURCE_STATES state, bool has_clear, Resource** result);
+    Resource(Device& device, const D3D12_RESOURCE_DESC& desc, const Place& place) : DeviceChild(device), desc_(desc), type_(place.type), heap_(place.heap) {}
     D3D12_RESOURCE_DESC desc_;
-    D3D12_HEAP_TYPE heap_;
+    D3D12_HEAP_TYPE type_;
+    ComPtr<Heap> heap_;  // must live longer than the handle
     BridgeObject handle_;
     void* cpu_address_ = nullptr;
     D3D12_GPU_VIRTUAL_ADDRESS gpu_address_ = 0;
@@ -62,6 +85,7 @@ class DescriptorHeap final : public DeviceChild<ID3D12DescriptorHeap, ID3D12Page
 public:
     static HRESULT Create(Device& device, const D3D12_DESCRIPTOR_HEAP_DESC& desc, DescriptorHeap** result);
     const D3D12_DESCRIPTOR_HEAP_DESC& Desc() const { return desc_; }
+    iv_object Handle() const { return buffer_.Get(); }  // 0 when shaders cannot see it
     IRONVEIL_RETURNS_STRUCT(D3D12_DESCRIPTOR_HEAP_DESC, GetDesc, desc_)
     IRONVEIL_RETURNS_STRUCT(D3D12_CPU_DESCRIPTOR_HANDLE, GetCPUDescriptorHandleForHeapStart, D3D12_CPU_DESCRIPTOR_HANDLE{cpu_start_})
     IRONVEIL_RETURNS_STRUCT(D3D12_GPU_DESCRIPTOR_HANDLE, GetGPUDescriptorHandleForHeapStart, D3D12_GPU_DESCRIPTOR_HANDLE{gpu_start_})  // 0 when shaders cannot see it

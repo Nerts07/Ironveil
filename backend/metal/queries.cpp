@@ -21,7 +21,7 @@ iv_status CreateQueryHeap(iv_query_heap_create_params& params) {
     heap->count = params.count;
     heap->answers = Own(device->metal->newBuffer(uint64_t{params.count} * 8, MTL::ResourceStorageModePrivate));
     if (!heap->answers) return IV_ERROR_OUT_OF_MEMORY;
-    device->AddToGpu(heap->answers.get());
+    heap->Keep(heap->answers.get());
     params.heap = ToHandle(heap.release());
     return IV_OK;
 }

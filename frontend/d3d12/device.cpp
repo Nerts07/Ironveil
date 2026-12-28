@@ -51,8 +51,28 @@ Device::~Device() {
 HRESULT Device::SetName(LPCWSTR name) { return DeviceChild<ID3D12Pageable>::SetDebugName(private_, name); }
 
 namespace {
-bool DrawsOrComputes(D3D12_COMMAND_LIST_TYPE type) { return type == D3D12_COMMAND_LIST_TYPE_DIRECT || type == D3D12_COMMAND_LIST_TYPE_COMPUTE; }
-bool IsKnown(D3D12_COMMAND_LIST_TYPE type) { return DrawsOrComputes(type) || type == D3D12_COMMAND_LIST_TYPE_BUNDLE; }
+bool HasQueue(D3D12_COMMAND_LIST_TYPE type) { return type == D3D12_COMMAND_LIST_TYPE_DIRECT || type == D3D12_COMMAND_LIST_TYPE_COMPUTE || type == D3D12_COMMAND_LIST_TYPE_COPY; }
+bool IsKnown(D3D12_COMMAND_LIST_TYPE type) { return HasQueue(type) || type == D3D12_COMMAND_LIST_TYPE_BUNDLE; }
+
+// Newer features come as structs of answers. In each of these, zeros mean that nothing of it is supported. The size is 0
+// for a question that we do not know.
+UINT SizeOfAnswers(D3D12_FEATURE feature) {
+    switch (feature) {
+    case D3D12_FEATURE_D3D12_OPTIONS2: return sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS2);
+    case D3D12_FEATURE_D3D12_OPTIONS3: return sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS3);
+    case D3D12_FEATURE_D3D12_OPTIONS4: return sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS4);
+    case D3D12_FEATURE_D3D12_OPTIONS5: return sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS5);
+    case D3D12_FEATURE_D3D12_OPTIONS6: return sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS6);
+    case D3D12_FEATURE_D3D12_OPTIONS7: return sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS7);
+    case D3D12_FEATURE_D3D12_OPTIONS8: return sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS8);
+    case D3D12_FEATURE_D3D12_OPTIONS9: return sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS9);
+    case D3D12_FEATURE_D3D12_OPTIONS10: return sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS10);
+    case D3D12_FEATURE_D3D12_OPTIONS11: return sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS11);
+    case D3D12_FEATURE_D3D12_OPTIONS12: return sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS12);
+    case D3D12_FEATURE_D3D12_OPTIONS13: return sizeof(D3D12_FEATURE_DATA_D3D12_OPTIONS13);
+    default: return 0;
+    }
+}
 }  // namespace
 
 // ---- What works ----
@@ -84,7 +104,36 @@ HRESULT Device::CheckFeatureSupport(D3D12_FEATURE feature, void* data, UINT size
         root->HighestVersion = std::min(root->HighestVersion, D3D_ROOT_SIGNATURE_VERSION_1_1);
         return S_OK;
     }
+    case D3D12_FEATURE_SHADER_MODEL: {
+        auto* model = static_cast<D3D12_FEATURE_DATA_SHADER_MODEL*>(data);
+        if (size != sizeof *model || model->HighestShaderModel < D3D_SHADER_MODEL_5_1) return E_INVALIDARG;
+        model->HighestShaderModel = std::min(model->HighestShaderModel, D3D_SHADER_MODEL_6_0);
+        return S_OK;
+    }
+    case D3D12_FEATURE_D3D12_OPTIONS: {
+        auto* options = static_cast<D3D12_FEATURE_DATA_D3D12_OPTIONS*>(data);
+        if (size != sizeof *options) return E_INVALIDARG;
+        *options = {};  // not supported, apart from:
+        options->ResourceBindingTier = D3D12_RESOURCE_BINDING_TIER_1;  // the lowest that there is
+        options->ResourceHeapTier = D3D12_RESOURCE_HEAP_TIER_2;        // buffers, textures and targets can share a heap
+        options->MaxGPUVirtualAddressBitsPerResource = 31;             // 2 GB for one resource
+        return S_OK;
+    }
+    case D3D12_FEATURE_D3D12_OPTIONS1: {
+        auto* options = static_cast<D3D12_FEATURE_DATA_D3D12_OPTIONS1*>(data);
+        if (size != sizeof *options) return E_INVALIDARG;
+        *options = {};
+        options->WaveOps = TRUE;
+        // Apple's GPUs always run 32 threads together. Metal does not say how many in all, so this is the least.
+        options->WaveLaneCountMin = options->WaveLaneCountMax = options->TotalLaneCount = 32;
+        return S_OK;
+    }
     default: {
+        if (const UINT known = SizeOfAnswers(feature)) {
+            if (size != known) return E_INVALIDARG;
+            memset(data, 0, size);
+            return S_OK;
+        }
         char what[64];
         snprintf(what, sizeof what, "CheckFeatureSupport for feature %d", static_cast<int>(feature));
         return NotImplemented(what);
@@ -94,7 +143,7 @@ HRESULT Device::CheckFeatureSupport(D3D12_FEATURE feature, void* data, UINT size
 
 HRESULT Device::CreateCommandQueue(const D3D12_COMMAND_QUEUE_DESC* desc, REFIID riid, void** result) {
     if (!desc) return E_INVALIDARG;
-    if (!DrawsOrComputes(desc->Type)) return NotImplemented("a command queue for copies or video");
+    if (!HasQueue(desc->Type)) return NotImplemented("a command queue for video");
     return Guard([&] {
         iv_queue_create_params params = {Handle(), 0};
         if (const iv_status status = iv_call(IV_QUEUE_CREATE, &params); status != IV_OK) return ToHresult(status);
@@ -106,18 +155,24 @@ HRESULT Device::CreateCommandQueue(const D3D12_COMMAND_QUEUE_DESC* desc, REFIID 
 }
 
 HRESULT Device::CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE type, REFIID riid, void** result) {
-    if (!IsKnown(type)) return NotImplemented("a command allocator for copies or video");
+    if (!IsKnown(type)) return NotImplemented("a command allocator for video");
     return Guard([&] { return Hand(new CommandAllocator(*this, type), riid, result); });
 }
 
 HRESULT Device::CreateCommandList(UINT, D3D12_COMMAND_LIST_TYPE type, ID3D12CommandAllocator* allocator, ID3D12PipelineState* pipeline, REFIID riid, void** result) {
-    if (!IsKnown(type)) return NotImplemented("a command list for copies or video");
+    if (!IsKnown(type)) return NotImplemented("a command list for video");
     return Guard([&] {
         ComPtr<CommandList> list;
         list.Attach(new CommandList(*this, type));
         if (const HRESULT hr = list->Reset(allocator, pipeline); FAILED(hr)) return hr;  // a new list is recording
         return Hand(list.Detach(), riid, result);
     });
+}
+
+HRESULT Device::CreateCommandList1(UINT, D3D12_COMMAND_LIST_TYPE type, D3D12_COMMAND_LIST_FLAGS flags, REFIID riid, void** result) {
+    if (flags != D3D12_COMMAND_LIST_FLAG_NONE) return E_INVALIDARG;  // there are none
+    if (!IsKnown(type)) return NotImplemented("a command list for video");
+    return Guard([&] { return Hand(new CommandList(*this, type), riid, result); });  // closed, until Reset gives it an allocator
 }
 
 HRESULT Device::CreateGraphicsPipelineState(const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc, REFIID riid, void** result) {
@@ -170,21 +225,89 @@ HRESULT Device::CreateRootSignature(UINT, const void* blob, SIZE_T size, REFIID 
 
 HRESULT Device::CreateCommittedResource(const D3D12_HEAP_PROPERTIES* heap, D3D12_HEAP_FLAGS flags, const D3D12_RESOURCE_DESC* desc,
                                         D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear, REFIID riid, void** result) {
-    if (!heap || !desc || !desc->Width || !desc->Height || !desc->DepthOrArraySize || !desc->SampleDesc.Count) return E_INVALIDARG;
+    if (!heap || !desc) return E_INVALIDARG;
     if (flags != D3D12_HEAP_FLAG_NONE) return NotImplemented("CreateCommittedResource with heap flags");
     if (heap->Type != D3D12_HEAP_TYPE_DEFAULT && heap->Type != D3D12_HEAP_TYPE_UPLOAD && heap->Type != D3D12_HEAP_TYPE_READBACK) return NotImplemented("a resource in a custom heap");
     return Guard([&] {
         Resource* resource = nullptr;
-        HRESULT hr = S_OK;
-        if (desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) hr = Resource::CreateBuffer(*this, *desc, heap->Type, state, clear != nullptr, &resource);
-        else if (heap->Type != D3D12_HEAP_TYPE_DEFAULT) hr = E_INVALIDARG;  // textures cannot be in memory that the CPU maps
-        else hr = Resource::CreateTexture(*this, *desc, &resource);
+        const HRESULT hr = Resource::Create(*this, *desc, {heap->Type}, state, clear != nullptr, &resource);
         return FAILED(hr) ? hr : Hand(resource, riid, result);
     });
 }
 
+HRESULT Device::CreateHeap(const D3D12_HEAP_DESC* desc, REFIID riid, void** result) {
+    if (!desc) return E_INVALIDARG;
+    return Guard([&] {
+        Heap* heap = nullptr;
+        if (const HRESULT hr = Heap::Create(*this, *desc, &heap); FAILED(hr)) return hr;
+        return Hand(heap, riid, result);
+    });
+}
+
+HRESULT Device::CreatePlacedResource(ID3D12Heap* heap, UINT64 offset, const D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear, REFIID riid, void** result) {
+    auto* place = static_cast<Heap*>(heap);
+    if (!place || !desc) return E_INVALIDARG;
+    return Guard([&] {
+        Resource* resource = nullptr;
+        const HRESULT hr = Resource::Create(*this, *desc, {place->Desc().Properties.Type, place, offset}, state, clear != nullptr, &resource);
+        return FAILED(hr) ? hr : Hand(resource, riid, result);
+    });
+}
+
+// For several resources: the size of a heap in which they lie one after another.
+D3D12_RESOURCE_ALLOCATION_INFO Device::AllocationInfo(UINT count, const D3D12_RESOURCE_DESC* descs) {
+    constexpr D3D12_RESOURCE_ALLOCATION_INFO kFailed = {UINT64_MAX, D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT};  // Direct3D's own sign for it
+    if (!count || !descs) return kFailed;
+    D3D12_RESOURCE_ALLOCATION_INFO all = {0, 1};
+    const HRESULT hr = Guard([&] {
+        for (UINT i = 0; i < count; ++i) {
+            UINT64 size = 0, alignment = 0;
+            if (const HRESULT measured = Resource::Measure(*this, descs[i], size, alignment); FAILED(measured)) return measured;
+            all.SizeInBytes = (all.SizeInBytes + alignment - 1) / alignment * alignment + size;
+            all.Alignment = std::max(all.Alignment, alignment);
+        }
+        return S_OK;
+    });
+    return SUCCEEDED(hr) ? all : kFailed;
+}
+
+// ---- Residency: whether objects are kept ready for the GPU, or may be moved away when memory is short ----
+
+HRESULT Device::SetResident(UINT count, ID3D12Pageable* const* objects, bool resident) {
+    if (!count || !objects) return E_INVALIDARG;
+    return Guard([&] {
+        std::vector<iv_object> handles;
+        for (UINT i = 0; i < count; ++i) {
+            if (!objects[i]) return E_INVALIDARG;
+            ComPtr<ID3D12Resource> resource;
+            ComPtr<ID3D12Heap> heap;
+            ComPtr<ID3D12DescriptorHeap> descriptors;
+            ComPtr<ID3D12QueryHeap> queries;
+            iv_object handle = 0;
+            if (SUCCEEDED(objects[i]->QueryInterface(IID_PPV_ARGS(&resource)))) handle = static_cast<Resource*>(resource.Get())->Handle();
+            else if (SUCCEEDED(objects[i]->QueryInterface(IID_PPV_ARGS(&heap)))) handle = static_cast<Heap*>(heap.Get())->Handle();
+            else if (SUCCEEDED(objects[i]->QueryInterface(IID_PPV_ARGS(&descriptors)))) handle = static_cast<DescriptorHeap*>(descriptors.Get())->Handle();
+            else if (SUCCEEDED(objects[i]->QueryInterface(IID_PPV_ARGS(&queries)))) handle = static_cast<QueryHeap*>(queries.Get())->Handle();
+            if (handle) handles.push_back(handle);  // all others are always there
+        }
+        if (handles.empty()) return S_OK;
+        iv_set_resident_params params = {Handle(), ToAddress(handles.data()), static_cast<uint32_t>(handles.size()), resident};
+        return ToHresult(iv_call(IV_SET_RESIDENT, &params));
+    });
+}
+HRESULT Device::MakeResident(UINT count, ID3D12Pageable* const* objects) { return SetResident(count, objects, true); }
+HRESULT Device::Evict(UINT count, ID3D12Pageable* const* objects) { return SetResident(count, objects, false); }
+
+HRESULT Device::EnqueueMakeResident(D3D12_RESIDENCY_FLAGS flags, UINT count, ID3D12Pageable* const* objects, ID3D12Fence* fence, UINT64 value) {
+    // The flag asks to fail rather than to go over the budget. We never go beyond what Metal gives.
+    if ((flags & ~D3D12_RESIDENCY_FLAG_DENY_OVERBUDGET) || !fence) return E_INVALIDARG;
+    const HRESULT hr = SetResident(count, objects, true);
+    return FAILED(hr) ? hr : fence->Signal(value);
+}
+
 HRESULT Device::CreateFence(UINT64 value, D3D12_FENCE_FLAGS flags, REFIID riid, void** result) {
-    if (flags != D3D12_FENCE_FLAG_NONE) return NotImplemented("a shared fence");
+    // SHARED only allows to share it with other programs later. CreateSharedHandle then says that this is missing.
+    if (flags & ~D3D12_FENCE_FLAG_SHARED) return NotImplemented("a fence for several GPUs");
     return Guard([&] {
         iv_fence_create_params params = {Handle(), value, 0};
         if (const iv_status status = iv_call(IV_FENCE_CREATE, &params); status != IV_OK) return ToHresult(status);
@@ -211,19 +334,12 @@ HRESULT Device::GetDeviceRemovedReason() {
 
 // ---- What does not work yet ----
 
-D3D12_RESOURCE_ALLOCATION_INFO Device::AllocationInfo() {
-    NotImplemented("ID3D12Device::GetResourceAllocationInfo");
-    return {UINT64_MAX, 0};  // Direct3D's own sign for a failure
-}
 D3D12_HEAP_PROPERTIES Device::CustomHeap() { NotImplemented("ID3D12Device::GetCustomHeapProperties"); return {}; }
-HRESULT Device::CreateHeap(const D3D12_HEAP_DESC*, REFIID, void**) { return NotImplemented("ID3D12Device::CreateHeap"); }
-HRESULT Device::CreatePlacedResource(ID3D12Heap*, UINT64, const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**) { return NotImplemented("ID3D12Device::CreatePlacedResource"); }
 HRESULT Device::CreateReservedResource(const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**) { return NotImplemented("ID3D12Device::CreateReservedResource"); }
 HRESULT Device::CreateSharedHandle(ID3D12DeviceChild*, const SECURITY_ATTRIBUTES*, DWORD, LPCWSTR, HANDLE*) { return NotImplemented("ID3D12Device::CreateSharedHandle"); }
 HRESULT Device::OpenSharedHandle(HANDLE, REFIID, void**) { return NotImplemented("ID3D12Device::OpenSharedHandle"); }
 HRESULT Device::OpenSharedHandleByName(LPCWSTR, DWORD, HANDLE*) { return NotImplemented("ID3D12Device::OpenSharedHandleByName"); }
-HRESULT Device::MakeResident(UINT, ID3D12Pageable* const*) { return NotImplemented("ID3D12Device::MakeResident"); }
-HRESULT Device::Evict(UINT, ID3D12Pageable* const*) { return NotImplemented("ID3D12Device::Evict"); }
+HRESULT Device::CreatePipelineLibrary(const void*, SIZE_T, REFIID, void**) { return NotImplemented("ID3D12Device1::CreatePipelineLibrary"); }
 HRESULT Device::SetStablePowerState(BOOL) { return NotImplemented("ID3D12Device::SetStablePowerState"); }
 void Device::GetResourceTiling(ID3D12Resource*, UINT*, D3D12_PACKED_MIP_INFO*, D3D12_TILE_SHAPE*, UINT*, UINT, D3D12_SUBRESOURCE_TILING*) { NotImplemented("ID3D12Device::GetResourceTiling"); }
 

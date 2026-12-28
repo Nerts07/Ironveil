@@ -14,9 +14,11 @@ namespace ironveil {
 // A bundle is a small list that a direct list plays, as often as it wants. It goes on with what the direct list has set,
 // such as the target and the arguments of the shaders. So a bundle does not record commands for the GPU: it keeps the
 // calls of the program, and ExecuteBundle repeats them on the direct list.
-class CommandList final : public DeviceChild<ID3D12GraphicsCommandList, ID3D12CommandList> {
+class CommandList final
+    : public CommandListGaps<DeviceChild<ID3D12GraphicsCommandList8, ID3D12GraphicsCommandList7, ID3D12GraphicsCommandList6, ID3D12GraphicsCommandList5, ID3D12GraphicsCommandList4, ID3D12GraphicsCommandList3,
+                                         ID3D12GraphicsCommandList2, ID3D12GraphicsCommandList1, ID3D12GraphicsCommandList, ID3D12CommandList>> {
 public:
-    CommandList(Device& device, D3D12_COMMAND_LIST_TYPE type) : DeviceChild(device), type_(type) {}
+    CommandList(Device& device, D3D12_COMMAND_LIST_TYPE type) : CommandListGaps(device), type_(type) {}
     ~CommandList() override {
         if (stream_ && recording_) allocator_->End();
     }
@@ -41,6 +43,7 @@ public:
     void STDMETHODCALLTYPE RSSetScissorRects(UINT count, const D3D12_RECT* rects) override;
     void STDMETHODCALLTYPE OMSetBlendFactor(const FLOAT* factor) override;
     void STDMETHODCALLTYPE OMSetStencilRef(UINT) override {}  // only stencil tests use it, and pipelines with those are refused
+    void STDMETHODCALLTYPE OMSetFrontAndBackStencilRef(UINT, UINT) override {}
     void STDMETHODCALLTYPE SetPipelineState(ID3D12PipelineState* pipeline) override;
     void STDMETHODCALLTYPE ResourceBarrier(UINT count, const D3D12_RESOURCE_BARRIER* barriers) override;
     void STDMETHODCALLTYPE ExecuteBundle(ID3D12GraphicsCommandList* list) override;
@@ -86,7 +89,7 @@ private:
     template <typename Command>
     void Record(iv_command_type type, Command command);
     void Fail(HRESULT error, const char* why);  // the program made a mistake
-    void Missing(const char* what);             // we cannot do this yet
+    void Missing(const char* what) override;    // we cannot do this yet
     bool Finished() const { return !recording_ && stream_ && SUCCEEDED(error_) && generation_ == allocator_->Generation(); }
     // In a bundle, keeps a call for later and returns true. The caller then has nothing more to do.
     template <typename Call>

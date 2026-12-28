@@ -18,6 +18,7 @@ MTL::PixelFormat ToMetalFormat(uint32_t dxgi_format) {
     switch (dxgi_format) {
     case 2: return MTL::PixelFormatRGBA32Float;    // DXGI_FORMAT_R32G32B32A32_FLOAT
     case 10: return MTL::PixelFormatRGBA16Float;   // DXGI_FORMAT_R16G16B16A16_FLOAT
+    case 24: return MTL::PixelFormatRGB10A2Unorm;  // DXGI_FORMAT_R10G10B10A2_UNORM
     case 28: return MTL::PixelFormatRGBA8Unorm;    // DXGI_FORMAT_R8G8B8A8_UNORM
     case 40: return MTL::PixelFormatDepth32Float;  // DXGI_FORMAT_D32_FLOAT
     case 41: return MTL::PixelFormatR32Float;      // DXGI_FORMAT_R32_FLOAT
@@ -48,15 +49,40 @@ void Watch(Device& device, MTL::CommandBuffer* commands) {
     });
 }
 
-void Device::AddToGpu(MTL::Allocation* allocation) {
-    const std::lock_guard lock(resident_mutex);
-    resident->addAllocation(allocation);
-    resident_changed = true;
+namespace {
+// Bytes that are not kept ready for the GPU. Metal counts all memory of the program in one number, for all devices.
+std::atomic<uint64_t> moved_away = 0;
+}  // namespace
+
+void Memory::Keep(MTL::Allocation* own) {
+    const std::lock_guard lock(device.resident_mutex);
+    allocation = NS::RetainPtr(own);
+    requests = 1;
+    device.resident->addAllocation(own);
+    device.resident_changed = true;
 }
-void Device::RemoveFromGpu(MTL::Allocation* allocation) {
-    const std::lock_guard lock(resident_mutex);
-    resident->removeAllocation(allocation);
-    resident_changed = true;
+void Memory::Request(bool resident) {
+    const std::lock_guard lock(device.resident_mutex);
+    if (!allocation || (!resident && !requests)) return;
+    const bool before = requests > 0;
+    requests += resident ? 1 : -1;
+    const bool after = requests > 0;
+    if (before == after) return;
+    if (after) device.resident->addAllocation(allocation.get());
+    else device.resident->removeAllocation(allocation.get());
+    device.resident_changed = true;
+    if (after) moved_away -= allocation->allocatedSize();
+    else moved_away += allocation->allocatedSize();
+}
+Memory::~Memory() {
+    if (!allocation) return;
+    const std::lock_guard lock(device.resident_mutex);
+    if (requests) {
+        device.resident->removeAllocation(allocation.get());
+        device.resident_changed = true;
+    } else {
+        moved_away -= allocation->allocatedSize();
+    }
 }
 void Device::Commit(MTL::CommandBuffer* commands) {
     const std::lock_guard lock(resident_mutex);
@@ -166,24 +192,52 @@ iv_status WithFence(const Params& params, Encode encode) {
     return IV_OK;
 }
 
-iv_status CreateBuffer(iv_buffer_create_params& params) {
+iv_status CreateHeap(iv_heap_create_params& params) {
     auto* device = Get<Device>(params.device);
     if (!device || !params.size) return IV_ERROR_INVALID;
+    const auto descriptor = Own(MTL::HeapDescriptor::alloc()->init());
+    descriptor->setType(MTL::HeapTypePlacement);  // the program decides where everything goes
+    descriptor->setSize(params.size);
+    descriptor->setStorageMode(params.memory == IV_MEMORY_SHARED ? MTL::StorageModeShared : MTL::StorageModePrivate);
+    auto heap = std::make_unique<Heap>(*device);
+    heap->metal = Own(device->metal->newHeap(descriptor.get()));
+    if (!heap->metal) return IV_ERROR_OUT_OF_MEMORY;
+    heap->Keep(heap->metal.get());
+    params.heap = ToHandle(heap.release());
+    return IV_OK;
+}
+
+// Metal ends the program when a place in a heap is wrong, so look first.
+bool FitsHeap(const Heap& heap, uint64_t offset, MTL::SizeAndAlign needed) {
+    return !(offset % needed.align) && offset <= heap.metal->size() && needed.size <= heap.metal->size() - offset;
+}
+
+iv_status CreateBuffer(iv_buffer_create_params& params) {
+    auto* device = Get<Device>(params.device);
+    const auto* heap = Get<Heap>(params.heap);
+    if (!device || !params.size || (params.heap && !heap)) return IV_ERROR_INVALID;
     auto buffer = std::make_unique<Buffer>(*device);
     const bool shared = params.memory == IV_MEMORY_SHARED;
-    buffer->metal = Own(device->metal->newBuffer(params.size, shared ? MTL::ResourceStorageModeShared : MTL::ResourceStorageModePrivate));
+    const MTL::ResourceOptions options = shared ? MTL::ResourceStorageModeShared : MTL::ResourceStorageModePrivate;
+    if (heap) {
+        if ((heap->metal->storageMode() == MTL::StorageModeShared) != shared || !FitsHeap(*heap, params.heap_offset, device->metal->heapBufferSizeAndAlign(params.size, options))) return IV_ERROR_INVALID;
+        buffer->metal = Own(heap->metal->newBuffer(params.size, options, params.heap_offset));
+    } else {
+        buffer->metal = Own(device->metal->newBuffer(params.size, options));
+    }
     if (!buffer->metal) return IV_ERROR_OUT_OF_MEMORY;
     // Direct3D promises 64 KB, but only constant buffers depend on it, and they need 256 bytes. Metal gives that today
     // without promising it, so make sure.
     if (buffer->metal->gpuAddress() % 256) return IV_ERROR_FAILED;
-    device->AddToGpu(buffer->metal.get());
+    if (!heap) buffer->Keep(buffer->metal.get());
     params.cpu_address = shared ? reinterpret_cast<iv_address>(buffer->metal->contents()) : 0;
     params.gpu_address = buffer->metal->gpuAddress();
     params.buffer = ToHandle(buffer.release());
     return IV_OK;
 }
 
-iv_status CreateTexture(iv_texture_create_params& params) {
+// Checks a wish for a texture and turns it into Metal's words. The result belongs to the pool of this call.
+iv_status Describe(const iv_texture_create_params& params, MTL::TextureDescriptor*& descriptor) {
     auto* device = Get<Device>(params.device);
     if (!device || !params.width || !params.height || params.width > 16384 || params.height > 16384) return IV_ERROR_INVALID;
     const MTL::PixelFormat format = ToMetalFormat(params.format);
@@ -191,7 +245,7 @@ iv_status CreateTexture(iv_texture_create_params& params) {
     const uint32_t largest = std::max(params.width, params.height);
     if (!params.levels || params.levels > static_cast<uint32_t>(std::bit_width(largest)) || IsDepth(format) != !!(params.usage & IV_TEXTURE_DEPTH)) return IV_ERROR_INVALID;
     if (BlockSize(format) != 1 && (params.usage != IV_TEXTURE_SHADER || !device->metal->supportsBCTextureCompression())) return IV_ERROR_UNSUPPORTED;
-    auto* descriptor = MTL::TextureDescriptor::texture2DDescriptor(format, params.width, params.height, false);
+    descriptor = MTL::TextureDescriptor::texture2DDescriptor(format, params.width, params.height, false);
     descriptor->setMipmapLevelCount(params.levels);
     descriptor->setStorageMode(MTL::StorageModePrivate);
     MTL::TextureUsage usage = MTL::TextureUsageUnknown;
@@ -200,11 +254,56 @@ iv_status CreateTexture(iv_texture_create_params& params) {
     if (params.usage & IV_TEXTURE_WRITE) usage |= MTL::TextureUsageShaderWrite;
     if (params.usage & IV_TEXTURE_WRITE && KindOf(format) != ValueKind::kFloat) usage |= MTL::TextureUsageShaderAtomic;
     descriptor->setUsage(usage);
-    auto texture = std::make_unique<Texture>(*device);
-    texture->metal = Own(device->metal->newTexture(descriptor));
+    return IV_OK;
+}
+
+iv_status CreateTexture(iv_texture_create_params& params) {
+    MTL::TextureDescriptor* descriptor = nullptr;
+    if (const iv_status status = Describe(params, descriptor); status != IV_OK) return status;
+    auto& device = *Get<Device>(params.device);
+    const auto* heap = Get<Heap>(params.heap);
+    if (params.heap && !heap) return IV_ERROR_INVALID;
+    auto texture = std::make_unique<Texture>(device);
+    if (heap) {
+        if (heap->metal->storageMode() != MTL::StorageModePrivate || !FitsHeap(*heap, params.heap_offset, device.metal->heapTextureSizeAndAlign(descriptor))) return IV_ERROR_INVALID;
+        texture->metal = Own(heap->metal->newTexture(descriptor, params.heap_offset));
+    } else {
+        texture->metal = Own(device.metal->newTexture(descriptor));
+    }
     if (!texture->metal) return IV_ERROR_OUT_OF_MEMORY;
-    device->AddToGpu(texture->metal.get());
+    if (!heap) texture->Keep(texture->metal.get());
     params.texture = ToHandle(texture.release());
+    return IV_OK;
+}
+
+iv_status TextureSize(iv_texture_size_params& params) {
+    MTL::TextureDescriptor* descriptor = nullptr;
+    if (const iv_status status = Describe(params.texture, descriptor); status != IV_OK) return status;
+    const MTL::SizeAndAlign needed = Get<Device>(params.texture.device)->metal->heapTextureSizeAndAlign(descriptor);
+    params.size = needed.size;
+    params.alignment = needed.align;
+    return IV_OK;
+}
+
+iv_status SetResident(const iv_set_resident_params& params) {
+    const auto* objects = reinterpret_cast<const iv_object*>(params.objects);
+    for (uint32_t i = 0; i < params.count; ++i) {
+        Memory* memory = Get<Heap>(objects[i]);
+        if (!memory) memory = Get<Buffer>(objects[i]);
+        if (!memory) memory = Get<Texture>(objects[i]);
+        if (!memory) memory = Get<QueryHeap>(objects[i]);
+        if (!memory) return IV_ERROR_INVALID;
+        memory->Request(params.resident != 0);
+    }
+    return IV_OK;
+}
+
+iv_status DeviceMemory(iv_device_memory_params& params) {
+    auto* device = Get<Device>(params.device);
+    if (!device) return IV_ERROR_INVALID;
+    params.budget = device->metal->recommendedMaxWorkingSetSize();
+    const uint64_t all = device->metal->currentAllocatedSize(), away = moved_away;
+    params.usage = all - std::min(all, away);
     return IV_OK;
 }
 
@@ -383,6 +482,10 @@ iv_status Choose(uint32_t function, void* params) {
     case IV_BUFFER_VIEW_CREATE: return With<iv_buffer_view_create_params>(params, CreateBufferView);
     case IV_QUERY_HEAP_CREATE: return With<iv_query_heap_create_params>(params, CreateQueryHeap);
     case IV_DEVICE_CLOCK: return With<iv_device_clock_params>(params, DeviceClock);
+    case IV_DEVICE_MEMORY: return With<iv_device_memory_params>(params, DeviceMemory);
+    case IV_HEAP_CREATE: return With<iv_heap_create_params>(params, CreateHeap);
+    case IV_TEXTURE_SIZE: return With<iv_texture_size_params>(params, TextureSize);
+    case IV_SET_RESIDENT: return With<iv_set_resident_params>(params, SetResident);
     default: return IV_ERROR_INVALID;
     }
 }

@@ -13,7 +13,12 @@ vertex Corner present_vertex(uint id [[vertex_id]]) {
     return {float4(place * float2(2, -2) + float2(-1, 1), 0, 1), place};
 }
 
-fragment float4 present_fragment(Corner corner [[stage_in]], texture2d<float> picture [[texture(0)]]) {
+fragment float4 present_fragment(Corner corner [[stage_in]], texture2d<float> picture [[texture(0)]], constant uint& is_light [[buffer(0)]]) {
     constexpr sampler smooth(filter::linear, address::clamp_to_edge);
-    return float4(picture.sample(smooth, corner.place).rgb, 1);
+    float3 color = picture.sample(smooth, corner.place).rgb;
+    if (is_light) {  // 1 is the brightest white. The layer expects sRGB, whose steps are finer in the dark
+        color = saturate(color);
+        color = select(1.055 * pow(color, 1 / 2.4) - 0.055, color * 12.92, color <= 0.0031308);
+    }
+    return float4(color, 1);
 }

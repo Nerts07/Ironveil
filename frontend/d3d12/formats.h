@@ -27,7 +27,8 @@ inline Format FormatOf(DXGI_FORMAT format) {
     case DXGI_FORMAT_R32G32B32A32_FLOAT: return {16, kTexture | kWrite | kValues | kVertex};
     case DXGI_FORMAT_R32G32B32_FLOAT: return {12, kVertex};
     case DXGI_FORMAT_R32G32_FLOAT: return {8, kVertex};
-    case DXGI_FORMAT_R16G16B16A16_FLOAT: return {8, kTexture | kWrite | kValues};
+    case DXGI_FORMAT_R16G16B16A16_FLOAT: return {8, kTexture | kWrite | kTarget | kValues};
+    case DXGI_FORMAT_R10G10B10A2_UNORM: return {4, kTexture | kTarget};
     case DXGI_FORMAT_R8G8B8A8_UNORM: return {4, kTexture | kWrite | kTarget | kValues | kVertex};
     case DXGI_FORMAT_R32_FLOAT:
     case DXGI_FORMAT_R32_UINT:

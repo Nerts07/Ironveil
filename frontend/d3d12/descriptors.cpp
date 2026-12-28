@@ -100,7 +100,7 @@ void Device::CreateConstantBufferView(const D3D12_CONSTANT_BUFFER_VIEW_DESC* des
     if (!desc || !desc->BufferLocation) return;
     constexpr UINT kAlignment = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
     if (desc->BufferLocation % kAlignment || desc->SizeInBytes % kAlignment || desc->SizeInBytes > D3D12_REQ_CONSTANT_BUFFER_ELEMENT_COUNT * 16 ||
-        Buffers().Find(desc->BufferLocation).left < desc->SizeInBytes)
+        !Buffers().Find(desc->BufferLocation, desc->SizeInBytes).handle)
         return Log(LogLevel::kError, "CreateConstantBufferView with a wrong address or size");
     descriptor = {desc->BufferLocation, 0, desc->SizeInBytes};
 }

@@ -9,7 +9,7 @@
 #define WIDL_EXPLICIT_AGGREGATE_RETURNS  // GCC and MSVC return small structs differently; this picks the MSVC way
 #include <windows.h>
 #include <d3d12.h>
-#include <dxgi1_4.h>
+#include <dxgi1_6.h>
 #include <wrl/client.h>
 #else
 #include "common/windows_api.h"

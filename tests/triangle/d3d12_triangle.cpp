@@ -1,10 +1,11 @@
 // Draws a triangle with nothing but Direct3D 12 and DXGI calls, as a small Windows game would.
 // The same source is built for the Mac, where Ironveil answers the calls, and for Windows.
 //
-// Usage: d3d12_triangle [--shaders FOLDER] [--frames N | --seconds N] [--resize] [--no-vsync] [--save FILE.bmp]
+// Usage: d3d12_triangle [--shaders FOLDER] [--frames N | --seconds N] [--resize] [--no-vsync] [--save FILE.bmp] [--format fine|light]
 //   --shaders   where triangle.vertex.dxil and triangle.pixel.dxil are
 //   --resize    make the window larger after 30 frames and check the picture again
 //   --save      write the first checked picture to a file
+//   --format    use back buffers with 10 bits for each colour, or with amounts of light. Then only the window can be checked
 #include "platform.h"
 
 #include <climits>
@@ -23,7 +24,7 @@ using Microsoft::WRL::ComPtr;
 namespace {
 
 constexpr UINT kBuffers = 2;
-constexpr DXGI_FORMAT kFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+constexpr DXGI_FORMAT kNormal = DXGI_FORMAT_R8G8B8A8_UNORM;
 
 struct Options {
 #ifdef TRIANGLE_DXIL_FOLDER
@@ -36,6 +37,7 @@ struct Options {
     bool resize = false;
     bool vsync = true;
     const char* save = nullptr;
+    DXGI_FORMAT format = kNormal;
 };
 
 Options ParseOptions(int argc, char** argv) {
@@ -48,6 +50,7 @@ Options ParseOptions(int argc, char** argv) {
         else if (!strcmp(argv[i], "--resize")) options.resize = true;
         else if (!strcmp(argv[i], "--no-vsync")) options.vsync = false;
         else if (!strcmp(argv[i], "--save") && more) options.save = argv[++i];
+        else if (!strcmp(argv[i], "--format") && more) options.format = !strcmp(argv[++i], "light") ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R10G10B10A2_UNORM;
         else Fail((std::string("unknown option ") + argv[i]).c_str(), E_INVALIDARG);
     }
     return options;
@@ -79,7 +82,7 @@ int main(int argc, char** argv) {
     DXGI_SWAP_CHAIN_DESC1 swapchain_desc = {};
     swapchain_desc.Width = width;
     swapchain_desc.Height = height;
-    swapchain_desc.Format = kFormat;
+    swapchain_desc.Format = options.format;
     swapchain_desc.SampleDesc.Count = 1;
     swapchain_desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     swapchain_desc.BufferCount = kBuffers;
@@ -131,7 +134,7 @@ int main(int argc, char** argv) {
     pipeline_desc.RasterizerState.DepthClipEnable = TRUE;
     pipeline_desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pipeline_desc.NumRenderTargets = 1;
-    pipeline_desc.RTVFormats[0] = kFormat;
+    pipeline_desc.RTVFormats[0] = options.format;
     pipeline_desc.SampleDesc.Count = 1;
     ComPtr<ID3D12PipelineState> pipeline;
     CHECK(device->CreateGraphicsPipelineState(&pipeline_desc, IID_PPV_ARGS(&pipeline)));
@@ -196,12 +199,12 @@ int main(int argc, char** argv) {
         list->DrawInstanced(3, 1, 0, 0);
 
         // Now and then, also copy the picture to memory that the CPU can read.
-        const bool check = test && (frame == 5 || frame == resized_at + 10);
+        const bool check = test && options.format == kNormal && (frame == 5 || frame == resized_at + 10);
         ComPtr<ID3D12Resource> readback;
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT place = {};
         D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_RENDER_TARGET;
         if (check) {
-            place.Footprint.Format = kFormat;
+            place.Footprint.Format = kNormal;
             place.Footprint.Width = width;
             place.Footprint.Height = height;
             place.Footprint.Depth = 1;
@@ -253,7 +256,7 @@ int main(int argc, char** argv) {
     wait_for(signal());
     CHECK(device->GetDeviceRemovedReason());
     const double seconds = platform::Seconds() - start;
-    const int wanted_checks = options.resize ? 2 : 1;
+    const int wanted_checks = options.format != kNormal ? 0 : options.resize ? 2 : 1;
     if (test && checked < wanted_checks) Fail("the program ended before the picture was checked", E_FAIL);
     if (options.frames && frame < options.frames) Fail("the window was closed before the test ended", E_FAIL);
     printf("frames=%d seconds=%.2f fps=%.1f\n%s\n", frame, seconds, frame / seconds, good ? "DONE" : "FAILED");

@@ -864,6 +864,55 @@ void TestTargetLevels(Lab& lab, Painter& paint) {
     Expect(same, "and its second level stays as it was");
 }
 
+// Pictures with more than 8 bits for each colour. Shaders read back what was drawn, cleared and mixed.
+void TestTargetFormats(Lab& lab, Painter& paint) {
+    const auto colors = lab.Buffer(kWidth * kHeight * 16);
+    const auto add = [](auto& d) { d.BlendState.RenderTarget[0] = {TRUE, FALSE, D3D12_BLEND_ONE, D3D12_BLEND_ONE, D3D12_BLEND_OP_ADD, D3D12_BLEND_ONE, D3D12_BLEND_ONE, D3D12_BLEND_OP_ADD, D3D12_LOGIC_OP_NOOP, D3D12_COLOR_WRITE_ENABLE_ALL}; };
+    const struct { DXGI_FORMAT format; const char* name; double most, step; } formats[] = {{DXGI_FORMAT_R10G10B10A2_UNORM, "10 bits", 1, 1.0 / 1023}, {DXGI_FORMAT_R16G16B16A16_FLOAT, "16 bits, also beyond 1", 100, 1.0 / 1024}};
+    for (const auto& [format, name, most, step] : formats) {
+        auto desc = TargetDesc();
+        desc.Format = format;
+        const auto target = Make(lab.device, D3D12_HEAP_TYPE_DEFAULT, desc, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+        ComPtr<ID3D12DescriptorHeap> heap;
+        Need(lab.device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap)), "CreateDescriptorHeap");
+        const auto view = heap->GetCPUDescriptorHandleForHeapStart();
+        lab.device->CreateRenderTargetView(target.Get(), nullptr, view);
+        ComPtr<ID3D12PipelineState> plain, adding;
+        Need(paint.stage.MakePipeline("rect_vs", "packed_ps", [&, format = format](auto& d) { d.RTVFormats[0] = format; }, plain), "a pipeline for another format");
+        Need(paint.stage.MakePipeline("rect_vs", "packed_ps", [&, format = format](auto& d) { d.RTVFormats[0] = format; add(d); }, adding), "a pipeline for another format that mixes");
+        const UINT views = lab.Take(8);
+        lab.ReadTexture(views, target.Get());
+        lab.WriteItems(views + 4, colors.Get(), 16, 0, kWidth * kHeight);
+        const float background[4] = {0.3f, 0.6f, 0.9f, 1};
+        lab.Do([&] {
+            lab.list->ClearRenderTargetView(view, background, 0, nullptr);
+            lab.list->ClearDepthStencilView(paint.stage.depth_view, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
+            paint.Start("packed_ps", 0, Pack({200, 101, 50, 255}));
+            lab.list->OMSetRenderTargets(1, &view, FALSE, &paint.stage.depth_view);
+            lab.list->SetPipelineState(plain.Get());
+            paint.stage.Draw(17);
+            lab.list->SetPipelineState(adding.Get());
+            paint.stage.Draw(18, 0.5f, 1);
+            paint.stage.Draw(18, 0.5f, 1);
+            lab.Transition(target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kRead);
+            lab.Dispatch("load_cs", {.numbers = {kWidth, kHeight, 0}, .reads = views, .writes = views + 4}, kWidth / 8, kHeight / 8);
+            lab.Transition(target.Get(), kRead, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        });
+        const auto got = lab.Get<float>(colors.Get(), size_t{kWidth} * kHeight * 4);
+        const auto at = [&](uint32_t square) { return &got[((square / 16 * 20 + 7) * kWidth + square % 16 * 20 + 7) * 4]; };
+        const double source[3] = {200 / 255.0, 101 / 255.0, 50 / 255.0};
+        double worst = 0;
+        for (size_t c = 0; c < 3; ++c) {
+            worst = std::max(worst, std::abs(at(0)[c] - static_cast<double>(background[c])));
+            worst = std::max(worst, std::abs(at(17)[c] - source[c]));
+            worst = std::max(worst, std::abs(at(18)[c] - std::min(static_cast<double>(background[c]) + 2 * source[c], most)));
+        }
+        if (worst > 2 * step) printf("  off by %f\n", worst);
+        Expect(worst <= 2 * step, std::string("a target with ") + name + ", drawn, cleared and mixed");
+    }
+}
+
 // ---- Mistakes, and what is still missing ----
 
 void TestMistakes(Lab& lab, Painter& paint) {
@@ -989,6 +1038,7 @@ int main() {
         TestCompressed(*lab);
         TestDepthTextures(*lab, *paint);
         TestTargetLevels(*lab, *paint);
+        TestTargetFormats(*lab, *paint);
         TestMistakes(*lab, *paint);  // last, because other engines do not get over them
     }
     setup.Finish();

@@ -1,4 +1,5 @@
 #pragma once
+#include "../common/bridge_object.h"
 #include "../common/com.h"
 
 namespace ironveil {
@@ -16,7 +17,7 @@ private:
 };
 
 // Finds the GPU and makes swap chains. Any thread may call it.
-class Factory final : public DxgiObject<IDXGIFactory4, IDXGIFactory3, IDXGIFactory2, IDXGIFactory1, IDXGIFactory> {
+class Factory final : public DxgiObject<IDXGIFactory6, IDXGIFactory5, IDXGIFactory4, IDXGIFactory3, IDXGIFactory2, IDXGIFactory1, IDXGIFactory> {
 public:
     explicit Factory(UINT flags) : flags_(flags) {}
 
@@ -46,27 +47,41 @@ public:
     UINT STDMETHODCALLTYPE GetCreationFlags() override { return flags_; }
     HRESULT STDMETHODCALLTYPE EnumAdapterByLuid(LUID luid, REFIID riid, void** adapter) override;
     HRESULT STDMETHODCALLTYPE EnumWarpAdapter(REFIID, void**) override { return NotImplemented("IDXGIFactory4::EnumWarpAdapter"); }
+    HRESULT STDMETHODCALLTYPE CheckFeatureSupport(DXGI_FEATURE feature, void* data, UINT size) override;
+    HRESULT STDMETHODCALLTYPE EnumAdapterByGpuPreference(UINT index, DXGI_GPU_PREFERENCE preference, REFIID riid, void** adapter) override;
 
 private:
     const UINT flags_;
     std::atomic<HWND> window_{};
 };
 
-// Describes the GPU. It never changes.
-class Adapter final : public DxgiObject<IDXGIAdapter1, IDXGIAdapter> {
+// Describes the GPU and says how much memory is in use. It never changes.
+class Adapter final : public DxgiObject<IDXGIAdapter3, IDXGIAdapter2, IDXGIAdapter1, IDXGIAdapter> {
 public:
     static HRESULT Create(Factory& factory, Adapter** result);
     const DXGI_ADAPTER_DESC1& Desc() const { return desc_; }
 
     HRESULT STDMETHODCALLTYPE GetParent(REFIID riid, void** parent) override { return factory_->QueryInterface(riid, parent); }
-    HRESULT STDMETHODCALLTYPE EnumOutputs(UINT, IDXGIOutput**) override { return NotImplemented("IDXGIAdapter::EnumOutputs"); }
+#ifdef _WIN32
+    HRESULT STDMETHODCALLTYPE EnumOutputs(UINT index, IDXGIOutput** output) override;  // in output.cpp
+#else
+    HRESULT STDMETHODCALLTYPE EnumOutputs(UINT, IDXGIOutput**) override { return NotImplemented("IDXGIAdapter::EnumOutputs outside of Windows"); }
+#endif
     HRESULT STDMETHODCALLTYPE GetDesc(DXGI_ADAPTER_DESC* desc) override;
     HRESULT STDMETHODCALLTYPE CheckInterfaceSupport(REFGUID, LARGE_INTEGER*) override { return NotImplemented("IDXGIAdapter::CheckInterfaceSupport"); }
     HRESULT STDMETHODCALLTYPE GetDesc1(DXGI_ADAPTER_DESC1* desc) override;
+    HRESULT STDMETHODCALLTYPE GetDesc2(DXGI_ADAPTER_DESC2* desc) override;
+    HRESULT STDMETHODCALLTYPE RegisterHardwareContentProtectionTeardownStatusEvent(HANDLE, DWORD*) override { return NotImplemented("IDXGIAdapter3::RegisterHardwareContentProtectionTeardownStatusEvent"); }
+    void STDMETHODCALLTYPE UnregisterHardwareContentProtectionTeardownStatus(DWORD) override { NotImplemented("IDXGIAdapter3::UnregisterHardwareContentProtectionTeardownStatus"); }
+    HRESULT STDMETHODCALLTYPE QueryVideoMemoryInfo(UINT node, DXGI_MEMORY_SEGMENT_GROUP group, DXGI_QUERY_VIDEO_MEMORY_INFO* info) override;
+    HRESULT STDMETHODCALLTYPE SetVideoMemoryReservation(UINT, DXGI_MEMORY_SEGMENT_GROUP, UINT64) override { return NotImplemented("IDXGIAdapter3::SetVideoMemoryReservation"); }
+    HRESULT STDMETHODCALLTYPE RegisterVideoMemoryBudgetChangeNotificationEvent(HANDLE, DWORD*) override { return NotImplemented("IDXGIAdapter3::RegisterVideoMemoryBudgetChangeNotificationEvent"); }
+    void STDMETHODCALLTYPE UnregisterVideoMemoryBudgetChangeNotification(DWORD) override { NotImplemented("IDXGIAdapter3::UnregisterVideoMemoryBudgetChangeNotification"); }
 
 private:
-    explicit Adapter(Factory& factory) : factory_(&factory) {}
+    Adapter(Factory& factory, BridgeObject device) : factory_(&factory), device_(std::move(device)) {}
     ComPtr<Factory> factory_;
+    BridgeObject device_;  // a device of its own, only to ask it questions
     DXGI_ADAPTER_DESC1 desc_ = {};
 };
 

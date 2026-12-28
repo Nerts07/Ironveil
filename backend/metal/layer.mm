@@ -22,11 +22,10 @@ void Commit(Change change) {
 
 }  // namespace
 
-void PrepareLayer(CA::MetalLayer* layer, MTL::Device* device, MTL::PixelFormat format) {
+void PrepareLayer(CA::MetalLayer* layer, MTL::Device* device) {
     CAMetalLayer* target = (__bridge CAMetalLayer*)layer;
     Commit([&] {
         target.device = (__bridge id<MTLDevice>)device;
-        target.pixelFormat = static_cast<MTLPixelFormat>(format);
         target.framebufferOnly = YES;
         // Direct3D programs give plain sRGB colours. Without this, wide-colour displays show them too bright.
         CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -35,13 +34,14 @@ void PrepareLayer(CA::MetalLayer* layer, MTL::Device* device, MTL::PixelFormat f
     });
 }
 
-void UpdateLayer(CA::MetalLayer* layer, size_t width, size_t height, bool wait_for_display) {
+void UpdateLayer(CA::MetalLayer* layer, MTL::PixelFormat format, size_t width, size_t height, bool wait_for_display) {
     CAMetalLayer* target = (__bridge CAMetalLayer*)layer;
     const CGSize size = CGSizeMake(static_cast<CGFloat>(width), static_cast<CGFloat>(height));
-    const bool same_size = CGSizeEqualToSize(target.drawableSize, size);
-    if (same_size && target.displaySyncEnabled == wait_for_display) return;
+    const bool same_size = CGSizeEqualToSize(target.drawableSize, size), same_format = target.pixelFormat == static_cast<MTLPixelFormat>(format);
+    if (same_size && same_format && target.displaySyncEnabled == wait_for_display) return;
     Commit([&] {
         if (!same_size) target.drawableSize = size;
+        if (!same_format) target.pixelFormat = static_cast<MTLPixelFormat>(format);
         target.displaySyncEnabled = wait_for_display;
     });
 }

@@ -59,6 +59,10 @@ enum iv_function {
     IV_BUFFER_VIEW_CREATE,
     IV_QUERY_HEAP_CREATE,
     IV_DEVICE_CLOCK,
+    IV_DEVICE_MEMORY,
+    IV_HEAP_CREATE,
+    IV_TEXTURE_SIZE,
+    IV_SET_RESIDENT,
     IV_FUNCTION_COUNT
 };
 
@@ -89,6 +93,22 @@ typedef struct {
 
 typedef struct {
     iv_object device;
+    uint64_t budget;            /* out: bytes that this program should stay under */
+    uint64_t usage;             /* out: bytes that are kept ready for the GPU now */
+} iv_device_memory_params;
+
+/* Buffers, textures, heaps and query heaps are kept ready for the GPU, so that nothing has to wait for them. Otherwise
+ * the system may move them away when memory is short. Every new object has one request to be ready. This adds one to each
+ * of the objects or takes one back. */
+typedef struct {
+    iv_object device;
+    iv_address objects;         /* iv_object[count] */
+    uint32_t count;
+    uint32_t resident;          /* 1: add a request, 0: take one back */
+} iv_set_resident_params;
+
+typedef struct {
+    iv_object device;
     iv_object queue;            /* out */
 } iv_queue_create_params;
 
@@ -97,8 +117,19 @@ enum {
     IV_MEMORY_GPU = 1           /* only the GPU, which can be faster */
 };
 
+/* A piece of memory in which the program places buffers and textures by itself. They may overlap. */
 typedef struct {
     iv_object device;
+    uint64_t size;
+    uint32_t memory;
+    uint32_t reserved;
+    iv_object heap;             /* out */
+} iv_heap_create_params;
+
+typedef struct {
+    iv_object device;
+    iv_object heap;             /* 0: memory of its own. Otherwise the heap must live longer, and be of the same memory */
+    uint64_t heap_offset;
     uint64_t size;
     uint32_t memory;
     uint32_t reserved;
@@ -111,6 +142,8 @@ enum { IV_TEXTURE_TARGET = 1, IV_TEXTURE_DEPTH = 2, IV_TEXTURE_SHADER = 4, IV_TE
 
 typedef struct {
     iv_object device;
+    iv_object heap;             /* as for a buffer */
+    uint64_t heap_offset;
     uint32_t width;
     uint32_t height;
     uint32_t format;            /* a DXGI_FORMAT number, here and everywhere below */
@@ -119,6 +152,13 @@ typedef struct {
     uint32_t reserved;
     iv_object texture;          /* out */
 } iv_texture_create_params;
+
+/* What such a texture needs in a heap. */
+typedef struct {
+    iv_texture_create_params texture;
+    uint64_t size;              /* out, in bytes */
+    uint64_t alignment;         /* out: the offset must be a multiple of this */
+} iv_texture_size_params;
 
 /* What a shader reads to find a buffer, texture or sampler. The frontend puts these into descriptor heaps. The layout is
  * that of IRDescriptorTableEntry in Apple's shader converter, which the backend checks when it is compiled. */
@@ -383,8 +423,8 @@ typedef struct {
     uint32_t x, y, width, height; /* in the texture */
 } iv_cmd_copy_texture_to_buffer, iv_cmd_copy_buffer_to_texture;
 
-/* What shaders wrote before must be there for everything after. */
-typedef struct { iv_cmd_header header; } iv_cmd_barrier;
+/* What shaders wrote before must be there for everything after. The same for resources that share memory. */
+typedef struct { iv_cmd_header header; uint32_t shared_memory, reserved; } iv_cmd_barrier;
 typedef struct { iv_cmd_header header; uint32_t groups[3], reserved; } iv_cmd_dispatch;
 
 /* Commands that lie in a buffer, where the GPU may have written them. Each one is a row of 32-bit numbers: values for the
@@ -447,8 +487,8 @@ typedef struct {
 }
 
 /* A changed size means that Windows and macOS would read different things. */
-static_assert(sizeof(iv_device_create_params) == 88 && sizeof(iv_buffer_create_params) == 48);
-static_assert(sizeof(iv_texture_create_params) == 40 && sizeof(iv_pipeline_create_params) == 400);
+static_assert(sizeof(iv_device_create_params) == 88 && sizeof(iv_buffer_create_params) == 64);
+static_assert(sizeof(iv_texture_create_params) == 56 && sizeof(iv_pipeline_create_params) == 400);
 static_assert(sizeof(iv_descriptor) == 24 && sizeof(iv_texture_view_create_params) == 40 && sizeof(iv_sampler_create_params) == 80);
 static_assert(sizeof(iv_root_signature_layout_params) == 544 && sizeof(iv_input_element) == 72);
 static_assert(sizeof(iv_cmd_set_root_arguments) == 528 && sizeof(iv_cmd_draw_indexed) == 32 && sizeof(iv_cmd_set_index_buffer) == 32);
@@ -460,6 +500,7 @@ static_assert(sizeof(iv_buffer_view_create_params) == 72 && sizeof(iv_compute_pi
 static_assert(sizeof(iv_query_heap_create_params) == 24 && sizeof(iv_device_clock_params) == 24);
 static_assert(sizeof(iv_cmd_execute_indirect) == 832 && sizeof(iv_cmd_clear_writable) == 64 && sizeof(iv_cmd_dispatch) == 24);
 static_assert(sizeof(iv_cmd_begin_query) == 24 && sizeof(iv_cmd_resolve_queries) == 48);
+static_assert(sizeof(iv_heap_create_params) == 32 && sizeof(iv_texture_size_params) == 72 && sizeof(iv_set_resident_params) == 24 && sizeof(iv_device_memory_params) == 24);
 static_assert(sizeof(iv_blend) == 32 && sizeof(iv_cmd_set_blend_factor) == 24 && sizeof(iv_cmd_set_predication) == 32);
 #endif
 #endif

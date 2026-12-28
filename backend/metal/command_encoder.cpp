@@ -128,7 +128,11 @@ iv_status Encoder::Command(const iv_cmd_header& header, const uint8_t* data) {
     case IV_CMD_BARRIER:
         // Passes and calculations wait for each other anyway. Only draws in one pass do not see what the ones before
         // wrote, and Apple's GPUs have no barrier for that. So go on in another pass.
-        return As<iv_cmd_barrier>(header, data, [&](const auto&) { EndPass(); return IV_OK; });
+        return As<iv_cmd_barrier>(header, data, [&](const auto& c) {
+            EndPass();
+            if (c.shared_memory) ClearAllNow();  // a clear that still waits must not hit what comes after in the same place
+            return IV_OK;
+        });
     case IV_CMD_DISPATCH:
         return As<iv_cmd_dispatch>(header, data, [&](const auto& c) { return Dispatch(c); });
     case IV_CMD_EXECUTE_INDIRECT:

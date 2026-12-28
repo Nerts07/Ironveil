@@ -1,11 +1,12 @@
 #!/bin/bash
 # Runs a Windows program on our own DLLs in Wine, with Metal validation on.
-# Usage: check_wine.sh build|triangle|cube|test|scene_test|compute_test|draw_test|close FOLDER_WITH_NATIVE_TESTS [seconds]    (default 8). Status 2: no Wine here
+# Usage: check_wine.sh build|triangle|cube|test|scene_test|compute_test|draw_test|memory_test|light|close FOLDER_WITH_NATIVE_TESTS [seconds]    (default 8). Status 2: no Wine here
 #   build      makes the .exe and .dll files. The others need it to have run
 #   triangle   draws, resizes, and compares the back buffer and the real window with what they must show
 #   cube       draws the textured cube and compares three back buffers and the real window with the reference
 #   test       the checks of d3d12_test, as a Windows program. The same for the others that end with _test
-#   close      asks the program to close its window, as the red button does
+#   light      draws into back buffers with amounts of light, and compares the real window with what it must show
+#   close      draws with 10 bits for each colour, and asks the program to close its window, as the red button does
 set -uo pipefail
 case="$1"; native="$2"; seconds="${3:-8}"
 cd "$(dirname "$0")/../.."
@@ -48,8 +49,12 @@ cube)
 *test)
   scripts/run-on-engine.sh "${common[@]}" "d3d12_$case.exe" >"$log" 2>&1 || fail "the program ended with status $?"
   ;;
+light)
+  scripts/run-on-engine.sh "${common[@]}" triangle.exe "${shaders[@]}" --seconds 3 --format light >"$log" 2>&1 || fail "the program ended with status $?"
+  "$native/check_snapshot" "$snapshot" --light || fail "the window does not show the picture"
+  ;;
 close)
-  scripts/run-on-engine.sh "${common[@]}" triangle.exe "${shaders[@]}" >"$log" 2>&1 & program=$!
+  scripts/run-on-engine.sh "${common[@]}" triangle.exe "${shaders[@]}" --format fine >"$log" 2>&1 & program=$!
   # Wait until the window shows the picture. The snapshot is taken after 60 frames.
   for _ in $(seq 1 150); do
     grep -aqs 'saved a snapshot' build/engine-test/close/home/games/*/logs/wine.log && break

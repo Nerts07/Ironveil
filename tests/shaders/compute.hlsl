@@ -308,3 +308,31 @@ void around_cs(uint3 thread : SV_DispatchThreadID) {  // 256 places in the textu
     colors[(thread.y * 16 + thread.x) * 2] = picture.SampleLevel(sharp_sampler, place, 0);
     colors[(thread.y * 16 + thread.x) * 2 + 1] = picture.SampleLevel(smooth_sampler, place, 0);
 }
+
+// ---- Waves: threads that run together and can exchange values ----
+struct Wave { uint first, lane, lanes, sum, before, largest, all_odd, any_odd, votes, count, mixed, last; };
+RWStructuredBuffer<Wave> waves : register(u0);
+[numthreads(64, 1, 1)]
+void waves_cs(uint3 thread : SV_DispatchThreadID) {
+    const uint value = numbers[thread.x];
+    const bool odd = value & 1;
+    Wave wave;
+    wave.first = WaveReadLaneFirst(thread.x);
+    wave.lane = WaveGetLaneIndex();
+    wave.lanes = WaveGetLaneCount();
+    wave.sum = WaveActiveSum(value);
+    wave.before = WavePrefixSum(value);
+    wave.largest = WaveActiveMax(value);
+    wave.all_odd = WaveActiveAllTrue(odd);
+    wave.any_odd = WaveActiveAnyTrue(odd);
+    wave.votes = WaveActiveBallot(odd).x;
+    wave.count = WaveActiveCountBits(odd);
+    wave.mixed = WaveActiveBitXor(value);
+    wave.last = WaveReadLaneAt(value, WaveActiveMax(WaveGetLaneIndex()));
+    waves[thread.x] = wave;
+}
+float4 wave_ps(Corner corner) : SV_Target {  // each wave adds up its pixels, and one of them reports the number
+    const uint together = WaveActiveCountBits(true);
+    if (WaveIsFirstLane()) InterlockedAdd(target[corner.id], together);
+    return float4(1, 1, 0, 1);
+}
