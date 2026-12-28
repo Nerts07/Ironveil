@@ -45,6 +45,35 @@ enum WindowsFonts {
         }
     }
 
+    /// Wine writes a list of fonts into its registry while it builds a prefix. For the fonts above, the list names the
+    /// Mac's files on drive Z:, which `PrefixManager.closeOff` removes after that. A program with a browser inside, such as
+    /// Steam, waits forever for a font that is listed but not there. So name our copies instead, and drop an entry without
+    /// one. Wine lists all other fonts of the Mac in a way that needs no drive. Call this only while no Wine uses the prefix.
+    static func correctEntries(in prefix: URL) throws {
+        let file = prefix.appending(path: "system.reg")
+        let marker = Data(#"="Z:\\"#.utf8)
+        guard let data = try? Data(contentsOf: file), data.range(of: marker) != nil else { return }
+        let fonts = prefix.appending(path: "drive_c/windows/Fonts", directoryHint: .isDirectory)
+        let windowsNames = Dictionary(uniqueKeysWithValues: names.map { ($0.value, $0.key) })
+        var inFonts = false, changed = false
+        var lines: [Data] = []
+        for line in data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false) {
+            if line.first == UInt8(ascii: "[") { inFonts = line.range(of: Data(#"\\CurrentVersion\\Fonts]"#.utf8)) != nil }
+            guard inFonts, let value = line.range(of: marker) else {
+                lines.append(line)
+                continue
+            }
+            changed = true
+            // The line is "Arial (TrueType)"="Z:\\System\\Library\\Fonts\\Supplemental\\Arial.ttf"
+            let path = String(decoding: line[value.upperBound...], as: UTF8.self).trimmingCharacters(in: CharacterSet(charactersIn: "\"\r"))
+            guard let macName = path.components(separatedBy: #"\\"#).last, let name = windowsNames[macName],
+                  FileManager.default.fileExists(atPath: fonts.appending(path: name).path)
+            else { continue }
+            lines.append(line[..<value.lowerBound] + Data("=\"\(name)\"".utf8))
+        }
+        if changed { try Data(lines.joined(separator: [UInt8(ascii: "\n")])).write(to: file, options: .atomic) }
+    }
+
     /// Two games may start at the same moment. The font appears whole or not at all, and the second copy is dropped.
     private static func copy(_ original: URL, to target: URL) throws {
         let manager = FileManager.default

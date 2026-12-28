@@ -55,6 +55,8 @@ run d3d11_triangle "${triangle[@]}" & first=$!
 run d3d12_triangle "${triangle[@]}" & second=$!
 run d3d11_triangle_32 "${triangle[@]}" & third=$!
 run sample_setup & setup=$!
+run font_list & fonts=$!
+run font_list_32 & fonts_32=$!
 first_status=0; second_status=0; third_status=0; failed=0
 wait "$first" || first_status=$?
 wait "$second" || second_status=$?
@@ -68,6 +70,10 @@ else
   echo "FAIL sample_setup, see $work/sample_setup.log"
   failed=1
 fi
+for name in font_list:$fonts font_list_32:$fonts_32; do
+  if wait "${name#*:}" && grep -q '^PASS' "$work/${name%:*}.log"; then echo "PASS ${name%:*}: $(sed -n 's/^PASS //p' "$work/${name%:*}.log")"
+  else echo "FAIL ${name%:*}, see $work/${name%:*}.log"; failed=1; fi
+done
 if pgrep -f "$runtime/wine/bin/wineserver" >/dev/null; then
   echo "note: another game is running, so leftover processes were not checked"
 fi

@@ -27,10 +27,12 @@ public actor PrefixManager {
             }
         }
         try WindowsFonts.add(to: folder.prefix, fromTemplate: template)
+        try WindowsFonts.correctEntries(in: folder.prefix)
         for url in [folder.shaderCache, folder.logs, folder.driveC.appending(path: "ironveil/logs")] {
             try manager.createDirectory(at: url, withIntermediateDirectories: true)
         }
-        try share(game.sharedFolder, with: folder)
+        // Steam needs nothing from the Mac's disk. Its games are on its own Windows drive.
+        if game.kind == .windows { try share(game.sharedFolder, with: folder) }
         try GraphicsConfig(settings: game.settings).text
             .write(to: folder.driveC.appending(path: "ironveil/mullion.conf"), atomically: true, encoding: .utf8)
     }
@@ -60,7 +62,9 @@ public actor PrefixManager {
     private func template(for runtime: Runtime) async throws -> URL {
         let url = templateURL(for: runtime)
         if FileManager.default.fileExists(atPath: url.path) {
-            try WindowsFonts.add(to: url)  // for a template made before Ironveil added fonts
+            // For a template made before Ironveil added fonts, or corrected their entries.
+            try WindowsFonts.add(to: url)
+            try WindowsFonts.correctEntries(in: url)
             return url
         }
         if let task = building[runtime.id] { return try await task.value }
@@ -87,6 +91,7 @@ public actor PrefixManager {
         }
         try closeOff(staging)
         try WindowsFonts.add(to: staging)
+        try WindowsFonts.correctEntries(in: staging)
         for (folder, libraries) in [("system32", "x86_64-windows"), ("syswow64", "i386-windows")] {
             try FileCloning.shareIdenticalFiles(
                 below: windows.appending(path: folder), with: runtime.libraries.appending(path: libraries))
