@@ -13,13 +13,11 @@ real="${IRONVEIL_HOME:-$HOME/Library/Application Support/Ironveil}"
 out="$PWD/build/arena-test/$api"
 if [ "$engine" = ironveil ]; then
   [ "$api" = d3d12 ] || { echo "our engine has only Direct3D 12" >&2; exit 1; }
-  # Unity's DX12 renderer asks d3d11.dll for a Direct3D 11 device on top of ours, and stops with an error box without one.
-  [ -f build/wine/d3d11.dll ] || { echo "Unity needs a D3D11On12 device, which our engine does not have yet. See docs/STATUS.md" >&2; exit 2; }
   out="$out-ironveil" game=build/arena-engine
   rm -rf "$game"
   cp -cR build/arena "$game"
   cp -c build/wine/* "$game"/  # Windows looks beside the .exe first
-  extra+=(--env "WINEDLLOVERRIDES=d3d11,d3d12,dxgi=n" --env "IRONVEIL_SNAPSHOT=$out/window.png")
+  extra+=(--env "WINEDLLOVERRIDES=d3d11,dxgi=n,b;d3d12=n" --env "IRONVEIL_SNAPSHOT=$out/window.png")
 fi
 export IRONVEIL_HOME="$out/home"
 rm -rf "$out"

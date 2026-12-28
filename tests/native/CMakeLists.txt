@@ -79,7 +79,7 @@ endforeach()
 
 # Milestone 4: the same programs as .exe files, on our own DLLs in Wine. Skipped on a Mac without Wine.
 # "build" runs first and makes the .exe and .dll files for the others.
-set(wine_cases build triangle cube test scene_test compute_test draw_test basics_test memory_test light close)
+set(wine_cases build triangle cube test scene_test compute_test draw_test basics_test memory_test d3d11on12_test d3d11 light close)
 if(TARGET dxilconv)
   list(APPEND wine_cases dxbc-cube dxbc-compute_test dxbc-draw_test dxbc-basics_test)
 endif()

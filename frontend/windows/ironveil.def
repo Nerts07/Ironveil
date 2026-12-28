@@ -5,6 +5,9 @@ EXPORTS
     CreateDXGIFactory2
     DXGIDeclareAdapterRemovalSupport
     DXGIGetDebugInterface1
+    D3D11CreateDevice
+    D3D11CreateDeviceAndSwapChain
+    D3D11On12CreateDevice
     D3D12CreateDevice
     D3D12CreateRootSignatureDeserializer
     D3D12CreateVersionedRootSignatureDeserializer

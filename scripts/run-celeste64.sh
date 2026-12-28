@@ -28,7 +28,7 @@ ln -s "$real/templates" "$IRONVEIL_HOME/templates"
 cp -c build/windows-tests/play_keys.exe "$game"/
 extra=()
 if [ "$engine" = ironveil ]; then
-  extra+=(--env "WINEDLLOVERRIDES=d3d12,dxgi=n" --env "IRONVEIL_SNAPSHOT=$out/window.png" --env "IRONVEIL_SNAPSHOT_FRAME=${frames%%:*}")
+  extra+=(--env "WINEDLLOVERRIDES=d3d11,dxgi=n,b;d3d12=n" --env "IRONVEIL_SNAPSHOT=$out/window.png" --env "IRONVEIL_SNAPSHOT_FRAME=${frames%%:*}")
 fi
 for pair in "$@"; do extra+=(--env "$pair"); done
 
