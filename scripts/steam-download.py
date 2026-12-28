@@ -35,6 +35,8 @@ def read_code(lines):
     """Turns the tool's drawing into rows of true (dark) and false. Two characters are one dot."""
     first = next(lines).rstrip("\n")
     size = len(first) // 2
+    if size < 21 or first.strip("█ "):  # the smallest QR code has 21 dots
+        raise Problem("The drawing of the QR code was not understood.")
     rows = [first] + [next(lines).rstrip("\n") for _ in range(size - 1)]
     return [[row[2 * x:2 * x + 1] == "█" for x in range(size)] for row in rows]
 
@@ -65,6 +67,7 @@ class Tool:
         self.game, self.folder, self.anonymous = game, folder, anonymous
         self.account = None
         self.process = None
+        self.sizes = {}  # bytes of each depot, which is one package of a game. Filled from the manifests.
 
     def run(self, *options, stop_at=None):
         if self.anonymous or not self.account:
@@ -86,17 +89,24 @@ class Tool:
                  str(random.randrange(10_000, 2**31)), *sign_in, *options]
         self.process = subprocess.Popen(words, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
-        seen, shown = [], -1
+        seen, shown, finished, depot = [], -1, 0, None
         lines = iter(self.process.stdout)
         for line in lines:
-            if "with this QR code" in line or "QR code has changed" in line:
+            # Steam sends a new code about every 20 seconds. The tool writes this line before each of them.
+            if "with this QR code" in line:
                 draw_code(read_code(lines))
                 continue
             if name := re.search(r"login with -username (\S+) ", line):
                 self.account = name[1]
                 print("Signed in.", flush=True)
+            if start := re.match(r"Downloading depot (\d+)\s*$", line):
+                finished += self.sizes.get(depot, 0)
+                depot = start[1]
             if part := re.match(r"\s*([\d.,]+)% ", line):
-                percent = int(float(part[1].replace(",", ".")))
+                # The tool counts every depot from 0 to 100, so put them together by their sizes.
+                share = float(part[1].replace(",", ".")) / 100
+                total = sum(self.sizes.values())
+                percent = int(100 * (finished + share * self.sizes.get(depot, 0)) / total if total else 100 * share)
                 if percent > shown:
                     shown = percent
                     print(f"\rDownloading: {percent}%  ", end="", flush=True)
@@ -143,14 +153,15 @@ def store_entry(game):
 
 def read_manifests(folder):
     """The files that Steam says belong to the game: path, size and SHA-1, or None for a folder."""
-    files, compressed = {}, 0
+    files, compressed, sizes = {}, 0, {}
     for manifest in folder.glob("manifest_*.txt"):
         text = manifest.read_text(encoding="utf-8", errors="replace")
         compressed += int(re.search(r"Total bytes compressed\s*:\s*(\d+)", text)[1])
-        for size, chunks, sha, flags, name in re.findall(r"^\s*(\d+)\s+(\d+)\s+([0-9a-f]{40})\s+(\d+) (.+)$", text, re.M):
-            is_folder = int(flags) & 64
+        sizes[manifest.name.split("_")[1]] = int(re.search(r"Total bytes on disk\s*:\s*(\d+)", text)[1])
+        for size, chunks, sha, flags, name in re.findall(r"^\s*(\d+)\s+(\d+)\s+([0-9a-f]{40})\s+([0-9A-Fa-f]+) (.+)$", text, re.M):
+            is_folder = int(flags, 16) & 0x40  # the tool writes them as hexadecimal numbers
             files[name.replace("\\", "/")] = None if is_folder else (int(size), sha)
-    return files, compressed
+    return files, compressed, sizes
 
 
 def check_files(folder, files):
@@ -161,6 +172,8 @@ def check_files(folder, files):
         if not path.resolve().is_relative_to(folder.resolve()):
             raise Problem(f"The list names a file outside of the game's folder: {name}")
         if expected is None:
+            if not path.is_dir():
+                bad.append(name)
             continue
         size, sha = expected
         if not path.is_file() or path.stat().st_size != size:
@@ -208,7 +221,7 @@ def main():
         for bits in ("64", "32"):
             shutil.rmtree(lists, ignore_errors=True)
             tool.run("-osarch", bits, "-manifest-only")
-            files, compressed = read_manifests(lists)
+            files, compressed, tool.sizes = read_manifests(lists)
             # Data that both versions share is listed for either one, so only a program proves the version.
             if any(name.lower().endswith(".exe") for name in files):
                 break
@@ -218,7 +231,8 @@ def main():
         needed = sum(entry[0] for entry in files.values() if entry)
         folder.parent.mkdir(parents=True, exist_ok=True)
         free = shutil.disk_usage(folder.parent).free
-        print(f"{bits}-bit Windows version: {len(files)} files, {human(needed)} on disk, {human(compressed)} to download. "
+        count = sum(entry is not None for entry in files.values())
+        print(f"{bits}-bit Windows version: {count} files, {human(needed)} on disk, {human(compressed)} to download. "
               f"Free: {human(free)}.")
         if "--size-only" in options:
             return
@@ -231,8 +245,8 @@ def main():
         tool.run("-osarch", bits)
         print("Checking every file...", flush=True)
         if bad := check_files(folder, files):
-            raise Problem(f"{len(bad)} of {len(files)} files are missing or wrong, for example {bad[0]}")
-        print(f"PASS all {len(files)} files match Steam's list.")
+            raise Problem(f"{len(bad)} of {count} files are missing or wrong, for example {bad[0]}")
+        print(f"PASS all {count} files match Steam's list.")
         print(f"The game is in {folder}")
         if any(pathlib.Path(name).name.lower() in ("steam_api.dll", "steam_api64.dll") for name in files):
             print("It uses Steam's own library, so it may only start while Steam for Windows runs. That is milestone B6.")
