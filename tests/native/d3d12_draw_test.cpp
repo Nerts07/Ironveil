@@ -1185,6 +1185,20 @@ void TestTargetFormats(Lab& lab, Painter& paint) {
             lab.Dispatch("load_cs", {.numbers = {kWidth, kHeight, 0}, .reads = views, .writes = views + 4}, kWidth / 8, kHeight / 8);
             lab.Transition(target.Get(), kRead, D3D12_RESOURCE_STATE_RENDER_TARGET);
         });
+        if (format == DXGI_FORMAT_B8G8R8A8_UNORM) {  // shaders cannot tell the order of the bytes, but a copy can
+            D3D12_TEXTURE_COPY_LOCATION to = {}, from = {};
+            to.pResource = paint.stage.canvas.readback.Get();
+            to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            to.PlacedFootprint.Footprint = {format, kWidth, kHeight, 1, kPitch};
+            from.pResource = target.Get();
+            from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            lab.Do([&] {
+                lab.Transition(target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kFrom);
+                lab.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+                lab.Transition(target.Get(), kFrom, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            });
+            Expect(paint.Is(17, {50, 101, 200, 255}), "the first byte is blue");
+        }
         const auto got = lab.Get<float>(colors.Get(), size_t{kWidth} * kHeight * 4);
         const auto at = [&](uint32_t square) { return &got[((square / 16 * 20 + 7) * kWidth + square % 16 * 20 + 7) * 4]; };
         const double source[3] = {200 / 255.0, 101 / 255.0, 50 / 255.0};

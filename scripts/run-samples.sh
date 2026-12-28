@@ -34,7 +34,7 @@ modes() { # <sample>
   # second before it is shown, so the pictures are far from that moment. Then it switches two effects off.
   D3D12PipelineStateCache) echo "3,30,140,160,280,300 20:0x43,145:0x4d,150:0x43,285:0x31,290:0x32" ;;
   D3D12nBodyGravity) echo "20,40,60 -" ;;                                         # after 25, 50 and 75 steps of its simulation
-  D3D12Residency) echo "3,40,80 -" ;;                                             # it goes on to 8 GB, so stop early
+  D3D12Residency) echo "40,60,80 -" ;;                                            # it loads for a while, and goes on to 8 GB
   *) echo "3,60,150 -" ;;
   esac
 }
