@@ -22,14 +22,17 @@ target_link_libraries(ironveil_shaders PUBLIC metal_cpp metal_shader_converter P
 
 # The engine's own shaders are built into the library, so that it needs no files beside it.
 add_library(ironveil_backend STATIC
-  metal/backend.cpp metal/command_encoder.cpp metal/pipeline.cpp metal/swapchain.cpp metal/layer.mm)
-ironveil_add_metal_library(ironveil_backend metal/present.metal)
-add_custom_command(
-  OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/present_metallib.inc
-  COMMAND ${CMAKE_COMMAND} -DINPUT=${CMAKE_CURRENT_BINARY_DIR}/present.metallib
-          -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/present_metallib.inc -P ${PROJECT_SOURCE_DIR}/cmake/embed.cmake
-  DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/present.metallib ${PROJECT_SOURCE_DIR}/cmake/embed.cmake VERBATIM)
-target_sources(ironveil_backend PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/present_metallib.inc)
+  metal/backend.cpp metal/command_encoder.cpp metal/compute.cpp metal/kernels.cpp metal/pipeline.cpp metal/queries.cpp
+  metal/swapchain.cpp metal/layer.mm)
+foreach(name present kernels)
+  ironveil_add_metal_library(ironveil_backend metal/${name}.metal)
+  add_custom_command(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${name}_metallib.inc
+    COMMAND ${CMAKE_COMMAND} -DINPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}.metallib
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}_metallib.inc -P ${PROJECT_SOURCE_DIR}/cmake/embed.cmake
+    DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/${name}.metallib ${PROJECT_SOURCE_DIR}/cmake/embed.cmake VERBATIM)
+  target_sources(ironveil_backend PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/${name}_metallib.inc)
+endforeach()
 target_include_directories(ironveil_backend PUBLIC metal PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 set_source_files_properties(metal/layer.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
 target_link_libraries(ironveil_backend PUBLIC ironveil_bridge ironveil_shaders "-framework QuartzCore" "-framework CoreGraphics")

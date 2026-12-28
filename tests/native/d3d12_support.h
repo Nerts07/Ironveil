@@ -195,4 +195,30 @@ struct Canvas {
     }
 };
 
+inline ComPtr<ID3D12Resource> Make(ID3D12Device* device, D3D12_HEAP_TYPE type, const D3D12_RESOURCE_DESC& desc, D3D12_RESOURCE_STATES state) {
+    D3D12_HEAP_PROPERTIES heap = {};
+    heap.Type = type;
+    ComPtr<ID3D12Resource> resource;
+    Need(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&resource)), "CreateCommittedResource");
+    return resource;
+}
+
+// Memory that the CPU writes, handed out piece by piece.
+struct Arena {
+    ComPtr<ID3D12Resource> buffer;
+    uint8_t* data = nullptr;
+    UINT64 used = 0, size;
+    Arena(ID3D12Device* device, UINT64 bytes) : buffer(Make(device, D3D12_HEAP_TYPE_UPLOAD, BufferDesc(bytes), D3D12_RESOURCE_STATE_GENERIC_READ)), size(bytes) {
+        Need(buffer->Map(0, nullptr, reinterpret_cast<void**>(&data)), "Map");
+    }
+    UINT64 Put(const void* content, UINT64 bytes, UINT64 alignment = 256) {  // returns the offset
+        used = (used + alignment - 1) / alignment * alignment;
+        if (used + bytes > size) Need(E_OUTOFMEMORY, "the test's upload memory");
+        if (content) memcpy(data + used, content, bytes);
+        used += bytes;
+        return used - bytes;
+    }
+    D3D12_GPU_VIRTUAL_ADDRESS Address(UINT64 offset) const { return buffer->GetGPUVirtualAddress() + offset; }
+};
+
 }  // namespace

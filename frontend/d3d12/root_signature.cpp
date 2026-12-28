@@ -151,8 +151,7 @@ HRESULT ReadRootSignature(std::span<const uint8_t> blob, std::vector<RootParamet
             if (!Read(part, parameter.offset, table)) return Damaged();
             for (uint32_t r = 0; r < table.range_count; ++r) {
                 uint32_t type = 0;  // the first number of a range
-                if (!Read(part, table.range_offset + r * uint64_t{range_size}, type)) return Damaged();
-                if (type == D3D12_DESCRIPTOR_RANGE_TYPE_UAV) return NotImplemented("a root signature with unordered access views");
+                if (!Read(part, table.range_offset + r * uint64_t{range_size}, type) || type > D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER) return Damaged();
             }
             cost += 1;
             break;
@@ -165,9 +164,9 @@ HRESULT ReadRootSignature(std::span<const uint8_t> blob, std::vector<RootParamet
             cost += known.constants;
             break;
         }
-        case D3D12_ROOT_PARAMETER_TYPE_CBV: cost += 2; break;
+        case D3D12_ROOT_PARAMETER_TYPE_CBV:
         case D3D12_ROOT_PARAMETER_TYPE_SRV:
-        case D3D12_ROOT_PARAMETER_TYPE_UAV: return NotImplemented("a root signature with the address of a shader resource or unordered access view");
+        case D3D12_ROOT_PARAMETER_TYPE_UAV: cost += 2; break;
         default: return Damaged();
         }
         parameters.push_back(known);

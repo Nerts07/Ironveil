@@ -83,6 +83,8 @@ public:
     static HRESULT Create(Device& device, std::vector<uint8_t> blob, RootSignature** result);
     const std::vector<uint8_t>& Serialized() const { return blob_; }
     const std::vector<Parameter>& Parameters() const { return parameters_; }
+    // Where a parameter of this kind lies, or nullptr when the program names a wrong one.
+    const Parameter* Find(UINT index, D3D12_ROOT_PARAMETER_TYPE type) const { return index < parameters_.size() && parameters_[index].type == type ? &parameters_[index] : nullptr; }
     void StartArguments(iv_cmd_set_root_arguments& arguments) const;  // what they are before the program sets any
     bool SameAs(const RootSignature& other) const { return this == &other || blob_ == other.blob_; }
 
@@ -97,21 +99,51 @@ private:
     uint32_t samplers_offset_ = 0;
 };
 
-// Shaders and settings, compiled for the GPU.
+// Shaders and settings for drawing, or a compute shader, compiled for the GPU.
 class PipelineState final : public DeviceChild<ID3D12PipelineState, ID3D12Pageable> {
 public:
     static HRESULT Create(Device& device, const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc, PipelineState** result);
+    static HRESULT CreateCompute(Device& device, const D3D12_COMPUTE_PIPELINE_STATE_DESC& desc, PipelineState** result);
     iv_object Handle() const { return handle_.Get(); }
     const RootSignature& Root() const { return *root_.Get(); }
-    bool UsesDepth() const { return uses_depth_; }
+    bool IsCompute() const { return kind_ == Kind::kCompute; }
+    bool UsesDepth() const { return kind_ == Kind::kDrawWithDepth; }
     HRESULT STDMETHODCALLTYPE GetCachedBlob(ID3DBlob**) override { return NotImplemented("ID3D12PipelineState::GetCachedBlob"); }
 
 private:
-    PipelineState(Device& device, BridgeObject handle, RootSignature* root, bool uses_depth)
-        : DeviceChild(device), handle_(std::move(handle)), root_(root), uses_depth_(uses_depth) {}
+    enum class Kind { kDraw, kDrawWithDepth, kCompute };
+    PipelineState(Device& device, BridgeObject handle, RootSignature* root, Kind kind) : DeviceChild(device), handle_(std::move(handle)), root_(root), kind_(kind) {}
     BridgeObject handle_;
     ComPtr<RootSignature> root_;
-    bool uses_depth_;
+    Kind kind_;
+};
+
+// Describes commands that lie in a buffer: which arguments each one changes, and what it does then.
+class CommandSignature final : public DeviceChild<ID3D12CommandSignature, ID3D12Pageable> {
+public:
+    static HRESULT Create(Device& device, const D3D12_COMMAND_SIGNATURE_DESC& desc, RootSignature* root, CommandSignature** result);
+    const iv_cmd_execute_indirect& Command() const { return command_; }  // without the buffers and the count
+    const RootSignature* Root() const { return root_.Get(); }            // nullptr when no argument changes
+
+private:
+    CommandSignature(Device& device, RootSignature* root, const iv_cmd_execute_indirect& command) : DeviceChild(device), root_(root), command_(command) {}
+    ComPtr<RootSignature> root_;
+    iv_cmd_execute_indirect command_;
+};
+
+// Places for the answers to questions such as "how many pixels were visible?".
+class QueryHeap final : public DeviceChild<ID3D12QueryHeap, ID3D12Pageable> {
+public:
+    QueryHeap(Device& device, const D3D12_QUERY_HEAP_DESC& desc, BridgeObject handle) : DeviceChild(device), desc_(desc), handle_(std::move(handle)) {}
+    iv_object Handle() const { return handle_.Get(); }
+    UINT Count() const { return desc_.Count; }
+    bool Holds(D3D12_QUERY_TYPE type) const {
+        return desc_.Type == D3D12_QUERY_HEAP_TYPE_TIMESTAMP ? type == D3D12_QUERY_TYPE_TIMESTAMP : type == D3D12_QUERY_TYPE_OCCLUSION || type == D3D12_QUERY_TYPE_BINARY_OCCLUSION;
+    }
+
+private:
+    D3D12_QUERY_HEAP_DESC desc_;
+    BridgeObject handle_;
 };
 
 // A number that the CPU and the GPU can set and wait for. Safe on any thread, because the backend's event is.

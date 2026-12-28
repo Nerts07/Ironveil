@@ -3,13 +3,11 @@
 #include <bit>
 #include <mutex>
 
+#include "formats.h"
 #include "objects.h"
 
 namespace ironveil {
 namespace {
-
-// Bytes for each pixel, for the formats that have a test. 0 for all others.
-UINT PixelSize(DXGI_FORMAT format) { return format == DXGI_FORMAT_R8G8B8A8_UNORM || format == DXGI_FORMAT_D32_FLOAT ? 4 : 0; }
 
 UINT64 AlignUp(UINT64 value, UINT64 alignment) { return (value + alignment - 1) / alignment * alignment; }
 
@@ -24,7 +22,8 @@ HRESULT Resource::CreateBuffer(Device& device, const D3D12_RESOURCE_DESC& desc, 
         return E_INVALIDARG;
     if ((heap == D3D12_HEAP_TYPE_UPLOAD && state != D3D12_RESOURCE_STATE_GENERIC_READ) || (heap == D3D12_HEAP_TYPE_READBACK && state != D3D12_RESOURCE_STATE_COPY_DEST))
         return E_INVALIDARG;  // the state of such memory is fixed
-    if (desc.Flags != D3D12_RESOURCE_FLAG_NONE) return NotImplemented("a buffer for unordered access or other special uses");
+    if (desc.Flags & ~D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) return NotImplemented("a buffer for special uses");
+    if (desc.Flags && heap != D3D12_HEAP_TYPE_DEFAULT) return E_INVALIDARG;  // shaders cannot write to memory that the CPU maps
 
     iv_buffer_create_params params = {};
     params.device = device.Handle();
@@ -49,13 +48,15 @@ HRESULT Resource::CreateTexture(Device& device, D3D12_RESOURCE_DESC desc, Resour
     if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.DepthOrArraySize != 1 || desc.SampleDesc.Count != 1 || desc.Layout != D3D12_TEXTURE_LAYOUT_UNKNOWN)
         return NotImplemented("a texture with one or three dimensions, several layers or samples, or a special layout");
 
-    const bool color = desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM, depth = desc.Format == DXGI_FORMAT_D32_FLOAT;
-    if (!color && !depth) return NotImplemented("a texture that is not RGBA with 8 bits or a depth buffer with 32");
+    const Format format = FormatOf(desc.Format);
+    const bool depth = format.Can(kDepth);
+    if (!format.Can(kTexture) && !depth) return NotImplemented("a texture in a format that has no test");
     const bool target = desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, depth_target = desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-    const bool hidden = desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
-    if (desc.Flags & ~(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE))
-        return NotImplemented("a texture for unordered access or shared use");
-    if ((target && depth) || (depth_target && !depth) || (hidden && !depth_target)) return E_INVALIDARG;
+    const bool hidden = desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE, write = desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    if (desc.Flags & ~(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))
+        return NotImplemented("a texture for shared use");
+    if ((target && depth) || (depth_target && !depth) || (hidden && !depth_target) || (write && depth)) return E_INVALIDARG;
+    if (target && !format.Can(kTarget)) return NotImplemented("a render target that is not RGBA with 8 bits");
     if (depth && !depth_target) return NotImplemented("a depth texture that nothing can draw into");
     if ((target || depth) && desc.MipLevels != 1) return NotImplemented("drawing into a texture with mip levels");
 
@@ -67,6 +68,7 @@ HRESULT Resource::CreateTexture(Device& device, D3D12_RESOURCE_DESC desc, Resour
     params.levels = desc.MipLevels;
     params.usage = depth ? IV_TEXTURE_DEPTH : IV_TEXTURE_SHADER;
     if (target) params.usage |= IV_TEXTURE_TARGET;
+    if (write) params.usage |= IV_TEXTURE_WRITE;
     if (const iv_status status = iv_call(IV_TEXTURE_CREATE, &params); status != IV_OK) return ToHresult(status);
     BridgeObject handle(params.texture);
     ComPtr<Resource> resource;
@@ -115,7 +117,8 @@ BufferMap::Place BufferMap::Find(uint64_t address) const {
 
 UINT64 GetFootprints(const D3D12_RESOURCE_DESC& desc, UINT first, UINT count, UINT64 base, D3D12_PLACED_SUBRESOURCE_FOOTPRINT* places, UINT* rows, UINT64* row_sizes) {
     const bool buffer = desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
-    const UINT pixel = buffer ? 1 : PixelSize(desc.Format);
+    const Format format = FormatOf(desc.Format);
+    const UINT pixel = buffer ? 1 : format.Can(kTexture) || format.Can(kDepth) ? format.size : 0;
     if (!pixel || (!buffer && (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.DepthOrArraySize != 1 || desc.SampleDesc.Count != 1))) {
         NotImplemented("ID3D12Device::GetCopyableFootprints for this kind of texture");
         return UINT64_MAX;

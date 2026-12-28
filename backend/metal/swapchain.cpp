@@ -82,7 +82,7 @@ iv_status Present(const iv_swapchain_present_params& params) {
     encoder->drawPrimitives(MTL::PrimitiveTypeTriangle, NS::UInteger(0), NS::UInteger(3));
     encoder->endEncoding();
     commands->presentDrawable(drawable);
-    commands->commit();
+    device.Commit(commands);
     return IV_OK;
 }
 

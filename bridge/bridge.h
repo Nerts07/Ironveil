@@ -55,6 +55,10 @@ enum iv_function {
     IV_ROOT_SIGNATURE_LAYOUT,
     IV_TEXTURE_VIEW_CREATE,
     IV_SAMPLER_CREATE,
+    IV_COMPUTE_PIPELINE_CREATE,
+    IV_BUFFER_VIEW_CREATE,
+    IV_QUERY_HEAP_CREATE,
+    IV_DEVICE_CLOCK,
     IV_FUNCTION_COUNT
 };
 
@@ -79,6 +83,12 @@ typedef struct {
 
 typedef struct {
     iv_object device;
+    uint64_t time;              /* out: now, on the clock that time queries use */
+    uint64_t frequency;         /* out: how far that clock goes in a second */
+} iv_device_clock_params;
+
+typedef struct {
+    iv_object device;
     iv_object queue;            /* out */
 } iv_queue_create_params;
 
@@ -97,7 +107,7 @@ typedef struct {
     uint64_t gpu_address;       /* out */
 } iv_buffer_create_params;
 
-enum { IV_TEXTURE_TARGET = 1, IV_TEXTURE_DEPTH = 2, IV_TEXTURE_SHADER = 4 }; /* what a texture is used for */
+enum { IV_TEXTURE_TARGET = 1, IV_TEXTURE_DEPTH = 2, IV_TEXTURE_SHADER = 4, IV_TEXTURE_WRITE = 8 }; /* what a texture is used for */
 
 typedef struct {
     iv_object device;
@@ -117,6 +127,19 @@ typedef struct {
     uint64_t texture;           /* the number of a texture */
     uint64_t metadata;          /* the size of a buffer in bytes */
 } iv_descriptor;
+
+/* A view of a part of a buffer that needs more than its address and size. With a format, the GPU converts each value.
+ * With a counter, shaders can append items and take them away. It lives as long as both buffers. */
+typedef struct {
+    iv_object buffer;
+    uint64_t offset;            /* in bytes, like the size */
+    uint64_t size;
+    uint32_t format;            /* 0: none */
+    uint32_t writable;
+    iv_object counter;          /* 0, or the buffer that holds the number of items */
+    uint64_t counter_offset;
+    iv_descriptor descriptor;   /* out */
+} iv_buffer_view_create_params;
 
 /* A view shows some levels of a texture to shaders. It lives as long as the texture. */
 typedef struct {
@@ -181,6 +204,30 @@ typedef struct {
     iv_object pipeline;         /* out */
     char message[256];          /* out: why it failed */
 } iv_pipeline_create_params;
+
+typedef struct {
+    iv_object device;
+    iv_address shader;          /* a DXIL container */
+    uint64_t shader_size;
+    iv_address root_signature;
+    uint64_t root_signature_size;
+    iv_object pipeline;         /* out */
+    char message[256];          /* out: why it failed */
+} iv_compute_pipeline_create_params;
+
+/* ---- Queries: questions to the GPU, whose answers are 64-bit numbers ---- */
+
+enum {
+    IV_QUERY_PIXELS = 0,        /* how many pixels passed the depth test between begin and end */
+    IV_QUERY_TIME = 1           /* when all work before the end was done */
+};
+
+typedef struct {
+    iv_object device;
+    uint32_t type;
+    uint32_t count;
+    iv_object heap;             /* out */
+} iv_query_heap_create_params;
 
 /* ---- Fences: a number that only grows, which the CPU and the GPU can both set and wait for ---- */
 
@@ -257,7 +304,14 @@ enum iv_command_type {
     IV_CMD_SET_INDEX_BUFFER,
     IV_CMD_DRAW_INDEXED,
     IV_CMD_COPY_BUFFER,
-    IV_CMD_COPY_BUFFER_TO_TEXTURE
+    IV_CMD_COPY_BUFFER_TO_TEXTURE,
+    IV_CMD_BARRIER,
+    IV_CMD_DISPATCH,
+    IV_CMD_EXECUTE_INDIRECT,
+    IV_CMD_CLEAR_WRITABLE,
+    IV_CMD_BEGIN_QUERY,
+    IV_CMD_END_QUERY,
+    IV_CMD_RESOLVE_QUERIES
 };
 
 /* Every command starts with this. The size is that of the whole struct, always a multiple of 8. */
@@ -268,7 +322,7 @@ typedef struct {
 
 typedef struct { iv_cmd_header header; iv_object texture; iv_object depth; } iv_cmd_set_target;  /* 0: none */
 typedef struct { iv_cmd_header header; iv_object texture; float color[4]; } iv_cmd_clear_target;
-typedef struct { iv_cmd_header header; iv_object pipeline; } iv_cmd_set_pipeline;
+typedef struct { iv_cmd_header header; iv_object pipeline; } iv_cmd_set_pipeline;  /* for drawing or for calculations */
 typedef struct { iv_cmd_header header; float x, y, width, height, min_depth, max_depth; } iv_cmd_set_viewport;
 typedef struct { iv_cmd_header header; int32_t left, top, right, bottom; } iv_cmd_set_scissor;
 typedef struct { iv_cmd_header header; uint32_t topology, reserved; } iv_cmd_set_topology; /* a D3D_PRIMITIVE_TOPOLOGY number */
@@ -279,7 +333,8 @@ typedef struct {
 typedef struct { iv_cmd_header header; iv_object texture; float depth; uint32_t reserved; } iv_cmd_clear_depth;
 typedef struct {
     iv_cmd_header header;
-    uint32_t size, reserved;
+    uint32_t size;
+    uint32_t compute;           /* 0: for drawing, 1: for calculations. Both are remembered separately */
     uint8_t bytes[IV_MAX_ROOT_SIZE];
 } iv_cmd_set_root_arguments;
 typedef struct {
@@ -313,6 +368,54 @@ typedef struct {
     uint32_t x, y, width, height; /* in the texture */
 } iv_cmd_copy_texture_to_buffer, iv_cmd_copy_buffer_to_texture;
 
+/* What shaders wrote before must be there for everything after. */
+typedef struct { iv_cmd_header header; } iv_cmd_barrier;
+typedef struct { iv_cmd_header header; uint32_t groups[3], reserved; } iv_cmd_dispatch;
+
+/* Commands that lie in a buffer, where the GPU may have written them. Each one is a row of 32-bit numbers: values for the
+ * root arguments, and at last the numbers of a draw, an indexed draw or a dispatch, as Direct3D and Metal both lay them out. */
+enum { IV_INDIRECT_DRAW = 0, IV_INDIRECT_DRAW_INDEXED = 1, IV_INDIRECT_DISPATCH = 2 };
+enum { IV_MAX_ARGUMENT_CHANGES = 64 };
+typedef struct {
+    uint32_t from;              /* the place in the command, and the places below, count 32-bit numbers */
+    uint32_t to;                /* in the root arguments */
+    uint32_t count;
+} iv_argument_change;
+typedef struct {
+    iv_cmd_header header;
+    iv_object commands;         /* a buffer */
+    uint64_t commands_offset;
+    iv_object count;            /* a buffer with the number of commands, or 0: always max_count */
+    uint64_t count_offset;
+    uint32_t kind;
+    uint32_t max_count;
+    uint32_t stride;            /* bytes from one command to the next */
+    uint32_t numbers_offset;    /* where the draw or dispatch is in a command, in bytes */
+    uint32_t change_count;
+    uint32_t reserved;
+    iv_argument_change changes[IV_MAX_ARGUMENT_CHANGES];
+} iv_cmd_execute_indirect;
+
+typedef struct {
+    iv_cmd_header header;
+    iv_object resource;         /* a buffer or a texture */
+    iv_descriptor descriptor;   /* the writable view of it to clear */
+    uint32_t is_float;          /* 0: the values are written as they are, 1: they are floats to convert */
+    uint32_t reserved;
+    uint32_t values[4];
+} iv_cmd_clear_writable;
+
+typedef struct { iv_cmd_header header; iv_object heap; uint32_t index, reserved; } iv_cmd_begin_query, iv_cmd_end_query;
+typedef struct {
+    iv_cmd_header header;
+    iv_object heap;
+    uint32_t first, count;
+    iv_object buffer;
+    uint64_t buffer_offset;
+    uint32_t yes_or_no;         /* 1: only 0 or 1 instead of the number */
+    uint32_t reserved;
+} iv_cmd_resolve_queries;
+
 #ifdef __cplusplus
 }
 
@@ -326,5 +429,9 @@ static_assert(sizeof(iv_queue_signal_params) == 24 && sizeof(iv_swapchain_create
 static_assert(sizeof(iv_swapchain_present_params) == 24 && sizeof(iv_queue_submit_params) == 24);
 static_assert(sizeof(iv_cmd_clear_target) == 32 && sizeof(iv_cmd_set_viewport) == 32 && sizeof(iv_cmd_draw) == 24);
 static_assert(sizeof(iv_cmd_copy_texture_to_buffer) == 56);
+static_assert(sizeof(iv_buffer_view_create_params) == 72 && sizeof(iv_compute_pipeline_create_params) == 304);
+static_assert(sizeof(iv_query_heap_create_params) == 24 && sizeof(iv_device_clock_params) == 24);
+static_assert(sizeof(iv_cmd_execute_indirect) == 832 && sizeof(iv_cmd_clear_writable) == 64 && sizeof(iv_cmd_dispatch) == 24);
+static_assert(sizeof(iv_cmd_begin_query) == 24 && sizeof(iv_cmd_resolve_queries) == 48);
 #endif
 #endif

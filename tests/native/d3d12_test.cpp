@@ -237,7 +237,7 @@ void TestMistakes(Setup& setup) {
 
     canvas.Again();
     canvas.Bind(pipeline.Get());
-    canvas.list->Dispatch(1, 1, 1);
+    canvas.list->OMSetStencilRef(1);
     Expect(canvas.list->Close() == E_NOTIMPL, "a list with a missing command cannot be closed as if it were fine");
     canvas.Again();
     canvas.list->DrawInstanced(3, 1, 0, 0);

@@ -1,9 +1,16 @@
 #include "command_list.h"
 
+#ifndef _WIN32
+#include <time.h>
+#endif
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <utility>
+
+#include "formats.h"
 
 namespace ironveil {
 namespace {
@@ -13,6 +20,25 @@ const TargetDescriptor& TargetAt(D3D12_CPU_DESCRIPTOR_HANDLE handle) {
 }
 
 bool IsBuffer(const Resource& resource) { return resource.Desc().Dimension == D3D12_RESOURCE_DIMENSION_BUFFER; }
+bool Fits(const Resource& buffer, UINT64 offset, UINT64 size) { return offset <= buffer.Desc().Width && size <= buffer.Desc().Width - offset; }
+
+// Commands that a list for calculations may not have.
+bool IsForDrawing(iv_command_type type) {
+    switch (type) {
+    case IV_CMD_SET_TARGET:
+    case IV_CMD_CLEAR_TARGET:
+    case IV_CMD_CLEAR_DEPTH:
+    case IV_CMD_SET_VIEWPORT:
+    case IV_CMD_SET_SCISSOR:
+    case IV_CMD_SET_TOPOLOGY:
+    case IV_CMD_SET_VERTEX_BUFFER:
+    case IV_CMD_SET_INDEX_BUFFER:
+    case IV_CMD_DRAW:
+    case IV_CMD_DRAW_INDEXED:
+    case IV_CMD_BEGIN_QUERY: return true;
+    default: return false;
+    }
+}
 
 }  // namespace
 
@@ -23,6 +49,7 @@ void CommandList::Record(iv_command_type type, Command command) {
     static_assert(sizeof(Command) % 8 == 0);
     if (!recording_) return Fail(E_FAIL, "a command was recorded into a closed command list");
     if (FAILED(error_)) return;
+    if (type_ != D3D12_COMMAND_LIST_TYPE_DIRECT && IsForDrawing(type)) return Fail(E_INVALIDARG, "a command for drawing in a compute list");
     command.header = {static_cast<uint32_t>(type), sizeof(Command)};
     const auto* bytes = reinterpret_cast<const uint8_t*>(&command);
     const HRESULT hr = Guard([&] {
@@ -65,6 +92,7 @@ HRESULT CommandList::Reset(ID3D12CommandAllocator* allocator, ID3D12PipelineStat
     generation_ = memory->Generation();
     recording_ = true;
     state_ = {};
+    open_queries_.clear();
     error_ = S_OK;
     if (pipeline) SetPipelineState(pipeline);
     return S_OK;
@@ -75,6 +103,7 @@ HRESULT CommandList::Close() {
         Log(LogLevel::kError, "a command list was closed twice");
         return E_FAIL;
     }
+    if (!open_queries_.empty()) Fail(E_INVALIDARG, "a command list was closed while a query is still open");
     recording_ = false;
     allocator_->End();
     return error_;
@@ -88,16 +117,54 @@ bool CommandList::Recorded(iv_command_list& commands) const {
 
 // ---- Commands ----
 
+bool CommandList::Ready(Arguments& arguments) {
+    const auto no = [&](const char* why) { Fail(E_INVALIDARG, why); return false; };
+    if (!arguments.root) return no("a draw or calculation without a root signature");
+    if (!state_.pipeline) return no("a draw or calculation without a pipeline");
+    if (state_.pipeline->IsCompute() != (&arguments == &state_.computing)) return no("a draw with a compute pipeline, or a calculation with one for drawing");
+    if (!arguments.root->SameAs(state_.pipeline->Root())) return no("a draw or calculation whose pipeline was made with another root signature");
+    return true;
+}
+
 bool CommandList::ReadyToDraw() {
     const auto no = [&](const char* why) { Fail(E_INVALIDARG, why); return false; };
-    if (!state_.root) return no("a draw without a root signature");
-    if (!state_.pipeline) return no("a draw without a pipeline");
-    if (!state_.root->SameAs(state_.pipeline->Root())) return no("a draw whose pipeline was made with another root signature");
+    if (!Ready(state_.drawing)) return false;
     if (!state_.has_target) return no("a draw without a render target");
     if (state_.pipeline->UsesDepth() && !state_.has_depth) return no("a draw without the depth buffer that its pipeline uses");
-    if (state_.arguments_changed) Record(IV_CMD_SET_ROOT_ARGUMENTS, state_.arguments);
-    state_.arguments_changed = false;
+    if (std::exchange(state_.drawing.changed, false)) Record(IV_CMD_SET_ROOT_ARGUMENTS, state_.drawing.command);
     return true;
+}
+
+bool CommandList::ReadyToCompute() {
+    if (!Ready(state_.computing)) return false;
+    if (std::exchange(state_.computing.changed, false)) Record(IV_CMD_SET_ROOT_ARGUMENTS, state_.computing.command);
+    return true;
+}
+
+void CommandList::Dispatch(UINT x, UINT y, UINT z) {
+    constexpr UINT kMost = D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
+    if (x > kMost || y > kMost || z > kMost) return Fail(E_INVALIDARG, "Dispatch with more than 65535 groups in one direction");
+    if (ReadyToCompute()) Record(IV_CMD_DISPATCH, iv_cmd_dispatch{{}, {x, y, z}, 0});
+}
+
+void CommandList::ExecuteIndirect(ID3D12CommandSignature* signature, UINT max_count, ID3D12Resource* commands, UINT64 commands_offset, ID3D12Resource* count, UINT64 count_offset) {
+    const auto* kind = static_cast<CommandSignature*>(signature);
+    const auto *buffer = static_cast<Resource*>(commands), *counter = static_cast<Resource*>(count);
+    if (!kind || !buffer || !IsBuffer(*buffer) || (counter && !IsBuffer(*counter))) return Fail(E_INVALIDARG, "ExecuteIndirect without a signature or buffer");
+    iv_cmd_execute_indirect command = kind->Command();
+    const bool compute = command.kind == IV_INDIRECT_DISPATCH, indexed = command.kind == IV_INDIRECT_DRAW_INDEXED;
+    const UINT64 last = command.numbers_offset + (compute ? sizeof(D3D12_DISPATCH_ARGUMENTS) : indexed ? sizeof(D3D12_DRAW_INDEXED_ARGUMENTS) : sizeof(D3D12_DRAW_ARGUMENTS));
+    if (commands_offset % 4 || count_offset % 4 || (max_count && !Fits(*buffer, commands_offset, UINT64{max_count - 1} * command.stride + last)) || (counter && !Fits(*counter, count_offset, 4)))
+        return Fail(E_INVALIDARG, "ExecuteIndirect beyond the end of a buffer or between two numbers");
+    if (indexed && !state_.has_indices) return Fail(E_INVALIDARG, "indirect draws with indices, but without an index buffer");
+    if (!(compute ? ReadyToCompute() : ReadyToDraw())) return;
+    if (kind->Root() && !kind->Root()->SameAs(state_.pipeline->Root())) return Fail(E_INVALIDARG, "ExecuteIndirect changes the arguments of another root signature");
+    command.commands = buffer->Handle();
+    command.commands_offset = commands_offset;
+    command.count = counter ? counter->Handle() : 0;
+    command.count_offset = counter ? count_offset : 0;
+    command.max_count = max_count;
+    if (max_count) Record(IV_CMD_EXECUTE_INDIRECT, command);
 }
 
 void CommandList::DrawInstanced(UINT vertices, UINT instances, UINT first_vertex, UINT first_instance) {
@@ -105,6 +172,7 @@ void CommandList::DrawInstanced(UINT vertices, UINT instances, UINT first_vertex
 }
 
 void CommandList::DrawIndexedInstanced(UINT indices, UINT instances, UINT first_index, INT base_vertex, UINT first_instance) {
+    if (!state_.has_indices) return Fail(E_INVALIDARG, "a draw with indices, but without an index buffer");
     if (ReadyToDraw()) Record(IV_CMD_DRAW_INDEXED, iv_cmd_draw_indexed{{}, indices, instances, first_index, base_vertex, first_instance, 0});
 }
 
@@ -138,6 +206,7 @@ void CommandList::IASetIndexBuffer(const D3D12_INDEX_BUFFER_VIEW* view) {
         command.offset = place.offset;
         command.size = view->SizeInBytes;
     }
+    state_.has_indices = command.buffer != 0;
     Record(IV_CMD_SET_INDEX_BUFFER, command);
 }
 
@@ -161,46 +230,58 @@ void CommandList::RSSetScissorRects(UINT count, const D3D12_RECT* rects) {
 void CommandList::SetPipelineState(ID3D12PipelineState* pipeline) {
     if (!pipeline) return Fail(E_INVALIDARG, "SetPipelineState without a pipeline");
     state_.pipeline = static_cast<PipelineState*>(pipeline);
+    if (type_ != D3D12_COMMAND_LIST_TYPE_DIRECT && !state_.pipeline->IsCompute()) return Fail(E_INVALIDARG, "a pipeline for drawing in a compute list");
     Record(IV_CMD_SET_PIPELINE, iv_cmd_set_pipeline{{}, state_.pipeline->Handle()});
 }
 
 // ---- Arguments for the shaders ----
 
-void CommandList::SetGraphicsRootSignature(ID3D12RootSignature* signature) {
-    const auto* root = static_cast<RootSignature*>(signature);
-    if (root && state_.root && root->SameAs(*state_.root)) return;  // Direct3D keeps the arguments in this case
-    state_.root = root;
-    if (root) root->StartArguments(state_.arguments);
-    else state_.arguments = {};
-    state_.arguments_changed = state_.arguments.size != 0;
+bool CommandList::Belongs(const Arguments& arguments) {
+    if (type_ == D3D12_COMMAND_LIST_TYPE_DIRECT || &arguments == &state_.computing) return true;
+    Fail(E_INVALIDARG, "arguments for drawing in a compute list");
+    return false;
 }
 
-uint8_t* CommandList::Argument(UINT parameter, D3D12_ROOT_PARAMETER_TYPE type, const char* mistake) {
-    if (!state_.root || parameter >= state_.root->Parameters().size() || state_.root->Parameters()[parameter].type != type) {
+void CommandList::SetRoot(Arguments& arguments, ID3D12RootSignature* signature) {
+    if (!Belongs(arguments)) return;
+    const auto* root = static_cast<RootSignature*>(signature);
+    if (root && arguments.root && root->SameAs(*arguments.root)) return;  // Direct3D keeps the arguments in this case
+    arguments.root = root;
+    if (root) root->StartArguments(arguments.command);
+    else arguments.command = {};
+    arguments.command.compute = &arguments == &state_.computing;
+    arguments.changed = arguments.command.size != 0;
+}
+
+uint8_t* CommandList::Place(Arguments& arguments, UINT parameter, D3D12_ROOT_PARAMETER_TYPE type, const char* mistake) {
+    if (!Belongs(arguments)) return nullptr;
+    const auto* found = arguments.root ? arguments.root->Find(parameter, type) : nullptr;
+    if (!found) {
         Fail(E_INVALIDARG, mistake);
         return nullptr;
     }
-    state_.arguments_changed = true;
-    return state_.arguments.bytes + state_.root->Parameters()[parameter].offset;
+    arguments.changed = true;
+    return arguments.command.bytes + found->offset;
 }
 
-void CommandList::SetGraphicsRoot32BitConstants(UINT parameter, UINT count, const void* values, UINT offset) {
-    uint8_t* place = Argument(parameter, D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, "root constants for a parameter that has none");
+void CommandList::SetConstants(Arguments& arguments, UINT parameter, UINT count, const void* values, UINT offset) {
+    uint8_t* place = Place(arguments, parameter, D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, "root constants for a parameter that has none");
     if (!place) return;
-    if ((count && !values) || uint64_t{offset} + count > state_.root->Parameters()[parameter].constants) return Fail(E_INVALIDARG, "more root constants than the parameter has");
+    if ((count && !values) || uint64_t{offset} + count > arguments.root->Parameters()[parameter].constants) return Fail(E_INVALIDARG, "more root constants than the parameter has");
     if (count) memcpy(place + size_t{offset} * 4, values, size_t{count} * 4);
 }
 
-void CommandList::SetGraphicsRootConstantBufferView(UINT parameter, D3D12_GPU_VIRTUAL_ADDRESS address) {
-    uint8_t* place = Argument(parameter, D3D12_ROOT_PARAMETER_TYPE_CBV, "a constant buffer for a parameter that is none");
+void CommandList::SetAddress(Arguments& arguments, UINT parameter, D3D12_ROOT_PARAMETER_TYPE type, D3D12_GPU_VIRTUAL_ADDRESS address) {
+    uint8_t* place = Place(arguments, parameter, type, "the address of a buffer for a parameter of another kind");
     if (!place) return;
-    if (address % D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT) return Fail(E_INVALIDARG, "a constant buffer that does not start at a multiple of 256");
+    if (address % (type == D3D12_ROOT_PARAMETER_TYPE_CBV ? D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT : 4))
+        return Fail(E_INVALIDARG, "a constant buffer that does not start at a multiple of 256, or another buffer between two numbers");
     memcpy(place, &address, sizeof address);
 }
 
-void CommandList::SetGraphicsRootDescriptorTable(UINT parameter, D3D12_GPU_DESCRIPTOR_HANDLE table) {
+void CommandList::SetTable(Arguments& arguments, UINT parameter, D3D12_GPU_DESCRIPTOR_HANDLE table) {
     // The handle is the address of the first descriptor, which is what the shaders expect.
-    if (uint8_t* place = Argument(parameter, D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, "a descriptor table for a parameter that is none")) memcpy(place, &table.ptr, sizeof table.ptr);
+    if (uint8_t* place = Place(arguments, parameter, D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, "a descriptor table for a parameter that is none")) memcpy(place, &table.ptr, sizeof table.ptr);
 }
 
 void CommandList::SetDescriptorHeaps(UINT count, ID3D12DescriptorHeap* const* heaps) {
@@ -215,10 +296,16 @@ void CommandList::SetDescriptorHeaps(UINT count, ID3D12DescriptorHeap* const* he
 
 void CommandList::ResourceBarrier(UINT count, const D3D12_RESOURCE_BARRIER* barriers) {
     if (count && !barriers) return Fail(E_INVALIDARG, "ResourceBarrier without barriers");
-    // The backend runs all passes one after another, so there is nothing to wait for. An aliasing barrier is about
-    // resources that share memory, which we do not have yet.
-    for (UINT i = 0; i < count; ++i)
-        if (barriers[i].Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING) return Missing("ResourceBarrier for aliasing");
+    // The backend runs all passes one after another, so there is nothing to wait for between them. Only draws in one pass
+    // need to know when the ones before have written something. An aliasing barrier is about resources that share memory,
+    // which we do not have yet.
+    bool written = false;
+    for (UINT i = 0; i < count; ++i) {
+        const D3D12_RESOURCE_BARRIER& barrier = barriers[i];
+        if (barrier.Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING) return Missing("ResourceBarrier for aliasing");
+        written |= barrier.Type == D3D12_RESOURCE_BARRIER_TYPE_UAV || ((barrier.Transition.StateBefore | barrier.Transition.StateAfter) & D3D12_RESOURCE_STATE_UNORDERED_ACCESS) != 0;
+    }
+    if (written) Record(IV_CMD_BARRIER, iv_cmd_barrier{});
 }
 
 void CommandList::OMSetRenderTargets(UINT count, const D3D12_CPU_DESCRIPTOR_HANDLE* targets, BOOL, const D3D12_CPU_DESCRIPTOR_HANDLE* depth) {
@@ -248,8 +335,7 @@ void CommandList::ClearRenderTargetView(D3D12_CPU_DESCRIPTOR_HANDLE target, cons
 void CommandList::CopyBufferRegion(ID3D12Resource* to, UINT64 to_offset, ID3D12Resource* from, UINT64 from_offset, UINT64 size) {
     const auto *target = static_cast<Resource*>(to), *source = static_cast<Resource*>(from);
     if (!target || !source || !IsBuffer(*target) || !IsBuffer(*source)) return Fail(E_INVALIDARG, "CopyBufferRegion without two buffers");
-    const auto fits = [&](const Resource& buffer, UINT64 offset) { return offset <= buffer.Desc().Width && size <= buffer.Desc().Width - offset; };
-    if (!fits(*target, to_offset) || !fits(*source, from_offset)) return Fail(E_INVALIDARG, "CopyBufferRegion beyond the end of a buffer");
+    if (!Fits(*target, to_offset, size) || !Fits(*source, from_offset, size)) return Fail(E_INVALIDARG, "CopyBufferRegion beyond the end of a buffer");
     if (to_offset % 4 || from_offset % 4 || size % 4) return Missing("CopyBufferRegion with a place or size that is no multiple of 4");  // a rule of Metal
     Record(IV_CMD_COPY_BUFFER, iv_cmd_copy_buffer{{}, target->Handle(), to_offset, source->Handle(), from_offset, size});
 }
@@ -267,8 +353,8 @@ void CommandList::CopyTextureRegion(const D3D12_TEXTURE_COPY_LOCATION* to, UINT 
     const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& place = at_buffer.PlacedFootprint;
     const UINT level = at_texture.SubresourceIndex;
     if (!IsBuffer(buffer) || IsBuffer(texture) || level >= texture.Desc().MipLevels) return Fail(E_INVALIDARG, "CopyTextureRegion with a wrong kind of resource");
-    if (texture.Desc().Format != DXGI_FORMAT_R8G8B8A8_UNORM) return Missing("CopyTextureRegion with a depth buffer");
-    constexpr UINT kPixelSize = 4;
+    const Format format = FormatOf(texture.Desc().Format);
+    if (!format.Can(kTexture)) return Missing("CopyTextureRegion with a depth buffer");
     const UINT width = std::max(static_cast<UINT>(texture.Desc().Width) >> level, 1u), height = std::max(texture.Desc().Height >> level, 1u);
 
     // The box is a part of the source, which is the picture in the buffer for an upload and the texture otherwise.
@@ -280,7 +366,7 @@ void CommandList::CopyTextureRegion(const D3D12_TEXTURE_COPY_LOCATION* to, UINT 
     const uint64_t room_width = upload ? width : place.Footprint.Width, room_height = upload ? height : place.Footprint.Height;
 
     const bool right_layout = place.Footprint.Format == texture.Desc().Format && place.Footprint.Depth == 1 && place.Footprint.RowPitch % D3D12_TEXTURE_DATA_PITCH_ALIGNMENT == 0 &&
-                              place.Footprint.RowPitch >= uint64_t{place.Footprint.Width} * kPixelSize && place.Offset % D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT == 0;
+                              place.Footprint.RowPitch >= uint64_t{place.Footprint.Width} * format.size && place.Offset % D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT == 0;
     const bool right_area = area.front == 0 && area.back == 1 && !z && area.right <= source_width && area.bottom <= source_height && copy_width && copy_height &&
                             x + copy_width <= room_width && y + copy_height <= room_height;
     if (!right_layout || !right_area) return Fail(E_INVALIDARG, "CopyTextureRegion with a layout that does not fit");
@@ -288,7 +374,7 @@ void CommandList::CopyTextureRegion(const D3D12_TEXTURE_COPY_LOCATION* to, UINT 
     iv_cmd_copy_texture_to_buffer command = {};
     command.texture = texture.Handle();
     command.buffer = buffer.Handle();
-    command.buffer_offset = place.Offset + (upload ? uint64_t{area.top} * place.Footprint.RowPitch + uint64_t{area.left} * kPixelSize : 0);
+    command.buffer_offset = place.Offset + (upload ? uint64_t{area.top} * place.Footprint.RowPitch + uint64_t{area.left} * format.size : 0);
     command.row_pitch = place.Footprint.RowPitch;
     command.level = level;
     command.x = upload ? x : area.left;
@@ -298,14 +384,69 @@ void CommandList::CopyTextureRegion(const D3D12_TEXTURE_COPY_LOCATION* to, UINT 
     Record(upload ? IV_CMD_COPY_BUFFER_TO_TEXTURE : IV_CMD_COPY_TEXTURE_TO_BUFFER, command);
 }
 
+void CommandList::ClearWritable(D3D12_CPU_DESCRIPTOR_HANDLE view, ID3D12Resource* resource, const void* values, bool is_float, UINT rectangles) {
+    const auto* target = static_cast<Resource*>(resource);
+    if (rectangles) return Missing("ClearUnorderedAccessView with rectangles");
+    if (!target || !view.ptr || !values) return Fail(E_INVALIDARG, "ClearUnorderedAccessView without a view, resource or value");
+    iv_cmd_clear_writable command = {};
+    command.resource = target->Handle();
+    // The program gives the view twice. This is the copy for the CPU, so it can be read now.
+    command.descriptor = *reinterpret_cast<const iv_descriptor*>(view.ptr);
+    command.is_float = is_float;
+    memcpy(command.values, values, sizeof command.values);
+    if (!command.descriptor.address && !command.descriptor.texture) return Fail(E_INVALIDARG, "ClearUnorderedAccessView with an empty view");
+    const DXGI_FORMAT format = target->Desc().Format;
+    if (is_float && (format == DXGI_FORMAT_R32_UINT || format == DXGI_FORMAT_R32_SINT)) return Fail(E_INVALIDARG, "ClearUnorderedAccessViewFloat for integers");
+    Record(IV_CMD_CLEAR_WRITABLE, command);
+}
+
+// ---- Queries ----
+
+const QueryHeap* CommandList::CheckQuery(ID3D12QueryHeap* heap, D3D12_QUERY_TYPE type, UINT index) {
+    const auto* queries = static_cast<QueryHeap*>(heap);
+    if (queries && queries->Holds(type) && index < queries->Count()) return queries;
+    Fail(E_INVALIDARG, "a query of the wrong kind, or beyond the end of its heap");
+    return nullptr;
+}
+
+void CommandList::BeginQuery(ID3D12QueryHeap* heap, D3D12_QUERY_TYPE type, UINT index) {
+    if (type == D3D12_QUERY_TYPE_TIMESTAMP) return Fail(E_INVALIDARG, "a time has no beginning, only an end");
+    const auto* queries = CheckQuery(heap, type, index);
+    if (!queries) return;
+    const std::pair query(queries, index);
+    if (std::find(open_queries_.begin(), open_queries_.end(), query) != open_queries_.end()) return Fail(E_INVALIDARG, "a query that has already begun");
+    if (const HRESULT hr = Guard([&] { open_queries_.push_back(query); return S_OK; }); FAILED(hr)) return Fail(hr, "no memory for a query");
+    Record(IV_CMD_BEGIN_QUERY, iv_cmd_begin_query{{}, queries->Handle(), index, 0});
+}
+
+void CommandList::EndQuery(ID3D12QueryHeap* heap, D3D12_QUERY_TYPE type, UINT index) {
+    const auto* queries = CheckQuery(heap, type, index);
+    if (!queries) return;
+    if (type != D3D12_QUERY_TYPE_TIMESTAMP) {
+        const auto query = std::find(open_queries_.begin(), open_queries_.end(), std::pair(queries, index));
+        if (query == open_queries_.end()) return Fail(E_INVALIDARG, "the end of a query that has not begun");
+        open_queries_.erase(query);
+    }
+    Record(IV_CMD_END_QUERY, iv_cmd_end_query{{}, queries->Handle(), index, 0});
+}
+
+void CommandList::ResolveQueryData(ID3D12QueryHeap* heap, D3D12_QUERY_TYPE type, UINT first, UINT count, ID3D12Resource* target, UINT64 offset) {
+    const auto* queries = CheckQuery(heap, type, first);
+    const auto* buffer = static_cast<Resource*>(target);
+    if (!queries) return;
+    if (count > queries->Count() - first || !buffer || !IsBuffer(*buffer) || offset % 8 || !Fits(*buffer, offset, UINT64{count} * 8))
+        return Fail(E_INVALIDARG, "ResolveQueryData beyond the end of the heap or buffer, or to a place that is no multiple of 8");
+    if (count) Record(IV_CMD_RESOLVE_QUERIES, iv_cmd_resolve_queries{{}, queries->Handle(), first, count, buffer->Handle(), offset, type == D3D12_QUERY_TYPE_BINARY_OCCLUSION, 0});
+}
+
 // ---- The queue ----
 
 void CommandQueue::ExecuteCommandLists(UINT count, ID3D12CommandList* const* lists) {
     const HRESULT hr = Guard([&] {
         std::vector<iv_command_list> commands(count);
         for (UINT i = 0; i < count; ++i) {
-            if (!lists[i] || !static_cast<CommandList*>(lists[i])->Recorded(commands[i])) {
-                Log(LogLevel::kError, "ExecuteCommandLists with a list that is open, failed or whose allocator was reset. Nothing was executed");
+            if (!lists[i] || lists[i]->GetType() != desc_.Type || !static_cast<CommandList*>(lists[i])->Recorded(commands[i])) {
+                Log(LogLevel::kError, "ExecuteCommandLists with a list that is open, failed, for another kind of queue or whose allocator was reset. Nothing was executed");
                 return S_FALSE;
             }
         }
@@ -314,6 +455,35 @@ void CommandQueue::ExecuteCommandLists(UINT count, ID3D12CommandList* const* lis
     });
     // The function has no result. The backend has marked the device as lost, which GetDeviceRemovedReason reports.
     if (FAILED(hr)) Log(LogLevel::kError, "the commands could not be executed (0x%08x)", static_cast<unsigned>(hr));
+}
+
+HRESULT CommandQueue::GetTimestampFrequency(UINT64* frequency) {
+    if (!frequency) return E_INVALIDARG;
+    iv_device_clock_params params = {Parent().Handle(), 0, 0};
+    const HRESULT hr = ToHresult(iv_call(IV_DEVICE_CLOCK, &params));
+    *frequency = params.frequency;
+    return hr;
+}
+
+// Both clocks at the same moment. The one of the CPU is QueryPerformanceCounter on Windows and counts nanoseconds here
+// otherwise. It is read before and after the other one, and the middle is the best guess.
+HRESULT CommandQueue::GetClockCalibration(UINT64* gpu, UINT64* cpu) {
+    if (!gpu || !cpu) return E_INVALIDARG;
+    const auto now = [] {
+#ifdef _WIN32
+        LARGE_INTEGER counter;
+        QueryPerformanceCounter(&counter);
+        return static_cast<UINT64>(counter.QuadPart);
+#else
+        return static_cast<UINT64>(clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+#endif
+    };
+    iv_device_clock_params params = {Parent().Handle(), 0, 0};
+    const UINT64 before = now();
+    const HRESULT hr = ToHresult(iv_call(IV_DEVICE_CLOCK, &params));
+    *cpu = before + (now() - before) / 2;
+    *gpu = params.time;
+    return hr;
 }
 
 HRESULT CommandQueue::Signal(ID3D12Fence* fence, UINT64 value) {

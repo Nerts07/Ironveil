@@ -25,10 +25,10 @@ x86_64-w64-mingw32-g++ -std=c++20 -O2 -Wall -Wextra -static -mwindows tests/cube
   -o "$out/cube.exe" -ld3d12 -ldxgi -ldxguid -luuid & jobs+=($!)
 x86_64-w64-mingw32-g++ -std=c++20 -O2 -Wall -Wextra -static -mwindows tests/triangle/d3d12_triangle.cpp tests/triangle/platform_windows.cpp \
   -o "$out/triangle.exe" -ld3d12 -ldxgi -ldxguid -luuid & jobs+=($!)
-x86_64-w64-mingw32-g++ -std=c++20 -O1 -Wall -Wextra -static -mwindows '-DTRIANGLE_DXIL_FOLDER="G:/tests/shaders/compiled"' tests/native/d3d12_test.cpp \
-  tests/triangle/platform_windows.cpp -o "$out/d3d12_test.exe" -ld3d12 -ldxgi -ldxguid -luuid & jobs+=($!)
-x86_64-w64-mingw32-g++ -std=c++20 -O1 -Wall -Wextra -static -mwindows '-DTRIANGLE_DXIL_FOLDER="G:/tests/shaders/compiled"' tests/native/d3d12_scene_test.cpp \
-  tests/triangle/platform_windows.cpp -o "$out/d3d12_scene_test.exe" -ld3d12 -ldxgi -ldxguid -luuid & jobs+=($!)
+for name in d3d12_test d3d12_scene_test d3d12_compute_test; do
+  x86_64-w64-mingw32-g++ -std=c++20 -O1 -Wall -Wextra -static -mwindows '-DTRIANGLE_DXIL_FOLDER="G:/tests/shaders/compiled"' tests/native/$name.cpp \
+    tests/triangle/platform_windows.cpp -o "$out/$name.exe" -ld3d12 -ldxgi -ldxguid -luuid & jobs+=($!)
+done
 x86_64-w64-mingw32-g++ -O2 -Wall -Wextra -static -mwindows tests/windows/compile_shader.cpp \
   -o "$out/compile_shader.exe" -ld3dcompiler_47 & jobs+=($!)
 failed=0

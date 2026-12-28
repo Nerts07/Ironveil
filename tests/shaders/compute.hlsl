@@ -1,0 +1,294 @@
+// Small shaders whose results are exact numbers, so that tests/native/d3d12_compute_test.cpp can check every one.
+// The test makes one root signature that all of them share, and each shader uses a part of it.
+// scripts/compile-dxil.sh finds the shaders by their names: _cs is a compute shader, _vs and _ps are for drawing.
+cbuffer Numbers : register(b0) { uint4 a, b; };      // numbers inside the root signature
+cbuffer Factors : register(b1) { uint4 factors; };   // a constant buffer, given by its address
+StructuredBuffer<uint> source : register(t8);        // the next two are given by their address, too
+RWStructuredBuffer<uint> target : register(u8);
+
+// ---- Who am I? ----
+struct Place { uint3 group, local, thread; uint index; };
+RWStructuredBuffer<Place> places : register(u0);
+
+[numthreads(4, 3, 2)]
+void places_cs(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint3 thread : SV_DispatchThreadID, uint index : SV_GroupIndex) {
+    const Place place = {group, local, thread, index};
+    places[thread.x + a.x * (thread.y + a.y * thread.z)] = place;
+}
+
+// ---- The threads of a group work together: each number becomes the sum of all before it ----
+StructuredBuffer<uint> numbers : register(t0);
+RWByteAddressBuffer bytes : register(u0);
+groupshared uint sums[64];
+
+[numthreads(64, 1, 1)]
+void sums_cs(uint3 thread : SV_DispatchThreadID, uint index : SV_GroupIndex) {
+    sums[index] = numbers[thread.x];
+    for (uint step = 1; step < 64; step *= 2) {
+        GroupMemoryBarrierWithGroupSync();
+        const uint before = index >= step ? sums[index - step] : 0;
+        GroupMemoryBarrierWithGroupSync();
+        sums[index] += before;
+    }
+    bytes.Store(thread.x * 4, sums[index]);
+}
+
+// The largest group that Direct3D allows: 1024 threads, which share 32 KB.
+groupshared uint most[8192];
+
+[numthreads(32, 32, 1)]
+void largest_cs(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
+    uint i;
+    for (i = 0; i < 8; ++i) most[index * 8 + i] = (index * 8 + i) * 2654435761u + group.x;
+    GroupMemoryBarrierWithGroupSync();
+    uint sum = 0;  // of eight numbers that eight other threads have written
+    for (i = 0; i < 8; ++i) sum += most[(index * 5 + i * 1031) % 8192];
+    bytes.Store((group.x * 1024 + index) * 4, sum);
+}
+
+// ---- Plain bytes, and operations that no other thread can disturb ----
+ByteAddressBuffer raw : register(t0);
+
+[numthreads(16, 1, 1)]
+void raw_cs(uint3 thread : SV_DispatchThreadID) {
+    const uint i = thread.x, at = 64 + i * 40;
+    bytes.Store(at, raw.Load(i * 4));
+    bytes.Store2(at + 4, raw.Load2(i * 4 + 4));
+    bytes.Store3(at + 12, raw.Load3(i * 4 + 8));
+    bytes.Store4(at + 24, raw.Load4(i * 4 + 12));
+    uint old;
+    bytes.InterlockedAdd(0, i + 1);
+    bytes.InterlockedMin(4, i * 7 + 3);
+    bytes.InterlockedMax(8, i * 7 + 3);
+    bytes.InterlockedAnd(12, ~(1u << (i % 32)));
+    bytes.InterlockedOr(16, 1u << (i % 31));
+    bytes.InterlockedXor(20, i * 2654435761u);
+    bytes.InterlockedExchange(24, i + 100, old);  // the last one stays, and all others are added up below
+    bytes.InterlockedAdd(28, old);
+    uint seen = 0;
+    for (;;) {  // an addition that tries until no other thread was faster
+        bytes.InterlockedCompareExchange(32, seen, seen + i, old);
+        if (old == seen) break;
+        seen = old;
+    }
+}
+
+// ---- Buffers whose values the GPU converts ----
+Buffer<float4> read_floats : register(t0);
+RWBuffer<float4> floats : register(u0);
+Buffer<uint> read_uints : register(t0);
+RWBuffer<uint> uints : register(u0);
+Buffer<int> read_ints : register(t0);
+RWBuffer<int> ints : register(u0);
+
+[numthreads(8, 1, 1)]
+void typed_float_cs(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x < a.x) floats[a.x - 1 - thread.x] = read_floats[thread.x];
+}
+[numthreads(8, 1, 1)]
+void typed_reload_cs(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x < a.x) floats[thread.x] = floats[thread.x].wzyx;
+}
+[numthreads(8, 1, 1)]
+void typed_uint_cs(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x < a.x) uints[a.x - 1 - thread.x] = read_uints[thread.x] + a.y;
+    InterlockedAdd(uints[a.x], thread.x + 1);
+}
+[numthreads(8, 1, 1)]
+void typed_int_cs(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x < a.x) ints[a.x - 1 - thread.x] = read_ints[thread.x] - (int)a.y;
+    InterlockedMin(ints[a.x], -(int)thread.x);
+}
+
+// ---- Textures ----
+Texture2D<float4> picture : register(t0);
+RWTexture2D<float4> drawing : register(u0);
+Texture2D<uint> weights : register(t0);
+RWTexture2D<uint> votes : register(u0);
+Texture2D<int> signed_weights : register(t0);
+RWTexture2D<int> lowest : register(u0);
+SamplerState smooth_sampler : register(s0);
+SamplerState sharp_sampler : register(s1);
+RWStructuredBuffer<float4> colors : register(u0);
+
+[numthreads(8, 8, 1)]
+void shrink_cs(uint3 thread : SV_DispatchThreadID) {  // makes a mip level from the one above
+    const int3 at = int3(thread.xy * 2, 0);
+    drawing[thread.xy] = (picture.Load(at) + picture.Load(at + int3(1, 0, 0)) + picture.Load(at + int3(0, 1, 0)) + picture.Load(at + int3(1, 1, 0))) * 0.25;
+}
+[numthreads(8, 8, 1)]
+void swap_cs(uint3 thread : SV_DispatchThreadID) {
+    drawing[thread.xy] = drawing[thread.xy].bgra;
+}
+[numthreads(8, 8, 1)]
+void votes_cs(uint3 thread : SV_DispatchThreadID) {
+    const uint2 at = thread.xy % a.xy;
+    InterlockedAdd(votes[at], thread.x * 1000 + thread.y + weights.Load(int3(at, 0)));
+}
+[numthreads(8, 8, 1)]
+void lowest_cs(uint3 thread : SV_DispatchThreadID) {
+    const uint2 at = thread.xy % a.xy;
+    InterlockedMin(lowest[at], signed_weights.Load(int3(at, 0)) - (int)(thread.x * 1000 + thread.y));
+}
+[numthreads(4, 1, 1)]
+void sample_cs(uint3 thread : SV_DispatchThreadID) {  // in the middle of a pixel, and between two of them
+    colors[thread.x * 2] = picture.SampleLevel(sharp_sampler, float2((thread.x + 0.5) / a.x, 0.5), a.y);
+    colors[thread.x * 2 + 1] = picture.SampleLevel(smooth_sampler, float2((thread.x + 1.0) / a.x, 0.5), a.y);
+}
+
+// ---- Lists that grow and shrink ----
+ConsumeStructuredBuffer<uint2> waiting : register(u0);
+AppendStructuredBuffer<uint2> kept : register(u1);
+RWStructuredBuffer<uint> tickets : register(u2);
+
+[numthreads(16, 1, 1)]
+void sort_cs(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= a.x) return;
+    const uint2 item = waiting.Consume();
+    if (item.x % 3 == 0) kept.Append(uint2(item.x, item.y * 2));
+    tickets[tickets.IncrementCounter()] = item.x;
+}
+
+// ---- How large is it? ----
+struct Wide { float3 x; uint y[4]; };
+StructuredBuffer<Wide> sized_0 : register(t0);
+ByteAddressBuffer sized_1 : register(t1);
+Buffer<float4> sized_2 : register(t2);
+Texture2D<float4> sized_3 : register(t3);
+RWStructuredBuffer<uint> answers : register(u0);
+RWByteAddressBuffer sized_u1 : register(u1);
+RWBuffer<uint> sized_u2 : register(u2);
+RWTexture2D<float4> sized_u3 : register(u3);
+
+[numthreads(1, 1, 1)]
+void sizes_cs() {
+    uint x, y, z;
+    sized_0.GetDimensions(x, y);
+    answers[0] = x;
+    answers[1] = y;
+    sized_1.GetDimensions(x);
+    answers[2] = x;
+    sized_2.GetDimensions(x);
+    answers[3] = x;
+    sized_3.GetDimensions(0, x, y, z);
+    answers[4] = x;
+    answers[5] = y;
+    answers[6] = z;
+    sized_u1.GetDimensions(x);
+    answers[7] = x;
+    sized_u2.GetDimensions(x);
+    answers[8] = x;
+    sized_u3.GetDimensions(x, y);
+    answers[9] = x;
+    answers[10] = y;
+    answers.GetDimensions(x, y);
+    answers[11] = x;
+    answers[12] = y;
+}
+
+// ---- Beyond the end: reads give 0, and writes do nothing ----
+Buffer<uint> small_t2 : register(t2);
+RWStructuredBuffer<uint> small_u1 : register(u1);
+RWByteAddressBuffer small_u2 : register(u2);
+RWBuffer<uint> small_u3 : register(u3);
+
+[numthreads(4, 1, 1)]
+void bounds_cs(uint3 thread : SV_DispatchThreadID) {  // a.x: how many numbers each of them has
+    const uint i = thread.x, beyond = a.x + i * a.y;
+    answers[i * 8] = numbers[beyond];
+    answers[i * 8 + 1] = sized_1.Load(beyond * 4);
+    answers[i * 8 + 2] = small_t2[beyond];
+    answers[i * 8 + 3] = asuint(sized_3.Load(int3(beyond, 0, 0)).x);
+    answers[i * 8 + 4] = small_u1[beyond];
+    answers[i * 8 + 5] = small_u2.Load(beyond * 4);
+    answers[i * 8 + 6] = small_u3[beyond];
+    answers[i * 8 + 7] = numbers[i % a.x] + sized_1.Load(i % a.x * 4) + small_t2[i % a.x];  // and these are inside
+    small_u1[beyond] = 0xdead;
+    small_u2.Store(beyond * 4, 0xdead);
+    small_u3[beyond] = 0xdead;
+}
+
+// ---- Work in the right order ----
+// Each step reads what the step before has written. Threads need different times, so a step that starts too early
+// reads a wrong number.
+[numthreads(64, 1, 1)]
+void chain_cs(uint3 thread : SV_DispatchThreadID) {
+    const uint from = a.x * 64, to = (1 - a.x) * 64;  // two halves take turns
+    uint value = target[from + (thread.x + 1) % 64];
+    for (uint i = 0; i < thread.x * a.z; ++i) value = value * 1664525 + 1013904223;
+    target[to + thread.x] = value ^ a.y;
+}
+// The same for the pixels of a row, where each draw needs the one before.
+float4 chain_ps(float4 position : SV_Position, nointerpolation uint id : ID) : SV_Target {
+    const uint x = (uint)position.x, from = b.z * 64, to = (1 - b.z) * 64;
+    uint value = target[from + (x + 1) % 64];
+    for (uint i = 0; i < x * a.y; ++i) value = value * 1664525 + 1013904223;
+    target[to + x] = value ^ b.w;
+    return 1;
+}
+// Copies numbers after some work, so that whoever does not wait reads old ones.
+[numthreads(16, 1, 1)]
+void copy_cs(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= a.x) return;
+    uint waste = thread.x;
+    for (uint i = 0; i < a.y; ++i) waste = waste * 1664525 + 1013904223;
+    target[thread.x] = source[thread.x] + (waste == 0x12345678 && a.y == 1 ? 1 : 0);
+}
+
+// ---- What a command of ExecuteIndirect has brought along ----
+[numthreads(2, 1, 1)]
+void tally_cs(uint3 thread : SV_DispatchThreadID, uint3 group : SV_GroupID) {
+    const uint at = a.x * 4;
+    InterlockedAdd(target[at], 1);
+    InterlockedAdd(target[at + 1], (group.x + 1) * (group.y + 1) * (group.z + 1) * a.y);
+    InterlockedAdd(target[at + 2], factors.x);
+    InterlockedAdd(target[at + 3], source[b.x]);
+}
+// Decides which objects are drawn, and writes a command for each of them.
+struct DrawCommand { uint id; uint4 draw; };
+AppendStructuredBuffer<DrawCommand> commands : register(u1);
+
+[numthreads(16, 1, 1)]
+void cull_cs(uint3 thread : SV_DispatchThreadID) {
+    if (thread.x >= a.x || thread.x % 3 == 1) return;
+    const DrawCommand command = {thread.x, uint4(6, 1, 0, 0)};
+    commands.Append(command);
+}
+
+// ---- Drawing: rectangles that count their pixels ----
+struct Rectangle { float left, top, right, bottom; };  // in pixels
+StructuredBuffer<Rectangle> rectangles : register(t8);
+struct Corner {
+    float4 position : SV_Position;
+    nointerpolation uint id : ID;
+};
+static const uint kCorners[6] = {0, 1, 2, 2, 1, 3};
+
+Corner MakeCorner(uint corner, uint id) {  // b.xy: size of the target in pixels, a.z: depth
+    const Rectangle r = rectangles[id];
+    const float2 at = float2(corner % 2 ? r.right : r.left, corner / 2 ? r.bottom : r.top);
+    Corner result;
+    result.position = float4(at / float2(b.xy) * float2(2, -2) + float2(-1, 1), asfloat(a.z), 1);
+    result.id = id;
+    return result;
+}
+Corner rect_vs(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
+    return MakeCorner(kCorners[vertex % 6], a.x + instance);
+}
+Corner indexed_vs(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {  // the index says which corner
+    return MakeCorner(vertex % 4, a.x + instance + vertex / 4);
+}
+Corner noting_vs(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {  // writes numbers, too
+    target[b.z + vertex] = vertex * 3 + 1;
+    return MakeCorner(kCorners[vertex % 6], a.x + instance);
+}
+float4 plain_ps(Corner corner) : SV_Target { return float4(1, 0.5, 0, 1); }
+float4 count_ps(Corner corner) : SV_Target {
+    InterlockedAdd(target[corner.id], 1);
+    return float4(1, 1, 0, 1);
+}
+[earlydepthstencil]
+float4 early_ps(Corner corner) : SV_Target {  // the depth test comes first, so hidden pixels do not count
+    InterlockedAdd(target[corner.id], 1);
+    return float4(0, 1, 1, 1);
+}

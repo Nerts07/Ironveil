@@ -45,6 +45,10 @@ Device::~Device() {
 
 HRESULT Device::SetName(LPCWSTR name) { return DeviceChild<ID3D12Pageable>::SetDebugName(private_, name); }
 
+namespace {
+bool DrawsOrComputes(D3D12_COMMAND_LIST_TYPE type) { return type == D3D12_COMMAND_LIST_TYPE_DIRECT || type == D3D12_COMMAND_LIST_TYPE_COMPUTE; }
+}  // namespace
+
 // ---- What works ----
 
 HRESULT Device::CheckFeatureSupport(D3D12_FEATURE feature, void* data, UINT size) {
@@ -84,7 +88,7 @@ HRESULT Device::CheckFeatureSupport(D3D12_FEATURE feature, void* data, UINT size
 
 HRESULT Device::CreateCommandQueue(const D3D12_COMMAND_QUEUE_DESC* desc, REFIID riid, void** result) {
     if (!desc) return E_INVALIDARG;
-    if (desc->Type != D3D12_COMMAND_LIST_TYPE_DIRECT) return NotImplemented("a command queue for compute, copy or video");
+    if (!DrawsOrComputes(desc->Type)) return NotImplemented("a command queue for copies or video");
     return Guard([&] {
         iv_queue_create_params params = {Handle(), 0};
         if (const iv_status status = iv_call(IV_QUEUE_CREATE, &params); status != IV_OK) return ToHresult(status);
@@ -96,12 +100,12 @@ HRESULT Device::CreateCommandQueue(const D3D12_COMMAND_QUEUE_DESC* desc, REFIID 
 }
 
 HRESULT Device::CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE type, REFIID riid, void** result) {
-    if (type != D3D12_COMMAND_LIST_TYPE_DIRECT) return NotImplemented("a command allocator for bundles, compute, copy or video");
+    if (!DrawsOrComputes(type)) return NotImplemented("a command allocator for bundles, copies or video");
     return Guard([&] { return Hand(new CommandAllocator(*this, type), riid, result); });
 }
 
 HRESULT Device::CreateCommandList(UINT, D3D12_COMMAND_LIST_TYPE type, ID3D12CommandAllocator* allocator, ID3D12PipelineState* pipeline, REFIID riid, void** result) {
-    if (type != D3D12_COMMAND_LIST_TYPE_DIRECT) return NotImplemented("a command list for bundles, compute, copy or video");
+    if (!DrawsOrComputes(type)) return NotImplemented("a command list for bundles, copies or video");
     return Guard([&] {
         ComPtr<CommandList> list;
         list.Attach(new CommandList(*this, type));
@@ -116,6 +120,35 @@ HRESULT Device::CreateGraphicsPipelineState(const D3D12_GRAPHICS_PIPELINE_STATE_
         PipelineState* pipeline = nullptr;
         if (const HRESULT hr = PipelineState::Create(*this, *desc, &pipeline); FAILED(hr)) return hr;
         return Hand(pipeline, riid, result);
+    });
+}
+
+HRESULT Device::CreateComputePipelineState(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID riid, void** result) {
+    if (!desc) return E_INVALIDARG;
+    return Guard([&] {
+        PipelineState* pipeline = nullptr;
+        if (const HRESULT hr = PipelineState::CreateCompute(*this, *desc, &pipeline); FAILED(hr)) return hr;
+        return Hand(pipeline, riid, result);
+    });
+}
+
+HRESULT Device::CreateCommandSignature(const D3D12_COMMAND_SIGNATURE_DESC* desc, ID3D12RootSignature* root, REFIID riid, void** result) {
+    if (!desc) return E_INVALIDARG;
+    return Guard([&] {
+        CommandSignature* signature = nullptr;
+        if (const HRESULT hr = CommandSignature::Create(*this, *desc, static_cast<RootSignature*>(root), &signature); FAILED(hr)) return hr;
+        return Hand(signature, riid, result);
+    });
+}
+
+HRESULT Device::CreateQueryHeap(const D3D12_QUERY_HEAP_DESC* desc, REFIID riid, void** result) {
+    if (!desc || !desc->Count) return E_INVALIDARG;
+    if (desc->Type != D3D12_QUERY_HEAP_TYPE_OCCLUSION && desc->Type != D3D12_QUERY_HEAP_TYPE_TIMESTAMP) return NotImplemented("a query heap for statistics, copy queues or video");
+    return Guard([&] {
+        iv_query_heap_create_params params = {Handle(), desc->Type == D3D12_QUERY_HEAP_TYPE_TIMESTAMP ? uint32_t{IV_QUERY_TIME} : uint32_t{IV_QUERY_PIXELS}, desc->Count, 0};
+        if (const iv_status status = iv_call(IV_QUERY_HEAP_CREATE, &params); status != IV_OK) return ToHresult(status);
+        BridgeObject handle(params.heap);
+        return Hand(new QueryHeap(*this, *desc, std::move(handle)), riid, result);
     });
 }
 
@@ -172,8 +205,6 @@ HRESULT Device::GetDeviceRemovedReason() {
 
 // ---- What does not work yet ----
 
-HRESULT Device::CreateComputePipelineState(const D3D12_COMPUTE_PIPELINE_STATE_DESC*, REFIID, void**) { return NotImplemented("ID3D12Device::CreateComputePipelineState"); }
-void Device::CreateUnorderedAccessView(ID3D12Resource*, ID3D12Resource*, const D3D12_UNORDERED_ACCESS_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) { NotImplemented("ID3D12Device::CreateUnorderedAccessView"); }
 D3D12_RESOURCE_ALLOCATION_INFO Device::AllocationInfo() {
     NotImplemented("ID3D12Device::GetResourceAllocationInfo");
     return {UINT64_MAX, 0};  // Direct3D's own sign for a failure
@@ -187,9 +218,7 @@ HRESULT Device::OpenSharedHandle(HANDLE, REFIID, void**) { return NotImplemented
 HRESULT Device::OpenSharedHandleByName(LPCWSTR, DWORD, HANDLE*) { return NotImplemented("ID3D12Device::OpenSharedHandleByName"); }
 HRESULT Device::MakeResident(UINT, ID3D12Pageable* const*) { return NotImplemented("ID3D12Device::MakeResident"); }
 HRESULT Device::Evict(UINT, ID3D12Pageable* const*) { return NotImplemented("ID3D12Device::Evict"); }
-HRESULT Device::CreateQueryHeap(const D3D12_QUERY_HEAP_DESC*, REFIID, void**) { return NotImplemented("ID3D12Device::CreateQueryHeap"); }
 HRESULT Device::SetStablePowerState(BOOL) { return NotImplemented("ID3D12Device::SetStablePowerState"); }
-HRESULT Device::CreateCommandSignature(const D3D12_COMMAND_SIGNATURE_DESC*, ID3D12RootSignature*, REFIID, void**) { return NotImplemented("ID3D12Device::CreateCommandSignature"); }
 void Device::GetResourceTiling(ID3D12Resource*, UINT*, D3D12_PACKED_MIP_INFO*, D3D12_TILE_SHAPE*, UINT*, UINT, D3D12_SUBRESOURCE_TILING*) { NotImplemented("ID3D12Device::GetResourceTiling"); }
 
 }  // namespace ironveil

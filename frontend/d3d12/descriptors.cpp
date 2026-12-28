@@ -3,6 +3,7 @@
 #include <cstring>
 
 #include "command_list.h"
+#include "formats.h"
 
 namespace ironveil {
 
@@ -102,22 +103,101 @@ void Device::CreateConstantBufferView(const D3D12_CONSTANT_BUFFER_VIEW_DESC* des
     descriptor = {desc->BufferLocation, 0, desc->SizeInBytes};
 }
 
+namespace {
+
+// There are three kinds of views of a buffer: values with a format, which the GPU converts; plain bytes ("raw"); and
+// items of a fixed size ("structured"), which may have a counter for appending.
+struct BufferPart {
+    DXGI_FORMAT format;
+    UINT64 first;  // the first value, 32-bit number or item
+    UINT count;
+    UINT item_size;
+    bool raw, write;
+    const Resource* counter;
+    UINT64 counter_offset;
+};
+
+// Returns why the view cannot be made, or nullptr.
+const char* MakeBufferView(Resource& buffer, const BufferPart& part, iv_descriptor& descriptor) {
+    const D3D12_RESOURCE_DESC& made = buffer.Desc();
+    const bool typed = !part.raw && part.format != DXGI_FORMAT_UNKNOWN;
+    UINT size = part.item_size;
+    if (part.raw) {
+        if (part.format != DXGI_FORMAT_R32_TYPELESS || part.item_size) return "plain bytes need the format R32_TYPELESS and no item size";
+        size = 4;
+        if (part.first * size % D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT) return "plain bytes must start at a multiple of 16";
+    } else if (typed) {
+        const Format format = FormatOf(part.format);
+        if (!format.Can(kValues)) {
+            NotImplemented("a view of a buffer in a format that has no test");
+            return "the format is missing";
+        }
+        if (part.item_size) return "values with a format have no item size";
+        size = format.size;
+    } else if (!size || size % 4 || size > D3D12_REQ_MULTI_ELEMENT_STRUCTURE_SIZE_IN_BYTES) {
+        return "the size of an item must be a multiple of 4 and at most 2048";
+    }
+    if (part.write && !(made.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)) return "the buffer was not made for unordered access";
+    if (!part.count || part.first > made.Width / size || part.count > made.Width / size - part.first) return "the view is empty or goes beyond the end of the buffer";
+
+    const UINT64 offset = part.first * size, bytes = UINT64{part.count} * size;
+    descriptor = {buffer.GetGPUVirtualAddress() + offset, 0, bytes};
+    if (!typed && !part.counter) return nullptr;
+
+    iv_buffer_view_create_params params = {};
+    params.buffer = buffer.Handle();
+    params.offset = offset;
+    params.size = bytes;
+    params.format = typed ? static_cast<uint32_t>(part.format) : 0;
+    params.writable = part.write;
+    if (part.counter) {
+        const D3D12_RESOURCE_DESC& counter = part.counter->Desc();
+        if (typed || part.raw || !part.write) return "only items of a fixed size can have a counter";
+        if (counter.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || !(counter.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) ||
+            part.counter_offset % D3D12_UAV_COUNTER_PLACEMENT_ALIGNMENT || part.counter_offset >= counter.Width || counter.Width - part.counter_offset < 4)
+            return "the counter is at a wrong place";
+        params.counter = part.counter->Handle();
+        params.counter_offset = part.counter_offset;
+    }
+    descriptor = {};
+    if (const iv_status status = iv_call(IV_BUFFER_VIEW_CREATE, &params); status != IV_OK) {
+        if (status == IV_ERROR_UNSUPPORTED) NotImplemented("a view of a buffer with a format that starts between two multiples of 16 bytes");
+        return "Metal refused it";
+    }
+    descriptor = params.descriptor;
+    return nullptr;
+}
+
+}  // namespace
+
 void Device::CreateShaderResourceView(ID3D12Resource* resource, const D3D12_SHADER_RESOURCE_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE target) {
     if (!target.ptr) return;
     auto& descriptor = *reinterpret_cast<iv_descriptor*>(target.ptr);
     descriptor = {};
-    const auto* texture = static_cast<Resource*>(resource);
-    if (!texture) {
-        NotImplemented("CreateShaderResourceView without a resource");
+    auto* made_from = static_cast<Resource*>(resource);
+    if (!made_from) {  // Direct3D allows an empty view, which reads zeros. That is what an empty descriptor does
+        if (!desc) Log(LogLevel::kError, "CreateShaderResourceView without a resource and a description");
+        else if (desc->ViewDimension != D3D12_SRV_DIMENSION_BUFFER && desc->ViewDimension != D3D12_SRV_DIMENSION_TEXTURE2D) NotImplemented("an empty view that is not of a buffer or a texture with two dimensions");
         return;
     }
-    const D3D12_RESOURCE_DESC& made = texture->Desc();
-    if (made.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || made.Format != DXGI_FORMAT_R8G8B8A8_UNORM) {
-        NotImplemented("CreateShaderResourceView for a buffer or a depth texture");
+    const D3D12_RESOURCE_DESC& made = made_from->Desc();
+    if (made.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
+        if (!desc || desc->ViewDimension != D3D12_SRV_DIMENSION_BUFFER) return Log(LogLevel::kError, "CreateShaderResourceView for a buffer without its description");
+        const auto& part = desc->Buffer;
+        if (desc->Shader4ComponentMapping != D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING) {
+            NotImplemented("CreateShaderResourceView for a buffer with another order of colours");
+            return;
+        }
+        const char* problem = MakeBufferView(*made_from, {desc->Format, part.FirstElement, part.NumElements, part.StructureByteStride, (part.Flags & D3D12_BUFFER_SRV_FLAG_RAW) != 0, false, nullptr, 0}, descriptor);
+        if (problem) Log(LogLevel::kError, "CreateShaderResourceView: %s", problem);
+        return;
+    }
+    if (made.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || !FormatOf(made.Format).Can(kTexture)) {
+        NotImplemented("CreateShaderResourceView for a depth texture");
         return;
     }
     iv_texture_view_create_params params = {};
-    params.texture = texture->Handle();
+    params.texture = made_from->Handle();
     params.levels = made.MipLevels;
     if (desc) {
         const auto& part = desc->Texture2D;
@@ -131,6 +211,40 @@ void Device::CreateShaderResourceView(ID3D12Resource* resource, const D3D12_SHAD
         params.levels = part.MipLevels == UINT_MAX ? made.MipLevels - part.MostDetailedMip : part.MipLevels;
     }
     if (iv_call(IV_TEXTURE_VIEW_CREATE, &params) != IV_OK) return Log(LogLevel::kError, "CreateShaderResourceView with wrong mip levels");
+    descriptor = params.descriptor;
+}
+
+void Device::CreateUnorderedAccessView(ID3D12Resource* resource, ID3D12Resource* counter, const D3D12_UNORDERED_ACCESS_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE target) {
+    if (!target.ptr) return;
+    auto& descriptor = *reinterpret_cast<iv_descriptor*>(target.ptr);
+    descriptor = {};
+    auto* made_from = static_cast<Resource*>(resource);
+    if (!made_from) {
+        if (!desc) Log(LogLevel::kError, "CreateUnorderedAccessView without a resource and a description");
+        else if (desc->ViewDimension != D3D12_UAV_DIMENSION_BUFFER && desc->ViewDimension != D3D12_UAV_DIMENSION_TEXTURE2D) NotImplemented("an empty view that is not of a buffer or a texture with two dimensions");
+        return;
+    }
+    const D3D12_RESOURCE_DESC& made = made_from->Desc();
+    if (made.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
+        if (!desc || desc->ViewDimension != D3D12_UAV_DIMENSION_BUFFER) return Log(LogLevel::kError, "CreateUnorderedAccessView for a buffer without its description");
+        const auto& part = desc->Buffer;
+        const char* problem = MakeBufferView(*made_from, {desc->Format, part.FirstElement, part.NumElements, part.StructureByteStride, (part.Flags & D3D12_BUFFER_UAV_FLAG_RAW) != 0, true,
+                                                          static_cast<Resource*>(counter), part.CounterOffsetInBytes}, descriptor);
+        if (problem) Log(LogLevel::kError, "CreateUnorderedAccessView: %s", problem);
+        return;
+    }
+    if (!(made.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) || counter) return Log(LogLevel::kError, "CreateUnorderedAccessView for a texture that was not made for it, or with a counter");
+    iv_texture_view_create_params params = {};
+    params.texture = made_from->Handle();
+    params.levels = 1;  // shaders write one level at a time
+    if (desc) {
+        if (desc->ViewDimension != D3D12_UAV_DIMENSION_TEXTURE2D || (desc->Format != DXGI_FORMAT_UNKNOWN && desc->Format != made.Format) || desc->Texture2D.PlaneSlice) {
+            NotImplemented("CreateUnorderedAccessView with another format or dimension");
+            return;
+        }
+        params.first_level = desc->Texture2D.MipSlice;
+    }
+    if (iv_call(IV_TEXTURE_VIEW_CREATE, &params) != IV_OK) return Log(LogLevel::kError, "CreateUnorderedAccessView for a mip level that does not exist");
     descriptor = params.descriptor;
 }
 

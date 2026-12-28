@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <memory>
 
 #include "shader_checksum.h"
@@ -56,9 +57,9 @@ std::string CheckContainer(std::span<const uint8_t> data, ShaderStage wanted) {
         // The first number packs the kind of shader and its shader model.
         if (length < 8 || !Read(data, size_t{offset} + 8, version)) return "the shader is damaged: its DXIL is too short";
         const uint32_t kind = version >> 16;
-        const uint32_t expected = wanted == ShaderStage::kVertex ? 1 : 0;
+        const uint32_t expected = wanted == ShaderStage::kVertex ? 1 : wanted == ShaderStage::kPixel ? 0 : 5;
         if (kind != expected)
-            return wanted == ShaderStage::kVertex ? "this is not a vertex shader" : "this is not a pixel shader";
+            return wanted == ShaderStage::kVertex ? "this is not a vertex shader" : wanted == ShaderStage::kPixel ? "this is not a pixel shader" : "this is not a compute shader";
         return ShaderChecksumMatches(data) ? "" : "the shader is damaged: its checksum is wrong";
     }
     if (old_format)
@@ -129,8 +130,9 @@ MetalShader ConvertShader(std::span<const uint8_t> bytecode, ShaderStage stage, 
     // The oldest system and GPU we support: macOS 15 on an M1.
     IRCompilerSetMinimumDeploymentTarget(compiler.get(), IROperatingSystem_macOS, "15.0.0");
     IRCompilerSetMinimumGPUFamily(compiler.get(), IRGPUFamilyApple7);
-    // Without this, shaders ignore the bias of a sampler. Each of these flags costs speed, so take only what has a test.
-    IRCompilerSetCompatibilityFlags(compiler.get(), IRCompatibilityFlagSamplerLODBias);
+    // Each of these flags costs speed, so take only what has a test. Without the first one, shaders ignore the bias of a
+    // sampler. Without the second, they read and write beyond the end of a buffer's view, where Direct3D promises zeros.
+    IRCompilerSetCompatibilityFlags(compiler.get(), static_cast<IRCompatibilityFlags>(IRCompatibilityFlagSamplerLODBias | IRCompatibilityFlagBoundsCheck));
 
     const Object dxil(IRObjectCreateFromDXIL(bytecode.data(), bytecode.size(), IRBytecodeOwnershipNone));
     if (!dxil) return Failure("the converter could not read the shader");
@@ -139,7 +141,7 @@ MetalShader ConvertShader(std::span<const uint8_t> bytecode, ShaderStage stage, 
     const Error error(raw);
     if (!converted) return Failure(Describe("the shader could not be converted", error.get()));
 
-    const IRShaderStage metal_stage = stage == ShaderStage::kVertex ? IRShaderStageVertex : IRShaderStageFragment;
+    const IRShaderStage metal_stage = stage == ShaderStage::kVertex ? IRShaderStageVertex : stage == ShaderStage::kPixel ? IRShaderStageFragment : IRShaderStageCompute;
     const Binary binary(IRMetalLibBinaryCreate());
     const Reflection reflection(IRShaderReflectionCreate());
     if (!IRObjectGetMetalLibBinary(converted.get(), metal_stage, binary.get()) ||
@@ -159,6 +161,13 @@ MetalShader ConvertShader(std::span<const uint8_t> bytecode, ShaderStage stage, 
         for (size_t i = 0; i < info.info_1_0.num_vertex_inputs; ++i)
             shader.inputs.push_back({info.info_1_0.vertex_inputs[i].name, info.info_1_0.vertex_inputs[i].attributeIndex});
         IRShaderReflectionReleaseVertexInfo(&info);
+    }
+    if (stage == ShaderStage::kCompute) {
+        IRVersionedCSInfo info = {};
+        if (!IRShaderReflectionCopyComputeInfo(reflection.get(), IRReflectionVersion_1_0, &info))
+            return Failure("the converter gave no description of the compute shader");
+        std::copy(std::begin(info.info_1_0.tg_size), std::end(info.info_1_0.tg_size), shader.group);
+        IRShaderReflectionReleaseComputeInfo(&info);
     }
     return shader;
 }

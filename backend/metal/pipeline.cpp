@@ -76,15 +76,57 @@ MTL::ColorWriteMask ToWriteMask(uint32_t mask) {
     return result;
 }
 
+// Converts on a thread with a large stack. An exception must not leave that thread, so this carries it over.
+void Convert(const std::function<void()>& work) {
+    std::exception_ptr thrown;
+    WithLargeStack([&] {
+        try {
+            work();
+        } catch (...) {
+            thrown = std::current_exception();
+        }
+    });
+    if (thrown) std::rethrow_exception(thrown);
+}
+
+template <typename Params>
+iv_status Fail(Params& params, iv_status status, const std::string& why) {
+    strlcpy(params.message, why.c_str(), sizeof params.message);
+    return status;
+}
+std::string Describe(const NS::Error* error) { return std::string("Metal: ") + (error ? error->localizedDescription()->utf8String() : "?"); }
+
 }  // namespace
+
+iv_status CreateComputePipeline(iv_compute_pipeline_create_params& params) {
+    auto* device = Get<Device>(params.device);
+    if (!device) return IV_ERROR_INVALID;
+    MetalShader shader;
+    Convert([&] { shader = ConvertShader(Bytes(params.shader, params.shader_size), ShaderStage::kCompute, Bytes(params.root_signature, params.root_signature_size)); });
+    if (!shader) return Fail(params, IV_ERROR_UNSUPPORTED, "compute shader: " + shader.error);
+    std::string problem = "a converted shader has no function";
+    const auto function = LoadFunction(device->metal.get(), shader, problem);
+    if (!function) return Fail(params, IV_ERROR_FAILED, problem);
+
+    auto pipeline = std::make_unique<ComputePipeline>();
+    pipeline->group = MTL::Size(shader.group[0], shader.group[1], shader.group[2]);
+    const auto descriptor = Own(MTL::ComputePipelineDescriptor::alloc()->init());
+    descriptor->setComputeFunction(function.get());
+    // Metal may allow fewer threads in a group for a large shader. Direct3D does not know that, so ask for enough.
+    descriptor->setMaxTotalThreadsPerThreadgroup(NS::UInteger{shader.group[0]} * shader.group[1] * shader.group[2]);
+    NS::Error* error = nullptr;
+    MTL::ComputePipelineReflection* reflection = nullptr;
+    pipeline->metal = Own(device->metal->newComputePipelineState(descriptor.get(), MTL::PipelineOptionBindingInfo, &reflection, &error));
+    if (!pipeline->metal) return Fail(params, IV_ERROR_FAILED, Describe(error));
+    pipeline->arguments = ReadsArguments(reflection->bindings());
+    params.pipeline = ToHandle(pipeline.release());
+    return IV_OK;
+}
 
 iv_status CreatePipeline(iv_pipeline_create_params& params) {
     auto* device = Get<Device>(params.device);
     if (!device) return IV_ERROR_INVALID;
-    const auto fail = [&](iv_status status, const std::string& why) {
-        strlcpy(params.message, why.c_str(), sizeof params.message);
-        return status;
-    };
+    const auto fail = [&](iv_status status, const std::string& why) { return Fail(params, status, why); };
 
     auto pipeline = std::make_unique<Pipeline>();
     pipeline->target_format = ToMetalFormat(params.target_format);
@@ -100,16 +142,10 @@ iv_status CreatePipeline(iv_pipeline_create_params& params) {
 
     const auto root_signature = Bytes(params.root_signature, params.root_signature_size);
     MetalShader vertex, pixel;
-    std::exception_ptr thrown;  // must not leave the other thread, so carry it over
-    WithLargeStack([&] {
-        try {
-            vertex = ConvertShader(Bytes(params.vertex_shader, params.vertex_shader_size), ShaderStage::kVertex, root_signature);
-            if (vertex) pixel = ConvertShader(Bytes(params.pixel_shader, params.pixel_shader_size), ShaderStage::kPixel, root_signature);
-        } catch (...) {
-            thrown = std::current_exception();
-        }
+    Convert([&] {
+        vertex = ConvertShader(Bytes(params.vertex_shader, params.vertex_shader_size), ShaderStage::kVertex, root_signature);
+        if (vertex) pixel = ConvertShader(Bytes(params.pixel_shader, params.pixel_shader_size), ShaderStage::kPixel, root_signature);
     });
-    if (thrown) std::rethrow_exception(thrown);
     if (!vertex) return fail(IV_ERROR_UNSUPPORTED, "vertex shader: " + vertex.error);
     if (!pixel) return fail(IV_ERROR_UNSUPPORTED, "pixel shader: " + pixel.error);
     pipeline->needs_draw_params = vertex.needs_draw_params;
@@ -164,7 +200,7 @@ iv_status CreatePipeline(iv_pipeline_create_params& params) {
     MTL::RenderPipelineReflection* reflection = nullptr;
     pipeline->metal = Own(device->metal->newRenderPipelineState(descriptor.get(), MTL::PipelineOptionBindingInfo, &reflection, &error));
     if (!pipeline->metal)
-        return fail(IV_ERROR_FAILED, std::string("Metal: ") + (error ? error->localizedDescription()->utf8String() : "?"));
+        return fail(IV_ERROR_FAILED, Describe(error));
     pipeline->vertex_arguments = ReadsArguments(reflection->vertexBindings());
     pipeline->pixel_arguments = ReadsArguments(reflection->fragmentBindings());
     params.pipeline = ToHandle(pipeline.release());

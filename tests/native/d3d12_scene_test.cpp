@@ -91,32 +91,6 @@ const D3D12_INPUT_ELEMENT_DESC kLayout[3] = {
     {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, D3D12_APPEND_ALIGNED_ELEMENT, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
 };
 
-ComPtr<ID3D12Resource> Make(ID3D12Device* device, D3D12_HEAP_TYPE type, const D3D12_RESOURCE_DESC& desc, D3D12_RESOURCE_STATES state) {
-    D3D12_HEAP_PROPERTIES heap = {};
-    heap.Type = type;
-    ComPtr<ID3D12Resource> resource;
-    Need(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&resource)), "CreateCommittedResource");
-    return resource;
-}
-
-// Memory that the CPU writes, handed out piece by piece.
-struct Arena {
-    ComPtr<ID3D12Resource> buffer;
-    uint8_t* data = nullptr;
-    UINT64 used = 0, size;
-    Arena(ID3D12Device* device, UINT64 bytes) : buffer(Make(device, D3D12_HEAP_TYPE_UPLOAD, BufferDesc(bytes), D3D12_RESOURCE_STATE_GENERIC_READ)), size(bytes) {
-        Need(buffer->Map(0, nullptr, reinterpret_cast<void**>(&data)), "Map");
-    }
-    UINT64 Put(const void* content, UINT64 bytes, UINT64 alignment = 256) {  // returns the offset
-        used = (used + alignment - 1) / alignment * alignment;
-        if (used + bytes > size) Need(E_OUTOFMEMORY, "the test's upload memory");
-        if (content) memcpy(data + used, content, bytes);
-        used += bytes;
-        return used - bytes;
-    }
-    D3D12_GPU_VIRTUAL_ADDRESS Address(UINT64 offset) const { return buffer->GetGPUVirtualAddress() + offset; }
-};
-
 struct Scene {
     Setup& setup;
     ID3D12Device* device;
@@ -362,8 +336,6 @@ void TestRootSignatures(Setup& setup) {
         ComPtr<ID3D12RootSignature> root;
         Expect(desc.Create(device, root) == want && !root, std::string("a root signature with ") + what + " is refused");
     };
-    refuse("an unordered access view", E_NOTIMPL, [](auto& d) { d.textures.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV; });
-    refuse("the address of a shader resource", E_NOTIMPL, [](auto& d) { d.parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; });
     refuse("a static sampler with a border", E_NOTIMPL, [](auto& d) { d.statics[0].AddressV = D3D12_TEXTURE_ADDRESS_MODE_BORDER; });
     refuse("a static sampler for comparisons", E_NOTIMPL, [](auto& d) { d.statics[0].Filter = D3D12_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR; });
     refuse("direct use of descriptor heaps", E_NOTIMPL, [](auto& d) { d.flags = D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED; });
@@ -1034,9 +1006,9 @@ void TestMistakes(Scene& scene) {
     texture.MipLevels = 1;
     texture.Format = DXGI_FORMAT_BC1_UNORM;
     refuse("an untested texture format", E_NOTIMPL, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST, texture);
-    auto buffer = BufferDesc(256);
-    buffer.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-    refuse("a buffer for unordered access", E_NOTIMPL, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST, buffer);
+    texture.Format = DXGI_FORMAT_R32_FLOAT;
+    texture.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    refuse("a render target in an untested format", E_NOTIMPL, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST, texture);
     ComPtr<ID3D12DescriptorHeap> heap;
     const D3D12_DESCRIPTOR_HEAP_DESC large = {kSamplers, 2049, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0}, target = {D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
     Expect(scene.device->CreateDescriptorHeap(&large, IID_PPV_ARGS(&heap)) == E_INVALIDARG && scene.device->CreateDescriptorHeap(&target, IID_PPV_ARGS(&heap)) == E_INVALIDARG, "descriptor heaps that Direct3D does not allow");

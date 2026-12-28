@@ -1,5 +1,6 @@
 // The Metal side of the bridge. Everything here is private to the backend, except Dispatch.
 #pragma once
+#include <array>
 #include <atomic>
 #include <map>
 #include <memory>
@@ -29,7 +30,7 @@ std::unique_ptr<WindowSurface> OpenWindowSurface(uint64_t window);
 
 // ---- Objects behind the handles. A handle is the object's address, and the kind catches most wrong ones. ----
 
-enum class Kind : uint32_t { kDevice = 0x49560001, kQueue, kBuffer, kTexture, kPipeline, kFence, kSwapChain };
+enum class Kind : uint32_t { kDevice = 0x49560001, kQueue, kBuffer, kTexture, kPipeline, kComputePipeline, kQueryHeap, kFence, kSwapChain };
 
 struct Object {
     explicit Object(Kind k) : kind(k) {}
@@ -49,6 +50,21 @@ inline iv_object ToHandle(Object* object) { return reinterpret_cast<iv_object>(o
 // Set by Metal's completion handlers, which run on their own thread and may outlive the device object.
 using SharedStatus = std::shared_ptr<std::atomic<iv_status>>;
 
+// The engine's own small GPU programs, see kernels.metal. The last two have one version each for floats, unsigned and
+// signed integers.
+struct Kernels {
+    using Kernel = NS::SharedPtr<MTL::ComputePipelineState>;
+    Kernel prepare_indirect, add_pixels, answer_yes_or_no, clear_words, clear_texture[3], clear_values[3];
+};
+
+// The GPU writes times only into buffers of a special kind. Metal allows 32 of them for each program, so all queries of a
+// device share a few. One is free again when no running command buffer holds it.
+struct TimeBlock {
+    static constexpr uint32_t kSize = 4096;  // the most that Metal allows
+    NS::SharedPtr<MTL::CounterSampleBuffer> metal;
+    uint32_t used = 0;
+};
+
 // The frontend releases a device only after everything made from it, so the others may point to it.
 struct Device final : Object {
     static constexpr Kind kKind = Kind::kDevice;
@@ -58,19 +74,30 @@ struct Device final : Object {
 
     // Shaders find textures and buffers through descriptors, where Metal cannot see them. So everything that is made goes
     // into this set, which keeps it ready for the GPU.
-    void AddToGpu(const MTL::Allocation* allocation);
-    void RemoveFromGpu(const MTL::Allocation* allocation);
-    void CommitToGpu();  // before every submission
+    void AddToGpu(MTL::Allocation* allocation);
+    void RemoveFromGpu(MTL::Allocation* allocation);
+    void Commit(MTL::CommandBuffer* commands);  // hands finished work to the GPU. Nothing else may do that
     NS::SharedPtr<MTL::ResidencySet> resident;
-    std::mutex resident_mutex;  // protects the set and the flag: resources are made on many threads
+    // Protects the set and the flag. Metal also reads the set whenever work is handed over, on any queue, and crashes
+    // when it changes meanwhile. So that needs the lock, too. The set keeps what was removed alive until it is updated.
+    std::mutex resident_mutex;
     bool resident_changed = false;
 
     std::mutex samplers_mutex;  // protects the samplers
     std::map<std::vector<uint32_t>, NS::SharedPtr<MTL::SamplerState>> samplers;
 
-    // Made when first needed. The flag makes that safe when two threads need it at once.
+    // Made when first needed. The flags make that safe when two threads need them at once.
     std::once_flag present_once;
     NS::SharedPtr<MTL::RenderPipelineState> present_pipeline;
+    const Kernels* GetKernels();  // nullptr when they cannot be made
+    std::once_flag kernels_once;
+    std::unique_ptr<Kernels> kernels;
+
+    // Finds a place for one time. Whoever uses it must hold the block until the GPU is done.
+    bool TakeTime(std::shared_ptr<TimeBlock>& block, uint32_t& index);
+    std::mutex times_mutex;  // protects the blocks: lists for several queues are encoded at once
+    std::vector<std::shared_ptr<TimeBlock>> time_blocks;
+    std::shared_ptr<TimeBlock> time_block;  // the one that is being filled
 };
 
 struct Queue final : Object {
@@ -87,6 +114,13 @@ struct Buffer final : Object {
     ~Buffer() override { if (metal) device.RemoveFromGpu(metal.get()); }
     Device& device;
     NS::SharedPtr<MTL::Buffer> metal;
+
+    // Metal converts values only in textures. So a view with a format is a texture that lies on a part of the buffer.
+    MTL::Texture* MakeValues(MTL::PixelFormat format, uint64_t offset, uint32_t count, bool writable, bool is_counter);
+    MTL::Texture* FindValues(uint64_t texture_id);  // nullptr when no view, apart from counters, has this number
+    std::mutex values_mutex;  // protects the views. They stay until the buffer goes, because descriptors point to them
+    struct Values { NS::SharedPtr<MTL::Texture> texture; bool is_counter = false; };
+    std::map<std::array<uint64_t, 5>, Values> values;
 };
 
 struct Texture final : Object {
@@ -97,6 +131,7 @@ struct Texture final : Object {
     NS::SharedPtr<MTL::Texture> metal;
     std::mutex views_mutex;  // protects the views, by first level and number of levels
     std::map<std::pair<uint32_t, uint32_t>, NS::SharedPtr<MTL::Texture>> views;
+    MTL::Texture* FindView(uint64_t texture_id);  // the texture or the view with this number, or nullptr
 };
 
 // Direct3D keeps the cull mode and similar settings in the pipeline. Metal sets them while drawing.
@@ -113,6 +148,24 @@ struct Pipeline final : Object {
     NS::SharedPtr<MTL::DepthStencilState> depth;
     bool vertex_arguments = false, pixel_arguments = false;   // whether each shader reads root arguments
     uint32_t vertex_slots = 0;                                // one bit for each vertex buffer it reads
+};
+
+struct ComputePipeline final : Object {
+    static constexpr Kind kKind = Kind::kComputePipeline;
+    ComputePipeline() : Object(kKind) {}
+    NS::SharedPtr<MTL::ComputePipelineState> metal;
+    MTL::Size group;         // threads
+    bool arguments = false;  // whether the shader reads root arguments
+};
+
+// The answers lie in a buffer, 8 bytes for each. See queries.cpp.
+struct QueryHeap final : Object {
+    static constexpr Kind kKind = Kind::kQueryHeap;
+    explicit QueryHeap(Device& d) : Object(kKind), device(d) {}
+    ~QueryHeap() override { if (answers) device.RemoveFromGpu(answers.get()); }
+    Device& device;
+    uint32_t type = 0, count = 0;
+    NS::SharedPtr<MTL::Buffer> answers;
 };
 
 struct Fence final : Object {
@@ -140,11 +193,18 @@ MTL::PixelFormat ToMetalFormat(uint32_t dxgi_format);
 inline bool IsDepth(MTL::PixelFormat format) { return format == MTL::PixelFormatDepth32Float; }
 inline MTL::CompareFunction ToMetalCompare(uint32_t d3d12) { return static_cast<MTL::CompareFunction>(d3d12 - 1); }  // same order, from 1
 
+uint32_t BytesPerPixel(MTL::PixelFormat format);
+enum class ValueKind { kFloat, kUint, kInt };  // the order in Kernels
+ValueKind KindOf(MTL::PixelFormat format);     // what a shader sees
+inline bool Fits(const Buffer& buffer, uint64_t offset, uint64_t size) { return offset <= buffer.metal->length() && size <= buffer.metal->length() - offset; }
+
 // Watches a command buffer for GPU errors, which make the device lost.
 void Watch(Device& device, MTL::CommandBuffer* commands);
 
 iv_status CreatePipeline(iv_pipeline_create_params& params);
-iv_status EncodeLists(const iv_queue_submit_params& params, MTL::CommandBuffer* commands, MTL::Fence* order);
+iv_status CreateComputePipeline(iv_compute_pipeline_create_params& params);
+iv_status CreateQueryHeap(iv_query_heap_create_params& params);
+iv_status EncodeLists(const iv_queue_submit_params& params, Device& device, MTL::CommandBuffer* commands, MTL::Fence* order);
 iv_status CreateSwapChain(iv_swapchain_create_params& params);
 iv_status Present(const iv_swapchain_present_params& params);
 

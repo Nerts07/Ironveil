@@ -10,7 +10,7 @@
 
 namespace ironveil {
 
-enum class ShaderStage { kVertex, kPixel };
+enum class ShaderStage { kVertex, kPixel, kCompute };
 
 struct MetalShader {
     std::vector<uint8_t> metallib;  // a complete Metal library with one function
@@ -21,6 +21,7 @@ struct MetalShader {
     // What a vertex shader reads from vertex buffers: a name such as texcoord0, and the number Metal gives it.
     struct Input { std::string name; uint32_t attribute; };
     std::vector<Input> inputs;
+    uint32_t group[3] = {};  // how many threads work together in a group of a compute shader
 
     explicit operator bool() const { return error.empty(); }
 };

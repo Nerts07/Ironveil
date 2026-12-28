@@ -1,5 +1,7 @@
 #include "objects.h"
 
+#include "formats.h"
+
 #include <climits>
 #include <cstdio>
 #include <cstring>
@@ -61,17 +63,6 @@ void RootSignature::StartArguments(iv_cmd_set_root_arguments& arguments) const {
 
 namespace {
 
-// Bytes of a vertex value, for the formats that have a test. 0 for all others.
-UINT VertexValueSize(DXGI_FORMAT format) {
-    switch (format) {
-    case DXGI_FORMAT_R32G32B32A32_FLOAT: return 16;
-    case DXGI_FORMAT_R32G32B32_FLOAT: return 12;
-    case DXGI_FORMAT_R32G32_FLOAT: return 8;
-    case DXGI_FORMAT_R8G8B8A8_UNORM: return 4;
-    default: return 0;
-    }
-}
-
 HRESULT ReadInputLayout(const D3D12_INPUT_LAYOUT_DESC& layout, std::vector<iv_input_element>& inputs) {
     if (layout.NumElements && !layout.pInputElementDescs) return E_INVALIDARG;
     UINT next[D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT] = {};  // where the next value of each vertex buffer starts
@@ -81,8 +72,8 @@ HRESULT ReadInputLayout(const D3D12_INPUT_LAYOUT_DESC& layout, std::vector<iv_in
         if (!element.SemanticName || element.InputSlot >= std::size(next)) return E_INVALIDARG;
         if (element.InputSlotClass != D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA) return NotImplemented("vertex data for each instance");
         if (element.InputSlot >= 16) return NotImplemented("more than 16 vertex buffers");
-        const UINT size = VertexValueSize(element.Format);
-        if (!size) return NotImplemented("a vertex format other than floats or RGBA with 8 bits");
+        const Format format = FormatOf(element.Format);
+        if (!format.Can(kVertex)) return NotImplemented("a vertex format other than floats or RGBA with 8 bits");
         const int length = snprintf(input.name, sizeof input.name, "%s%u", element.SemanticName, element.SemanticIndex);
         if (length < 0 || static_cast<size_t>(length) >= sizeof input.name) return NotImplemented("a very long semantic name");
         for (char& c : input.name) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;  // Direct3D ignores the case
@@ -90,7 +81,7 @@ HRESULT ReadInputLayout(const D3D12_INPUT_LAYOUT_DESC& layout, std::vector<iv_in
         input.slot = element.InputSlot;
         input.offset = element.AlignedByteOffset == D3D12_APPEND_ALIGNED_ELEMENT ? next[element.InputSlot] : element.AlignedByteOffset;
         if (input.offset % 4) return E_INVALIDARG;  // all these formats start at multiples of 4
-        next[element.InputSlot] = input.offset + size;
+        next[element.InputSlot] = input.offset + format.size;
         inputs.push_back(input);
     }
     return S_OK;
@@ -117,6 +108,7 @@ HRESULT PipelineState::Create(Device& device, const D3D12_GRAPHICS_PIPELINE_STAT
     if (desc.IBStripCutValue != D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED) return NotImplemented("cutting triangle strips");
     if (desc.PrimitiveTopologyType != D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE) return NotImplemented("a pipeline for points, lines or patches");
     if (desc.NumRenderTargets != 1) return NotImplemented("a pipeline without exactly one render target");
+    if (!FormatOf(desc.RTVFormats[0]).Can(kTarget)) return NotImplemented("a pipeline for a target that is not RGBA with 8 bits");
     if (desc.SampleDesc.Count != 1) return NotImplemented("multisampling");
     if (desc.Flags != D3D12_PIPELINE_STATE_FLAG_NONE) return NotImplemented("pipeline flags");
 
@@ -148,7 +140,77 @@ HRESULT PipelineState::Create(Device& device, const D3D12_GRAPHICS_PIPELINE_STAT
         return ToHresult(status);
     }
     BridgeObject handle(params.pipeline);
-    *result = new PipelineState(device, std::move(handle), signature, desc.DSVFormat != DXGI_FORMAT_UNKNOWN);
+    *result = new PipelineState(device, std::move(handle), signature, desc.DSVFormat != DXGI_FORMAT_UNKNOWN ? Kind::kDrawWithDepth : Kind::kDraw);
+    return S_OK;
+}
+
+HRESULT PipelineState::CreateCompute(Device& device, const D3D12_COMPUTE_PIPELINE_STATE_DESC& desc, PipelineState** result) {
+    if (!desc.pRootSignature) return NotImplemented("a compute pipeline with its root signature inside the shader");
+    if (!desc.CS.pShaderBytecode || !desc.CS.BytecodeLength) return E_INVALIDARG;
+    if (desc.Flags != D3D12_PIPELINE_STATE_FLAG_NONE) return NotImplemented("pipeline flags");
+    auto* signature = static_cast<RootSignature*>(desc.pRootSignature);
+    iv_compute_pipeline_create_params params = {};
+    params.device = device.Handle();
+    params.shader = ToAddress(desc.CS.pShaderBytecode);
+    params.shader_size = desc.CS.BytecodeLength;
+    params.root_signature = ToAddress(signature->Serialized().data());
+    params.root_signature_size = signature->Serialized().size();
+    if (const iv_status status = iv_call(IV_COMPUTE_PIPELINE_CREATE, &params); status != IV_OK) {
+        Log(LogLevel::kError, "a compute pipeline could not be made: %s", params.message);
+        return ToHresult(status);
+    }
+    BridgeObject handle(params.pipeline);
+    *result = new PipelineState(device, std::move(handle), signature, Kind::kCompute);
+    return S_OK;
+}
+
+// ---- CommandSignature ----
+
+HRESULT CommandSignature::Create(Device& device, const D3D12_COMMAND_SIGNATURE_DESC& desc, RootSignature* root, CommandSignature** result) {
+    if (!desc.NumArgumentDescs || !desc.pArgumentDescs) return E_INVALIDARG;
+    iv_cmd_execute_indirect command = {};
+    UINT64 offset = 0;  // the arguments follow each other without gaps
+    const auto change = [&](const RootSignature::Parameter* parameter, UINT first, UINT count, UINT available) {
+        if (!parameter || !count || first > available || count > available - first || command.change_count == IV_MAX_ARGUMENT_CHANGES) return E_INVALIDARG;
+        command.changes[command.change_count++] = {static_cast<uint32_t>(offset / 4), parameter->offset / 4 + first, count};
+        offset += UINT64{count} * 4;
+        return S_OK;
+    };
+    const auto address = [&](UINT index, D3D12_ROOT_PARAMETER_TYPE type) { return change(root ? root->Find(index, type) : nullptr, 0, 2, 2); };
+    for (UINT i = 0; i < desc.NumArgumentDescs; ++i) {
+        const D3D12_INDIRECT_ARGUMENT_DESC& argument = desc.pArgumentDescs[i];
+        const bool last = i + 1 == desc.NumArgumentDescs;
+        HRESULT hr = S_OK;
+        switch (argument.Type) {
+        case D3D12_INDIRECT_ARGUMENT_TYPE_DRAW:
+        case D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED:
+        case D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH: {
+            if (!last) return E_INVALIDARG;
+            const bool dispatch = argument.Type == D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH, draw = argument.Type == D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
+            command.kind = dispatch ? IV_INDIRECT_DISPATCH : draw ? IV_INDIRECT_DRAW : IV_INDIRECT_DRAW_INDEXED;
+            command.numbers_offset = static_cast<uint32_t>(offset);
+            offset += dispatch ? sizeof(D3D12_DISPATCH_ARGUMENTS) : draw ? sizeof(D3D12_DRAW_ARGUMENTS) : sizeof(D3D12_DRAW_INDEXED_ARGUMENTS);
+            break;
+        }
+        case D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT: {
+            const auto& constant = argument.Constant;
+            const auto* parameter = root ? root->Find(constant.RootParameterIndex, D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS) : nullptr;
+            hr = change(parameter, constant.DestOffsetIn32BitValues, constant.Num32BitValuesToSet, parameter ? parameter->constants : 0);
+            break;
+        }
+        case D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT_BUFFER_VIEW: hr = address(argument.ConstantBufferView.RootParameterIndex, D3D12_ROOT_PARAMETER_TYPE_CBV); break;
+        case D3D12_INDIRECT_ARGUMENT_TYPE_SHADER_RESOURCE_VIEW: hr = address(argument.ShaderResourceView.RootParameterIndex, D3D12_ROOT_PARAMETER_TYPE_SRV); break;
+        case D3D12_INDIRECT_ARGUMENT_TYPE_UNORDERED_ACCESS_VIEW: hr = address(argument.UnorderedAccessView.RootParameterIndex, D3D12_ROOT_PARAMETER_TYPE_UAV); break;
+        case D3D12_INDIRECT_ARGUMENT_TYPE_VERTEX_BUFFER_VIEW:
+        case D3D12_INDIRECT_ARGUMENT_TYPE_INDEX_BUFFER_VIEW: return NotImplemented("indirect commands that change vertex or index buffers");
+        default: return NotImplemented("indirect commands for rays, meshes or counted constants");
+        }
+        if (FAILED(hr)) return hr;
+        if (last && command.numbers_offset + UINT64{12} > offset) return E_INVALIDARG;  // the last one must draw or calculate
+    }
+    if (desc.ByteStride % 4 || desc.ByteStride < offset) return E_INVALIDARG;
+    command.stride = desc.ByteStride;
+    *result = new CommandSignature(device, command.change_count ? root : nullptr, command);
     return S_OK;
 }
 

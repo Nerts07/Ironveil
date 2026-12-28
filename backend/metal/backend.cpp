@@ -16,11 +16,19 @@ namespace ironveil::metal {
 
 MTL::PixelFormat ToMetalFormat(uint32_t dxgi_format) {
     switch (dxgi_format) {
-    case 28: return MTL::PixelFormatRGBA8Unorm;  // DXGI_FORMAT_R8G8B8A8_UNORM
+    case 2: return MTL::PixelFormatRGBA32Float;    // DXGI_FORMAT_R32G32B32A32_FLOAT
+    case 10: return MTL::PixelFormatRGBA16Float;   // DXGI_FORMAT_R16G16B16A16_FLOAT
+    case 28: return MTL::PixelFormatRGBA8Unorm;    // DXGI_FORMAT_R8G8B8A8_UNORM
     case 40: return MTL::PixelFormatDepth32Float;  // DXGI_FORMAT_D32_FLOAT
+    case 41: return MTL::PixelFormatR32Float;      // DXGI_FORMAT_R32_FLOAT
+    case 42: return MTL::PixelFormatR32Uint;       // DXGI_FORMAT_R32_UINT
+    case 43: return MTL::PixelFormatR32Sint;       // DXGI_FORMAT_R32_SINT
     default: return MTL::PixelFormatInvalid;
     }
 }
+
+uint32_t BytesPerPixel(MTL::PixelFormat format) { return format == MTL::PixelFormatRGBA32Float ? 16 : format == MTL::PixelFormatRGBA16Float ? 8 : 4; }
+ValueKind KindOf(MTL::PixelFormat format) { return format == MTL::PixelFormatR32Uint ? ValueKind::kUint : format == MTL::PixelFormatR32Sint ? ValueKind::kInt : ValueKind::kFloat; }
 
 void Watch(Device& device, MTL::CommandBuffer* commands) {
     commands->addCompletedHandler([status = device.status](MTL::CommandBuffer* done) {
@@ -31,19 +39,46 @@ void Watch(Device& device, MTL::CommandBuffer* commands) {
     });
 }
 
-void Device::AddToGpu(const MTL::Allocation* allocation) {
+void Device::AddToGpu(MTL::Allocation* allocation) {
     const std::lock_guard lock(resident_mutex);
     resident->addAllocation(allocation);
     resident_changed = true;
 }
-void Device::RemoveFromGpu(const MTL::Allocation* allocation) {
+void Device::RemoveFromGpu(MTL::Allocation* allocation) {
     const std::lock_guard lock(resident_mutex);
     resident->removeAllocation(allocation);
     resident_changed = true;
 }
-void Device::CommitToGpu() {
+void Device::Commit(MTL::CommandBuffer* commands) {
     const std::lock_guard lock(resident_mutex);
     if (std::exchange(resident_changed, false)) resident->commit();
+    commands->commit();
+}
+
+MTL::Texture* Buffer::MakeValues(MTL::PixelFormat format, uint64_t offset, uint32_t count, bool writable, bool is_counter) {
+    const std::lock_guard lock(values_mutex);
+    Values& known = values[{static_cast<uint64_t>(format), offset, count, writable, is_counter}];
+    if (!known.texture) {
+        MTL::TextureUsage usage = MTL::TextureUsageShaderRead;
+        if (writable) usage |= MTL::TextureUsageShaderWrite;
+        if (writable && KindOf(format) != ValueKind::kFloat) usage |= MTL::TextureUsageShaderAtomic;
+        auto* descriptor = MTL::TextureDescriptor::textureBufferDescriptor(format, count, metal->resourceOptions(), usage);
+        known = {Own(metal->newTexture(descriptor, offset, uint64_t{count} * BytesPerPixel(format))), is_counter};
+    }
+    return known.texture.get();
+}
+MTL::Texture* Buffer::FindValues(uint64_t texture_id) {
+    const std::lock_guard lock(values_mutex);
+    for (const auto& [key, view] : values)
+        if (!view.is_counter && view.texture && view.texture->gpuResourceID()._impl == texture_id) return view.texture.get();
+    return nullptr;
+}
+MTL::Texture* Texture::FindView(uint64_t texture_id) {
+    if (metal->gpuResourceID()._impl == texture_id) return metal.get();
+    const std::lock_guard lock(views_mutex);
+    for (const auto& [levels, view] : views)
+        if (view && view->gpuResourceID()._impl == texture_id) return view.get();
+    return nullptr;
 }
 
 namespace {
@@ -84,7 +119,10 @@ iv_status CreateQueue(iv_queue_create_params& params) {
     if (!device) return IV_ERROR_INVALID;
     auto queue = std::make_unique<Queue>();
     queue->device = device;
-    queue->metal = Own(device->metal->newCommandQueue());
+    // How much unfinished work a queue can hold. The next submission waits for the GPU, which never ends when the GPU in
+    // turn waits for the program. Metal's own number of 64 is too small for a game with many lists. Direct3D has no limit.
+    constexpr NS::UInteger kMostUnfinished = 2048;
+    queue->metal = Own(device->metal->newCommandQueue(kMostUnfinished));
     queue->order = Own(device->metal->newFence());
     if (!queue->metal || !queue->order) return IV_ERROR_OUT_OF_MEMORY;
     queue->metal->addResidencySet(device->resident.get());
@@ -98,10 +136,9 @@ iv_status Submit(const iv_queue_submit_params& params) {
     auto* commands = queue->metal->commandBuffer();
     if (!commands) return IV_ERROR_OUT_OF_MEMORY;
     Watch(*queue->device, commands);
-    queue->device->CommitToGpu();
     // Metal wants a command buffer to be finished properly, even when a list was wrong halfway.
-    const iv_status status = EncodeLists(params, commands, queue->order.get());
-    commands->commit();
+    const iv_status status = EncodeLists(params, *queue->device, commands, queue->order.get());
+    queue->device->Commit(commands);
     if (status != IV_OK) queue->device->status->store(IV_ERROR_DEVICE_LOST);
     return status;
 }
@@ -116,7 +153,7 @@ iv_status WithFence(const Params& params, Encode encode) {
     if (!commands) return IV_ERROR_OUT_OF_MEMORY;
     Watch(*queue->device, commands);
     encode(commands, fence->metal.get());
-    commands->commit();
+    queue->device->Commit(commands);
     return IV_OK;
 }
 
@@ -149,7 +186,9 @@ iv_status CreateTexture(iv_texture_create_params& params) {
     descriptor->setStorageMode(MTL::StorageModePrivate);
     MTL::TextureUsage usage = MTL::TextureUsageUnknown;
     if (params.usage & (IV_TEXTURE_TARGET | IV_TEXTURE_DEPTH)) usage |= MTL::TextureUsageRenderTarget;
-    if (params.usage & IV_TEXTURE_SHADER) usage |= MTL::TextureUsageShaderRead;
+    if (params.usage & (IV_TEXTURE_SHADER | IV_TEXTURE_WRITE)) usage |= MTL::TextureUsageShaderRead;
+    if (params.usage & IV_TEXTURE_WRITE) usage |= MTL::TextureUsageShaderWrite;
+    if (params.usage & IV_TEXTURE_WRITE && KindOf(format) != ValueKind::kFloat) usage |= MTL::TextureUsageShaderAtomic;
     descriptor->setUsage(usage);
     auto texture = std::make_unique<Texture>(*device);
     texture->metal = Own(device->metal->newTexture(descriptor));
@@ -173,6 +212,42 @@ iv_status CreateTextureView(iv_texture_view_create_params& params) {
         view = known.get();
     }
     IRDescriptorTableSetTexture(reinterpret_cast<IRDescriptorTableEntry*>(&params.descriptor), view, 0, 0);
+    return IV_OK;
+}
+
+iv_status CreateBufferView(iv_buffer_view_create_params& params) {
+    auto *buffer = Get<Buffer>(params.buffer), *counter = Get<Buffer>(params.counter);
+    if (!buffer || !params.size || !Fits(*buffer, params.offset, params.size) || (params.counter && !counter)) return IV_ERROR_INVALID;
+    IRBufferView view = {};
+    view.buffer = buffer->metal.get();
+    view.bufferOffset = params.offset;
+    view.bufferSize = params.size;
+    if (params.format) {
+        const MTL::PixelFormat format = ToMetalFormat(params.format);
+        if (format == MTL::PixelFormatInvalid || IsDepth(format)) return IV_ERROR_UNSUPPORTED;
+        if (counter || params.size % BytesPerPixel(format)) return IV_ERROR_INVALID;
+        // The converter's manual describes an offset in the descriptor for this case. Its shaders do not read that.
+        if (params.offset % buffer->device.metal->minimumTextureBufferAlignmentForPixelFormat(format)) return IV_ERROR_UNSUPPORTED;
+        view.textureBufferView = buffer->MakeValues(format, params.offset, static_cast<uint32_t>(params.size / BytesPerPixel(format)), params.writable, false);
+        if (!view.textureBufferView) return IV_ERROR_FAILED;
+        view.typedBuffer = true;
+    } else if (counter) {
+        // The converter counts with atomic operations on a texture, so the counter is a view of its own with one number.
+        if (!Fits(*counter, params.counter_offset, 4) || params.counter_offset % counter->device.metal->minimumTextureBufferAlignmentForPixelFormat(MTL::PixelFormatR32Uint)) return IV_ERROR_INVALID;
+        view.textureBufferView = counter->MakeValues(MTL::PixelFormatR32Uint, params.counter_offset, 1, true, true);
+        if (!view.textureBufferView) return IV_ERROR_FAILED;
+    }
+    IRDescriptorTableSetBufferView(reinterpret_cast<IRDescriptorTableEntry*>(&params.descriptor), &view);
+    return IV_OK;
+}
+
+iv_status DeviceClock(iv_device_clock_params& params) {
+    auto* device = Get<Device>(params.device);
+    if (!device) return IV_ERROR_INVALID;
+    MTL::Timestamp cpu = 0, gpu = 0;
+    device->metal->sampleTimestamps(&cpu, &gpu);
+    params.time = gpu;
+    params.frequency = 1'000'000'000;  // Apple's GPUs count nanoseconds. A test compares them with the clock of the CPU
     return IV_OK;
 }
 
@@ -285,6 +360,10 @@ iv_status Choose(uint32_t function, void* params) {
     case IV_ROOT_SIGNATURE_LAYOUT: return With<iv_root_signature_layout_params>(params, RootSignatureLayout);
     case IV_TEXTURE_VIEW_CREATE: return With<iv_texture_view_create_params>(params, CreateTextureView);
     case IV_SAMPLER_CREATE: return With<iv_sampler_create_params>(params, CreateSampler);
+    case IV_COMPUTE_PIPELINE_CREATE: return With<iv_compute_pipeline_create_params>(params, CreateComputePipeline);
+    case IV_BUFFER_VIEW_CREATE: return With<iv_buffer_view_create_params>(params, CreateBufferView);
+    case IV_QUERY_HEAP_CREATE: return With<iv_query_heap_create_params>(params, CreateQueryHeap);
+    case IV_DEVICE_CLOCK: return With<iv_device_clock_params>(params, DeviceClock);
     default: return IV_ERROR_INVALID;
     }
 }
