@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "../common/fence_tasks.h"
 #include "../d3d12/formats.h"
 #include "output.h"
 
@@ -269,27 +270,18 @@ HRESULT SwapChain::GetMaximumFrameLatency(UINT* latency) {
     return S_OK;
 }
 
-HRESULT Latency::Create(Device& device, std::unique_ptr<Latency>& result) {
-    std::unique_ptr<Latency> made(new Latency);
+HRESULT Latency::Create(Device& device, std::shared_ptr<Latency>& result) {
+    const auto made = std::make_shared<Latency>();
     iv_fence_create_params params = {device.Handle(), 0, 0};
     if (const iv_status status = iv_call(IV_FENCE_CREATE, &params); status != IV_OK) return ToHresult(status);
     made->fence_ = BridgeObject(params.fence);
     made->semaphore_ = CreateSemaphoreW(nullptr, static_cast<LONG>(made->latency_), DXGI_MAX_SWAP_CHAIN_BUFFERS, nullptr);
     if (!made->semaphore_) return E_OUTOFMEMORY;
-    made->thread_ = std::thread([latency = made.get()] { latency->Work(); });
-    result = std::move(made);
+    result = made;
     return S_OK;
 }
 
 Latency::~Latency() {
-    if (thread_.joinable()) {
-        {
-            const std::lock_guard lock(mutex_);
-            stop_ = true;
-        }
-        changed_.notify_one();
-        thread_.join();
-    }
     if (semaphore_) CloseHandle(semaphore_);
 }
 
@@ -306,23 +298,14 @@ HRESULT Latency::Presented(CommandQueue& queue) {
         value = ++presented_;
     }
     iv_queue_signal_params params = {queue.Handle(), fence_.Get(), value};
-    const HRESULT hr = ToHresult(iv_call(IV_QUEUE_SIGNAL, &params));
-    changed_.notify_one();
-    return hr;
+    if (const iv_status status = iv_call(IV_QUEUE_SIGNAL, &params); status != IV_OK) return ToHresult(status);
+    return Guard([&] { return WhenFenceReaches(fence_.Get(), value, [self = shared_from_this()] { self->Done(); }); });
 }
 
-void Latency::Work() {
-    std::unique_lock lock(mutex_);
-    while (true) {
-        changed_.wait(lock, [&] { return stop_ || done_ < presented_; });
-        if (stop_) return;
-        iv_fence_wait_params params = {fence_.Get(), ++done_};
-        lock.unlock();
-        iv_call(IV_FENCE_WAIT, &params);  // also returns when the device is lost, and nobody should wait then
-        lock.lock();
-        if (surplus_) --surplus_;
-        else ReleaseSemaphore(semaphore_, 1, nullptr);
-    }
+void Latency::Done() {
+    const std::lock_guard lock(mutex_);
+    if (surplus_) --surplus_;
+    else ReleaseSemaphore(semaphore_, 1, nullptr);
 }
 
 HRESULT Latency::Set(UINT latency) {

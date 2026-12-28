@@ -7,7 +7,7 @@ endif()
 
 # The D3D12 and DXGI objects. They reach the GPU only through the bridge, so this must not link to Metal.
 add_library(ironveil_frontend STATIC
-  common/log.cpp
+  common/log.cpp common/fence_tasks.cpp
   d3d12/command_list.cpp d3d12/device.cpp d3d12/objects.cpp d3d12/pipeline_library.cpp d3d12/descriptors.cpp d3d12/resource.cpp d3d12/root_signature.cpp
   dxgi/factory.cpp dxgi/output.cpp dxgi/swapchain.cpp)
 target_include_directories(ironveil_frontend PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

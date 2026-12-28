@@ -4,6 +4,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <new>
 #include <utility>
@@ -301,7 +302,13 @@ iv_status SetResident(const iv_set_resident_params& params) {
 iv_status DeviceMemory(iv_device_memory_params& params) {
     auto* device = Get<Device>(params.device);
     if (!device) return IV_ERROR_INVALID;
+    // A smaller budget makes programs move memory away earlier, which is how to test that without filling the computer.
+    static const uint64_t wish = [] {
+        const char* megabytes = getenv("IRONVEIL_BUDGET");
+        return megabytes ? strtoull(megabytes, nullptr, 10) << 20 : 0;
+    }();
     params.budget = device->metal->recommendedMaxWorkingSetSize();
+    if (wish) params.budget = std::min(params.budget, wish);
     const uint64_t all = device->metal->currentAllocatedSize(), away = moved_away;
     params.usage = all - std::min(all, away);
     return IV_OK;
@@ -473,6 +480,8 @@ iv_status Choose(uint32_t function, void* params) {
     case IV_FENCE_VALUE: return With<iv_fence_value_params>(params, FenceValue);
     case IV_FENCE_SIGNAL: return With<iv_fence_signal_params>(params, SignalFence);
     case IV_FENCE_WAIT: return With<iv_fence_wait_params>(params, WaitForFence);
+    case IV_FENCE_WATCH: return With<iv_fence_watch_params>(params, WatchFence);
+    case IV_FENCE_NEXT: return With<iv_fence_next_params>(params, NextFence);
     case IV_SWAPCHAIN_CREATE: return With<iv_swapchain_create_params>(params, CreateSwapChain);
     case IV_SWAPCHAIN_PRESENT: return With<iv_swapchain_present_params>(params, Present);
     case IV_ROOT_SIGNATURE_LAYOUT: return With<iv_root_signature_layout_params>(params, RootSignatureLayout);

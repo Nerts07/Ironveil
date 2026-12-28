@@ -7,8 +7,9 @@
 #include <cstdio>
 #include <cstring>
 #include <iterator>
-#include <thread>
 #include <type_traits>
+
+#include "../common/fence_tasks.h"
 
 namespace ironveil {
 
@@ -327,16 +328,8 @@ HRESULT Fence::SetEventOnCompletion(UINT64 value, HANDLE event) {
     if (!event) return ToHresult(iv_call(IV_FENCE_WAIT, &params));  // without an event, the call itself waits
 #ifdef _WIN32
     if (GetCompletedValue() >= value) return SetEvent(event) ? S_OK : E_INVALIDARG;
-    // A thread waits and then sets the event. It keeps the fence alive, because the program may release it before.
-    // One thread for each wait is simple, but not fast. Measure this after milestone 7.
-    return Guard([&] {
-        ComPtr<Fence> self(this);
-        std::thread([self, params, event]() mutable {
-            iv_call(IV_FENCE_WAIT, &params);  // also returns when the device is lost, and nobody should wait then
-            SetEvent(event);
-        }).detach();
-        return S_OK;
-    });
+    // The task keeps the fence alive, because the program may release it before.
+    return Guard([&] { return WhenFenceReaches(Handle(), value, [self = ComPtr<Fence>(this), event] { SetEvent(event); }); });
 #else
     return NotImplemented("ID3D12Fence::SetEventOnCompletion with an event outside of Windows");
 #endif

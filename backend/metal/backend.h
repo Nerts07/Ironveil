@@ -229,6 +229,8 @@ void Watch(Device& device, MTL::CommandBuffer* commands);
 iv_status CreatePipeline(iv_pipeline_create_params& params);
 iv_status CreateComputePipeline(iv_compute_pipeline_create_params& params);
 iv_status SavePipeline(iv_pipeline_save_params& params);
+iv_status WatchFence(const iv_fence_watch_params& params);
+iv_status NextFence(iv_fence_next_params& params);
 iv_status CreateQueryHeap(iv_query_heap_create_params& params);
 iv_status EncodeLists(const iv_queue_submit_params& params, Device& device, MTL::CommandBuffer* commands, MTL::Fence* order);
 iv_status CreateSwapChain(iv_swapchain_create_params& params);

@@ -66,6 +66,8 @@ enum iv_function {
     IV_TEXTURE_SIZE,
     IV_SET_RESIDENT,
     IV_PIPELINE_SAVE,
+    IV_FENCE_WATCH,
+    IV_FENCE_NEXT,
     IV_FUNCTION_COUNT
 };
 
@@ -318,6 +320,19 @@ typedef struct {
     uint64_t value;
 } iv_fence_signal_params, iv_fence_wait_params; /* a wait returns when the value is reached or the device is lost */
 
+/* For many waits at once. The backend cannot call the frontend, so one thread of the frontend asks for what has happened.
+ * IV_FENCE_WATCH returns at once. IV_FENCE_NEXT blocks until some watched fence has its value or its device is lost, and
+ * gives back the ticket that came with it, each one once. */
+typedef struct {
+    iv_object fence;            /* may be released afterwards */
+    uint64_t value;
+    uint64_t ticket;            /* any number */
+} iv_fence_watch_params;
+
+typedef struct {
+    uint64_t ticket;            /* out */
+} iv_fence_next_params;
+
 typedef struct {
     iv_object queue;
     iv_object fence;
@@ -510,6 +525,7 @@ static_assert(sizeof(iv_texture_create_params) == 56 && sizeof(iv_pipeline_creat
 static_assert(sizeof(iv_descriptor) == 24 && sizeof(iv_texture_view_create_params) == 40 && sizeof(iv_sampler_create_params) == 80);
 static_assert(sizeof(iv_root_signature_layout_params) == 544 && sizeof(iv_input_element) == 72);
 static_assert(sizeof(iv_cmd_set_root_arguments) == 528 && sizeof(iv_cmd_draw_indexed) == 32 && sizeof(iv_cmd_set_index_buffer) == 32);
+static_assert(sizeof(iv_fence_watch_params) == 24 && sizeof(iv_fence_next_params) == 8);
 static_assert(sizeof(iv_queue_signal_params) == 24 && sizeof(iv_swapchain_create_params) == 40);
 static_assert(sizeof(iv_swapchain_present_params) == 24 && sizeof(iv_queue_submit_params) == 24);
 static_assert(sizeof(iv_cmd_clear_target) == 32 && sizeof(iv_cmd_set_viewport) == 32 && sizeof(iv_cmd_draw) == 24);

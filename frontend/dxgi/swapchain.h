@@ -1,7 +1,5 @@
 #pragma once
-#include <condition_variable>
 #include <memory>
-#include <thread>
 
 #include "../common/bridge_object.h"
 #include "../d3d12/command_list.h"
@@ -11,30 +9,25 @@ namespace ironveil {
 
 #ifdef _WIN32
 // Tells a program when it may begin the next picture, so that it does not work far ahead of the display. The program waits
-// for a semaphore, which counts how many more pictures may be in work. The backend cannot call us when a picture is done.
-// So a thread waits for each one and then adds it to the semaphore.
-class Latency {
+// for a semaphore, which counts how many more pictures may be in work. It gets one more whenever a picture is done.
+class Latency : public std::enable_shared_from_this<Latency> {
 public:
-    static HRESULT Create(Device& device, std::unique_ptr<Latency>& result);
+    static HRESULT Create(Device& device, std::shared_ptr<Latency>& result);
     ~Latency();
-    HANDLE Share() const;                          // a handle that belongs to the program
-    HRESULT Presented(CommandQueue& queue);        // once for each picture
+    HANDLE Share() const;                    // a handle that belongs to the program
+    HRESULT Presented(CommandQueue& queue);  // once for each picture
     HRESULT Set(UINT latency);
     UINT Get() const;
 
 private:
-    Latency() = default;
-    void Work();
+    void Done();
 
     BridgeObject fence_;
     HANDLE semaphore_ = nullptr;
     mutable std::mutex mutex_;  // protects everything below
-    std::condition_variable changed_;
-    UINT64 presented_ = 0, done_ = 0;
+    UINT64 presented_ = 0;
     UINT latency_ = 1;  // Direct3D begins with 1
     UINT surplus_ = 0;  // how many pictures not to add, after the program asked for fewer
-    bool stop_ = false;
-    std::thread thread_;
 };
 #endif
 
@@ -97,7 +90,7 @@ private:
     const HWND window_;
     BridgeObject handle_;
 #ifdef _WIN32
-    std::unique_ptr<Latency> latency_;  // only when the program asked for a waitable object
+    std::shared_ptr<Latency> latency_;  // only when the program asked for a waitable object
 #endif
 
     std::mutex mutex_;  // protects everything below

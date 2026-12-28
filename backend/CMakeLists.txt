@@ -23,6 +23,7 @@ target_link_libraries(ironveil_shaders PUBLIC metal_cpp metal_shader_converter P
 # The engine's own shaders are built into the library, so that it needs no files beside it.
 add_library(ironveil_backend STATIC
   metal/backend.cpp metal/command_encoder.cpp metal/compute.cpp metal/kernels.cpp metal/pipeline.cpp metal/queries.cpp
+  metal/watches.cpp
   metal/swapchain.cpp metal/layer.mm)
 foreach(name present kernels)
   ironveil_add_metal_library(ironveil_backend metal/${name}.metal)

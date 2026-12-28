@@ -114,7 +114,9 @@ void Capture(IDXGISwapChain* swapchain) {
     NEED(readback->Map(0, nullptr, &data));
     const std::string path = out + "-" + std::to_string(picture) + ".raw";
     Save(path, static_cast<const uint8_t*>(data), chain.Width, chain.Height, chain.Format, row, pitch);
-    printf("CAPTURED %llu %ux%u format %d\n", static_cast<unsigned long long>(picture), chain.Width, chain.Height, static_cast<int>(chain.Format));
+    char title[256] = "";
+    GetWindowTextA(window, title, sizeof title);  // some samples show numbers there
+    printf("CAPTURED %llu %ux%u format %d, title: %s\n", static_cast<unsigned long long>(picture), chain.Width, chain.Height, static_cast<int>(chain.Format), title);
     fflush(stdout);
 }
 

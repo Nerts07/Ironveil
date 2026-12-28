@@ -8,6 +8,7 @@
 #include <functional>
 #include <iterator>
 #include <string>
+#include <array>
 #include <thread>
 #include <vector>
 
@@ -290,8 +291,20 @@ void TestRemoval() {
         canvas.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
         Need(canvas.list->Close(), "Close");
         ID3D12CommandList* bad[] = {canvas.list.Get()};
+#ifdef _WIN32
+        // A wait that began before must end, too.
+        ComPtr<ID3D12Fence> never;
+        const HANDLE waiting = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+        Need(setup.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&never)), "CreateFence");
+        Need(never->SetEventOnCompletion(1, waiting), "SetEventOnCompletion");
+        const bool too_early = WaitForSingleObject(waiting, 50) == WAIT_OBJECT_0;
+#endif
         setup.queue->ExecuteCommandLists(1, bad);
         Expect(setup.device->GetDeviceRemovedReason() == DXGI_ERROR_DEVICE_REMOVED, "a copy beyond a buffer removes the device instead of writing there");
+#ifdef _WIN32
+        Expect(!too_early && WaitForSingleObject(waiting, 3000) == WAIT_OBJECT_0, "an event is set when the device is lost, and not before");
+        CloseHandle(waiting);
+#endif
         Expect(setup.fence->GetCompletedValue() == UINT64_MAX && setup.fence->SetEventOnCompletion(99, nullptr) == DXGI_ERROR_DEVICE_REMOVED, "and nobody waits forever for it");
         ComPtr<ID3D12Device> again;
         Expect(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&again)) == DXGI_ERROR_DEVICE_REMOVED && !again, "no new device while the removed one is held");
@@ -356,10 +369,35 @@ void TestEvents(Setup& setup) {
         in_time += WaitForSingleObject(now, 2000) == WAIT_OBJECT_0 && frames->GetCompletedValue() >= i;
     }
     Expect(in_time == 200, "200 frames waited for with one event");
+
+    // Five threads with queues of their own, as when a game loads its data. In the past, one of 10000 events was lost.
+    std::array<int, 5> set = {};
+    std::vector<std::thread> threads;
+    for (int& good : set)
+        threads.emplace_back([&] {
+            D3D12_COMMAND_QUEUE_DESC desc = {};
+            desc.Type = D3D12_COMMAND_LIST_TYPE_COPY;
+            ComPtr<ID3D12CommandQueue> queue;
+            ComPtr<ID3D12Fence> own;
+            Need(setup.device->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue)), "CreateCommandQueue");
+            Need(setup.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&own)), "CreateFence");
+            const HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            for (UINT64 i = 1; i <= 6000; ++i) {
+                Need(queue->Signal(own.Get(), i), "Signal");
+                Need(own->SetEventOnCompletion(i, event), "SetEventOnCompletion");
+                if (WaitForSingleObject(event, 5000) != WAIT_OBJECT_0) break;
+                good += own->GetCompletedValue() >= i;
+            }
+            CloseHandle(event);
+        });
+    for (auto& thread : threads) thread.join();
+    int all = 0;
+    for (const int good : set) all += good;
+    Expect(all == 30000, "five threads wait for " + std::to_string(all) + " of 30000 events");
     CloseHandle(now);
     CloseHandle(later);
     CloseHandle(last);
-    // The threads that set the events let go of the fences a moment later.
+    // The thread that sets the events lets go of the fences a moment later.
     for (int i = 0; i < 100 && Count(frames.Get()) > 1; ++i) Sleep(10);
     Expect(Count(frames.Get()) == 1, "no wait keeps the fence for ever");
 }
