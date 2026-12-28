@@ -5,8 +5,7 @@ target_link_libraries(native_window PUBLIC metal_cpp "-framework AppKit")
 
 add_executable(metal_triangle metal_triangle.cpp)
 ironveil_add_metal_library(metal_triangle triangle.metal)
-set(IRONVEIL_TEST_SHADERS ${PROJECT_SOURCE_DIR}/tests/shaders/compiled CACHE PATH "The compiled shaders that the tests use")
-set(dxil_folder ${IRONVEIL_TEST_SHADERS})
+set(dxil_folder ${PROJECT_SOURCE_DIR}/tests/shaders/compiled)
 target_compile_definitions(metal_triangle PRIVATE
   TRIANGLE_METALLIB="${CMAKE_CURRENT_BINARY_DIR}/triangle.metallib" TRIANGLE_DXIL_FOLDER="${dxil_folder}")
 target_link_libraries(metal_triangle PRIVATE native_window ironveil_shaders "-framework CoreGraphics" "-framework ImageIO")
@@ -24,7 +23,7 @@ target_link_libraries(shader_converter_test PRIVATE ironveil_shaders ironveil_co
 add_test(NAME shader_converter COMMAND shader_converter_test ${dxil_folder})
 set_tests_properties(shader_converter PROPERTIES TIMEOUT 60)
 
-# The compiled shaders in the repository must match their source. Skipped on a Mac without DXC or Wine.
+# The compiled shaders in the repository, in both formats, must match their source. Skipped on a Mac without DXC or Wine.
 add_test(NAME compiled_shaders_are_current COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/check_compiled_shaders.sh)
 set_tests_properties(compiled_shaders_are_current PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 2)
 
@@ -72,11 +71,19 @@ target_link_libraries(d3d12_memory_test PRIVATE native_window ironveil_frontend 
 foreach(case triangle cube test scene_test compute_test draw_test basics_test memory_test)
   add_test(NAME d3d12_${case} COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/check_d3d12.sh ${case} ${CMAKE_CURRENT_BINARY_DIR})
   set_tests_properties(d3d12_${case} PROPERTIES TIMEOUT 60)
+  if(TARGET dxilconv)  # the same with shaders in the older format DXBC
+    add_test(NAME d3d12_dxbc_${case} COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/check_d3d12.sh dxbc-${case} ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(d3d12_dxbc_${case} PROPERTIES TIMEOUT 60)
+  endif()
 endforeach()
 
 # Milestone 4: the same programs as .exe files, on our own DLLs in Wine. Skipped on a Mac without Wine.
 # "build" runs first and makes the .exe and .dll files for the others.
-foreach(case build triangle cube test scene_test compute_test draw_test basics_test memory_test light close)
+set(wine_cases build triangle cube test scene_test compute_test draw_test basics_test memory_test light close)
+if(TARGET dxilconv)
+  list(APPEND wine_cases dxbc-cube dxbc-compute_test dxbc-draw_test dxbc-basics_test)
+endif()
+foreach(case ${wine_cases})
   add_test(NAME wine_${case} COMMAND ${PROJECT_SOURCE_DIR}/tests/wine/check_wine.sh ${case} ${CMAKE_CURRENT_BINARY_DIR})
   set_tests_properties(wine_${case} PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 2)
   if(case STREQUAL build)

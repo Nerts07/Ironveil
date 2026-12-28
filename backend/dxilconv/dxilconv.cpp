@@ -1,4 +1,4 @@
-#include "convert.h"
+#include "dxilconv.h"
 
 #include <windows.h>
 
@@ -15,7 +15,8 @@
 
 HRESULT CreateDxbcConverter(REFIID riid, LPVOID* ppv);  // in DxbcConverter.cpp
 
-int dxilconv_convert(const void* dxbc, size_t size, void** dxil, size_t* dxil_size, char* message, size_t message_size) {
+namespace {
+int Convert(const void* dxbc, size_t size, void** dxil, size_t* dxil_size, char* message, size_t message_size) {
     static std::once_flag once;
     static HRESULT ready = E_FAIL;
     std::call_once(once, [] {  // what the DLL does on Windows when it is loaded
@@ -42,5 +43,16 @@ int dxilconv_convert(const void* dxbc, size_t size, void** dxil, size_t* dxil_si
     if (FAILED(hr) && message_size && !message[0]) snprintf(message, message_size, "HRESULT 0x%08x", static_cast<unsigned>(hr));
     *dxil_size = result;
     return FAILED(hr);
+}
+}  // namespace
+
+int dxilconv_convert(const void* dxbc, size_t size, void** dxil, size_t* dxil_size, char* message, size_t message_size) {
+    try {
+        return Convert(dxbc, size, dxil, dxil_size, message, message_size);
+    } catch (...) {  // the converter catches its own. This is for what goes wrong around it, such as no memory
+        if (message_size) snprintf(message, message_size, "an exception");
+        *dxil = nullptr;
+        return 1;
+    }
 }
 void dxilconv_free(void* dxil) { CoTaskMemFree(dxil); }

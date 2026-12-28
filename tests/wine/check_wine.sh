@@ -7,8 +7,9 @@
 #   test       the checks of d3d12_test, as a Windows program. The same for the others that end with _test
 #   light      draws into back buffers with amounts of light, and compares the real window with what it must show
 #   close      draws with 10 bits for each colour, and asks the program to close its window, as the red button does
+# With dxbc- before it, a program takes its shaders in the older format.
 set -uo pipefail
-case="$1"; native="$2"; seconds="${3:-8}"
+name="$1"; case="${1#dxbc-}"; native="$2"; seconds="${3:-8}"
 cd "$(dirname "$0")/../.."
 runtime="${IRONVEIL_HOME:-$HOME/Library/Application Support/Ironveil}/runtimes/$(plutil -extract id raw -o - runtime/manifest.json)"
 [ -x "$runtime/wine/bin/wine" ] && [ -x app/.build/debug/ironveil-cli ] || { echo "Wine or ironveil-cli is missing"; exit 2; }
@@ -21,11 +22,12 @@ if [ "$case" = build ]; then
   exit 0
 fi
 
-log="$native/wine-$case.log"; picture="build/engine-$case.bmp"; snapshot="$PWD/build/engine-$case.png"
-rm -f "$log" "$picture" "$snapshot" build/engine-test/"$case"/home/games/*/logs/wine.log
+log="$native/wine-$name.log"; picture="build/engine-$name.bmp"; snapshot="$PWD/build/engine-$name.png"
+rm -f "$log" "$picture" "$snapshot" build/engine-test/"$name"/home/games/*/logs/wine.log
 fail() { echo "FAIL $1"; grep -avE 'loaddll|VK_|mvk' "$log" | tail -40; exit 1; }
 common=(IRONVEIL_LOG=info MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1 MTL_DEBUG_LAYER_WARNING_MODE=assert "IRONVEIL_SNAPSHOT=$snapshot")
-export ENGINE_FOLDER="$case"
+[ "$case" = "$name" ] || common+=(IRONVEIL_TEST_DXBC=1)
+export ENGINE_FOLDER="$name"
 shaders=(--shaders 'G:\tests\shaders\compiled')
 
 case "$case" in
@@ -39,9 +41,9 @@ triangle)
   [ "$fps" -ge 50 ] && [ "$fps" -le 65 ] || fail "$fps frames per second on a display with 60"
   ;;
 cube)
-  rm -f build/engine-cube-*.bmp
-  scripts/run-on-engine.sh "${common[@]}" cube.exe "${shaders[@]}" --seconds "$seconds" --save 'G:\build\engine-cube' >"$log" 2>&1 || fail "the program ended with status $?"
-  for i in 1 2 3; do "$native/compare_images" "tests/reference/cube-$i.png" "build/engine-cube-$i.bmp" || fail "picture $i is not the reference"; done
+  rm -f "build/engine-$name"-*.bmp
+  scripts/run-on-engine.sh "${common[@]}" cube.exe "${shaders[@]}" --seconds "$seconds" --save "G:\\build\\engine-$name" >"$log" 2>&1 || fail "the program ended with status $?"
+  for i in 1 2 3; do "$native/compare_images" "tests/reference/cube-$i.png" "build/engine-$name-$i.bmp" || fail "picture $i is not the reference"; done
   "$native/check_snapshot" "$snapshot" tests/reference/cube-1.png || fail "the window does not show the scene"
   fps=$(sed -n 's/.*fps=\([0-9]*\).*/\1/p' "$log")
   [ "$fps" -ge 50 ] && [ "$fps" -le 65 ] || fail "$fps frames per second on a display with 60"
@@ -70,6 +72,7 @@ close)
 esac
 
 grep -aq '^DONE' "$log" || fail "the program did not finish"
+[ "$case" = "$name" ] || grep -aq 'uses DXBC shaders' "$log" || fail "no shader was DXBC"
 dlls=(d3d12 dxgi ironveil)
 [[ "$case" = *_test ]] && dlls=(d3d12 ironveil)  # these have no window, so they never need DXGI
 for dll in "${dlls[@]}"; do

@@ -20,6 +20,17 @@ target_include_directories(ironveil_shaders PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/m
 target_compile_definitions(ironveil_shaders PUBLIC IR_RUNTIME_METALCPP)  # must be the same in every file
 target_link_libraries(ironveil_shaders PUBLIC metal_cpp metal_shader_converter PRIVATE ironveil_common)
 
+# Microsoft's converter for the older DXBC shaders, from scripts/build-dxilconv.sh. The engine also works without it.
+set(IRONVEIL_DXILCONV_LIBRARY "${PROJECT_SOURCE_DIR}/build/dxilconv/own/libdxilconv.dylib" CACHE FILEPATH "Microsoft's converter from DXBC to DXIL")
+if(EXISTS ${IRONVEIL_DXILCONV_LIBRARY})
+  add_library(dxilconv SHARED IMPORTED GLOBAL)
+  set_target_properties(dxilconv PROPERTIES IMPORTED_LOCATION ${IRONVEIL_DXILCONV_LIBRARY} INTERFACE_INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/dxilconv)
+  target_link_libraries(ironveil_shaders PRIVATE dxilconv)
+  target_compile_definitions(ironveil_shaders PUBLIC IRONVEIL_HAS_DXILCONV)
+else()
+  message(STATUS "Without DXBC shaders, because ${IRONVEIL_DXILCONV_LIBRARY} is missing. See scripts/build-dxilconv.sh.")
+endif()
+
 # The engine's own shaders are built into the library, so that it needs no files beside it.
 add_library(ironveil_backend STATIC
   metal/backend.cpp metal/command_encoder.cpp metal/compute.cpp metal/formats.cpp metal/kernels.cpp metal/pipeline.cpp metal/queries.cpp

@@ -3,10 +3,14 @@
 #include <metal_irconverter/metal_irconverter.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <iterator>
 #include <memory>
 
+#ifdef IRONVEIL_HAS_DXILCONV
+#include "dxilconv.h"
+#endif
 #include "shader_checksum.h"
 
 namespace ironveil {
@@ -37,35 +41,56 @@ bool Read(std::span<const uint8_t> data, size_t offset, uint32_t& value) {
 }
 
 // The container is a header, a list of offsets, and at each offset a part: a tag, a size and that many bytes.
-// Returns why this container cannot be used, or an empty string.
-std::string CheckContainer(std::span<const uint8_t> data, ShaderStage wanted) {
+// Returns why this container cannot be used, or an empty string. `older` tells whether it has DXBC instead of DXIL.
+std::string CheckContainer(std::span<const uint8_t> data, ShaderStage wanted, bool& older) {
     constexpr size_t kSizeOffset = 24, kCountOffset = 28, kListOffset = 32;
     uint32_t magic = 0, size = 0, count = 0;
     if (!Read(data, 0, magic) || magic != Tag("DXBC")) return "this is not a compiled Direct3D shader";
     if (!Read(data, kSizeOffset, size) || !Read(data, kCountOffset, count) || size != data.size())
         return "the shader is damaged: its size is wrong";
 
-    bool old_format = false;
+    bool found = false;
+    uint32_t version = 0;
+    older = false;
     for (uint32_t i = 0; i < count; ++i) {
-        uint32_t offset = 0, tag = 0, length = 0, version = 0;
+        uint32_t offset = 0, tag = 0, length = 0;
         if (!Read(data, kListOffset + size_t{i} * 4, offset) || !Read(data, offset, tag) ||
             !Read(data, size_t{offset} + 4, length) || length > data.size() - offset - 8)
             return "the shader is damaged: a part of it is missing";
-        if (tag == Tag("SHDR") || tag == Tag("SHEX")) old_format = true;
-        if (tag != Tag("DXIL")) continue;
-
-        // The first number packs the kind of shader and its shader model.
-        if (length < 8 || !Read(data, size_t{offset} + 8, version)) return "the shader is damaged: its DXIL is too short";
-        const uint32_t kind = version >> 16;
-        const uint32_t expected = wanted == ShaderStage::kVertex ? 1 : wanted == ShaderStage::kPixel ? 0 : wanted == ShaderStage::kGeometry ? 2 : 5;
-        if (kind != expected)
-            return wanted == ShaderStage::kVertex ? "this is not a vertex shader" : wanted == ShaderStage::kPixel ? "this is not a pixel shader" :
-                   wanted == ShaderStage::kGeometry ? "this is not a geometry shader" : "this is not a compute shader";
-        return ShaderChecksumMatches(data) ? "" : "the shader is damaged: its checksum is wrong";
+        const bool dxil = tag == Tag("DXIL"), dxbc = tag == Tag("SHDR") || tag == Tag("SHEX");
+        if (!dxil && (!dxbc || found)) continue;
+        // Both start with a number that packs the kind of shader and its shader model, in the same way.
+        if (length < 8 || !Read(data, size_t{offset} + 8, version)) return "the shader is damaged: its code is too short";
+        found = true;
+        older = dxbc;
     }
-    if (old_format)
-        return "this is a DXBC shader (shader model 5 or older), which Ironveil cannot convert yet. It needs DXIL (shader model 6)";
-    return "the shader has no DXIL";
+    if (!found) return "the shader has no code";
+    const uint32_t kind = version >> 16;
+    const uint32_t expected = wanted == ShaderStage::kVertex ? 1 : wanted == ShaderStage::kPixel ? 0 : wanted == ShaderStage::kGeometry ? 2 : 5;
+    if (kind != expected)
+        return wanted == ShaderStage::kVertex ? "this is not a vertex shader" : wanted == ShaderStage::kPixel ? "this is not a pixel shader" :
+               wanted == ShaderStage::kGeometry ? "this is not a geometry shader" : "this is not a compute shader";
+    return ShaderChecksumMatches(data) ? "" : "the shader is damaged: its checksum is wrong";
+}
+
+// Turns DXBC (shader model 5 or older) into DXIL with Microsoft's own converter, because Apple's converter reads only DXIL.
+std::vector<uint8_t> MakeDxil([[maybe_unused]] std::span<const uint8_t> dxbc, std::string& problem) {
+#ifdef IRONVEIL_HAS_DXILCONV
+    void* dxil = nullptr;
+    size_t size = 0;
+    char message[512];
+    if (dxilconv_convert(dxbc.data(), dxbc.size(), &dxil, &size, message, sizeof message)) {
+        problem = std::string("the DXBC shader could not be converted to DXIL: ") + message;
+        return {};
+    }
+    const auto* bytes = static_cast<const uint8_t*>(dxil);
+    std::vector<uint8_t> result(bytes, bytes + size);
+    dxilconv_free(dxil);
+    return result;
+#else
+    problem = "this is a DXBC shader (shader model 5 or older), and this engine was built without Microsoft's converter for them. See scripts/build-dxilconv.sh";
+    return {};
+#endif
 }
 
 // Calls `use` with the place and the size of the content of each part of a container that was checked before.
@@ -128,21 +153,37 @@ MetalShader Failure(std::string reason) {
 }  // namespace
 
 bool WritesDepth(std::span<const uint8_t> shader) {
-    // The part OSG1 lists what the shader gives: a count, the offset of the list, and 32 bytes for each value. The fourth
-    // number of these is what the value means. 64 to 66 are SV_Depth and its two relatives.
+    // A part lists what the shader gives: a count, the offset of the list, and some numbers for each value. The newer part OSG1
+    // has 32 bytes for each and the older OSGN 24, and the offset of the name is at another place. The name is the only sure
+    // sign of a depth, because the number for the meaning of a value is 0 in shaders of the older format.
     bool found = false;
-    ForEachPart(shader, Tag("OSG1"), [&](size_t start, uint32_t) {
-        uint32_t count = 0, list = 0, meaning = 0;
-        if (!Read(shader, start, count) || !Read(shader, start + 4, list)) return;
-        for (uint32_t i = 0; i < count && Read(shader, start + list + size_t{i} * 32 + 12, meaning); ++i) found |= meaning >= 64 && meaning <= 66;
-    });
+    const auto look = [&](uint32_t part, size_t value_size, size_t name_place) {
+        ForEachPart(shader, part, [&](size_t start, uint32_t size) {
+            uint32_t count = 0, list = 0, name = 0;
+            if (!Read(shader, start, count) || !Read(shader, start + 4, list)) return;
+            for (uint32_t i = 0; i < count && Read(shader, start + list + i * value_size + name_place, name); ++i) {
+                std::string text;  // capital and small letters are the same
+                for (size_t at = name; at < size && shader[start + at]; ++at) text += static_cast<char>(tolower(shader[start + at]));
+                found |= text == "sv_depth" || text == "sv_depthgreaterequal" || text == "sv_depthlessequal";
+            }
+        });
+    };
+    look(Tag("OSG1"), 32, 4);
+    look(Tag("OSGN"), 24, 0);
     return found;
 }
 
 MetalShader ConvertShader(std::span<const uint8_t> bytecode, ShaderStage stage, std::span<const uint8_t> root_signature, const BeforeGeometry* geometry) {
-    if (std::string problem = CheckContainer(bytecode, stage); !problem.empty()) return Failure(std::move(problem));
+    bool older = false;
+    std::string problem = CheckContainer(bytecode, stage, older);
+    if (!problem.empty()) return Failure(std::move(problem));
+    std::vector<uint8_t> made;
+    if (older) {
+        made = MakeDxil(bytecode, problem);
+        if (!problem.empty()) return Failure(std::move(problem));
+        bytecode = made;  // Apple's converter does not need the checksum, which is empty in these
+    }
 
-    std::string problem;
     const RootSignature signature = MakeRootSignature(root_signature, problem);
     if (!signature) return Failure(std::move(problem));
 

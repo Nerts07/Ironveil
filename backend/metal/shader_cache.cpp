@@ -10,8 +10,8 @@
 namespace ironveil {
 namespace {
 
-// Raise the last number when the options of the conversion change, see ConvertShader.
-constexpr uint32_t kVersion[4] = {IR_VERSION_MAJOR, IR_VERSION_MINOR, IR_VERSION_PATCH, 4};
+// Raise the last number when the options of the conversion or the version of dxilconv change, see ConvertShader.
+constexpr uint32_t kVersion[4] = {IR_VERSION_MAJOR, IR_VERSION_MINOR, IR_VERSION_PATCH, 5};
 
 // The checksum is at the same place as in a shader, so the same functions work for it.
 struct Header {

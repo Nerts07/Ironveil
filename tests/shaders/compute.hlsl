@@ -406,6 +406,23 @@ Deep deep_ps(Corner corner) {  // a.w: the depth it gives, a.z: the colour, as i
     deep.depth = asfloat(b.w);
     return deep;
 }
+// The same with a promise: the depth is never nearer, or never farther, than that of the triangle. Direct3D asks these for a
+// position that is really inside the triangle.
+struct Inside { noperspective centroid float4 position : SV_Position; };
+struct Farther { float4 color : SV_Target; float depth : SV_DepthGreaterEqual; };
+Farther farther_ps(Inside corner) {
+    Farther far;
+    far.color = packed_ps((Corner)0);
+    far.depth = asfloat(b.w);
+    return far;
+}
+struct Nearer { float4 color : SV_Target; float depth : SV_DepthLessEqual; };
+Nearer nearer_ps(Inside corner) {
+    Nearer near;
+    near.color = packed_ps((Corner)0);
+    near.depth = asfloat(b.w);
+    return near;
+}
 
 // ---- As many descriptors as "resource binding tier 2" promises ----
 struct Constant { uint4 value; };

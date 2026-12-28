@@ -6,7 +6,7 @@
 #include <iterator>
 #include <vector>
 
-#include "convert.h"
+#include "dxilconv.h"
 #include "shader_checksum.h"
 
 int main(int argc, char** argv) {

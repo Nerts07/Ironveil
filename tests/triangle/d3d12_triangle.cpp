@@ -121,8 +121,8 @@ int main(int argc, char** argv) {
     CHECK(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, &root_blob, &errors));
     CHECK(device->CreateRootSignature(0, root_blob->GetBufferPointer(), root_blob->GetBufferSize(), IID_PPV_ARGS(&root_signature)));
 
-    const auto vertex_shader = LoadFile(options.shaders + "/triangle.vertex.dxil");
-    const auto pixel_shader = LoadFile(options.shaders + "/triangle.pixel.dxil");
+    const auto vertex_shader = LoadShader(options.shaders, "triangle.vertex.dxil");
+    const auto pixel_shader = LoadShader(options.shaders, "triangle.pixel.dxil");
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pipeline_desc = {};
     pipeline_desc.pRootSignature = root_signature.Get();
     pipeline_desc.VS = {vertex_shader.data(), vertex_shader.size()};

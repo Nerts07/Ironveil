@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds the engine for Wine into build/wine: ironveil.dll, d3d12.dll, dxgi.dll, ironveil.so and Apple's converter.
+# Builds the engine for Wine into build/wine: ironveil.dll, d3d12.dll, dxgi.dll, ironveil.so and the two shader converters.
 # A program uses them when they lie beside its .exe and WINEDLLOVERRIDES has "d3d12,dxgi=n".
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -13,4 +13,6 @@ converter=$(sed -n 's/^IRONVEIL_SHADER_CONVERTER_DIR:PATH=//p' build/CMakeCache.
 mkdir -p build/wine
 cp build/windows/frontend/{ironveil,d3d12,dxgi}.dll build/bridge/ironveil.so build/wine/
 cp -c "$converter/lib/libmetalirconverter.dylib" build/wine/  # a clone, which takes no space
+dxilconv=$(sed -n 's/^IRONVEIL_DXILCONV_LIBRARY:FILEPATH=//p' build/CMakeCache.txt)
+if otool -L build/bridge/ironveil.so | grep -q libdxilconv; then cp -c "$dxilconv" build/wine/; else rm -f build/wine/libdxilconv.dylib; fi
 echo "built build/wine"

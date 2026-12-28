@@ -1,7 +1,7 @@
 // Turns the shaders of a Windows game into shaders that Metal can load.
 //
-// A D3D12 game brings compiled shaders in a container, which holds either DXIL (shader model 6, supported) or the older
-// DXBC (shader model 5 and below, not supported yet). Apple's Metal shader converter does the translation.
+// A D3D12 game brings compiled shaders in a container, which holds either DXIL (shader model 6) or the older DXBC (shader
+// model 5 and below). Apple's Metal shader converter translates DXIL. DXBC goes through Microsoft's converter to DXIL first.
 #pragma once
 #include <cstdint>
 #include <span>

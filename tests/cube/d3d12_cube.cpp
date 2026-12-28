@@ -234,7 +234,7 @@ int main(int argc, char** argv) {
     CHECK(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, &root_blob, &errors));
     CHECK(device->CreateRootSignature(0, root_blob->GetBufferPointer(), root_blob->GetBufferSize(), IID_PPV_ARGS(&root)));
 
-    const auto vertex_shader = LoadFile(shaders + "/cube.vertex.dxil"), pixel_shader = LoadFile(shaders + "/cube.pixel.dxil");
+    const auto vertex_shader = LoadShader(shaders, "cube.vertex.dxil"), pixel_shader = LoadShader(shaders, "cube.pixel.dxil");
     const D3D12_INPUT_ELEMENT_DESC layout[] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
         {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, D3D12_APPEND_ALIGNED_ELEMENT, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "../common/expected_triangle.h"
+#include "../common/load_shader.h"
 #include "../triangle/platform.h"
 
 using Microsoft::WRL::ComPtr;
@@ -30,8 +31,7 @@ void Need(HRESULT hr, const char* what) {
     exit(1);
 }
 Bytes Load(const char* name) {
-    std::ifstream file(std::string(TRIANGLE_DXIL_FOLDER) + "/" + name, std::ios::binary);
-    return {std::istreambuf_iterator<char>(file), {}};
+    return LoadShader(TRIANGLE_DXIL_FOLDER, name);
 }
 ULONG Count(IUnknown* object) {
     object->AddRef();

@@ -1,4 +1,4 @@
-"""Writes one HLSL file for each shader of tests/shaders, with only what that shader uses. Usage: slice.py SOURCE.hlsl OUT_FOLDER
+"""Writes one HLSL file for each shader of compute.hlsl, with only what that shader uses. Usage: slice.py SOURCE.hlsl OUT_FOLDER
 
 compute.hlsl has shaders that need shader model 6, and Wine's compiler stops at the first thing in a file that it does not
 know. The code itself is copied as it is. Prints the names of the shaders.

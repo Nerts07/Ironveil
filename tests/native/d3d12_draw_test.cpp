@@ -1060,6 +1060,30 @@ void TestWithoutDepth(Lab& lab, Painter& paint) {
         paint.stage.Draw(11, 0.25f);  // still behind the 0.2 from above
     });
     Expect(paint.Is(10, {200, 0, 0, 255}) && paint.Is(11, {0, 0, 200, 255}) && paint.Is(12, {9, 9, 9, 255}) && paint.Is(13, {0, 0, 200, 255}), "the depth of a shader counts only with a depth test");
+
+    // The same for shaders that promise to give only a farther or only a nearer depth.
+    ComPtr<ID3D12PipelineState> farther, nearer, farther_alone, nearer_alone;
+    Need(paint.stage.MakePipeline("rect_vs", "farther_ps", {}, farther), "a pipeline whose shader gives only farther depths");
+    Need(paint.stage.MakePipeline("rect_vs", "nearer_ps", {}, nearer), "and one that gives only nearer ones");
+    const auto alone = [](auto& d) { d.DepthStencilState.DepthEnable = FALSE; d.DSVFormat = DXGI_FORMAT_UNKNOWN; };
+    Need(paint.stage.MakePipeline("rect_vs", "farther_ps", alone, farther_alone), "the first without a depth buffer");
+    Need(paint.stage.MakePipeline("rect_vs", "nearer_ps", alone, nearer_alone), "and the second");
+    paint.Do([&] {
+        paint.stage.Clear();
+        use(farther.Get(), {200, 0, 0, 255}, 0.6f);
+        paint.stage.Draw(10, 0.3f);  // stored as 0.6
+        use(nearer.Get(), {200, 0, 0, 255}, 0.3f);
+        paint.stage.Draw(11, 0.9f);  // stored as 0.3
+        paint.Start("packed_ps", 0, Pack({0, 200, 0, 255}));
+        paint.stage.Draw(10, 0.5f);  // before 0.6
+        paint.stage.Draw(11, 0.5f);  // behind 0.3
+        lab.list->OMSetRenderTargets(1, &paint.stage.canvas.view, FALSE, nullptr);
+        use(farther_alone.Get(), {0, 0, 200, 255}, 0.6f);
+        paint.stage.Draw(12, 0.3f);
+        use(nearer_alone.Get(), {9, 9, 9, 255}, 0.3f);
+        paint.stage.Draw(13, 0.9f);
+    });
+    Expect(paint.Is(10, {0, 200, 0, 255}) && paint.Is(11, {200, 0, 0, 255}) && paint.Is(12, {0, 0, 200, 255}) && paint.Is(13, {9, 9, 9, 255}), "farther and nearer depths count with a depth test, and go nowhere without one");
 }
 
 // ---- Pipelines that are described as a stream of parts ----

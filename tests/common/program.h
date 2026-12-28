@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include "load_shader.h"
+
 namespace program {
 
 [[noreturn]] inline void Fail(const char* what, HRESULT hr) {
@@ -19,13 +21,9 @@ namespace program {
         if (FAILED(check_result)) Fail(#expression, check_result); \
     } while (0)
 
-inline std::vector<unsigned char> LoadFile(const std::string& path) {
-    std::vector<unsigned char> bytes;
-    FILE* file = fopen(path.c_str(), "rb");
-    if (!file) Fail(("cannot open " + path).c_str(), E_FAIL);
-    unsigned char block[4096];
-    for (size_t read; (read = fread(block, 1, sizeof block, file)) > 0;) bytes.insert(bytes.end(), block, block + read);
-    fclose(file);
+inline std::vector<uint8_t> LoadShader(const std::string& folder, const char* name) {
+    auto bytes = ::LoadShader(folder, name);
+    if (bytes.empty()) Fail(("cannot open " + folder + "/" + name).c_str(), E_FAIL);
     return bytes;
 }
 
