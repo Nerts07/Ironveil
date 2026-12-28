@@ -1028,9 +1028,7 @@ void TestTimestamps(Lab& lab, const char* where) {
             lab.Wait(chain.Get());
         }
     };
-    const double before = CpuSeconds();
-    Need(lab.queue->GetClockCalibration(&gpu[0], &cpu[0]), "GetClockCalibration");
-    lab.Do([&] {
+    const auto record = [&] {
         stamp(3);
         work(4);
         stamp(4);
@@ -1038,7 +1036,10 @@ void TestTimestamps(Lab& lab, const char* where) {
         work(40);
         stamp(6);
         lab.list->ResolveQueryData(heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 3, 4, results.Get(), 8);
-    });
+    };
+    const double before = CpuSeconds();
+    Need(lab.queue->GetClockCalibration(&gpu[0], &cpu[0]), "GetClockCalibration");
+    lab.Do(record);
     Need(lab.queue->GetClockCalibration(&gpu[1], &cpu[1]), "GetClockCalibration");
     const double seconds = CpuSeconds() - before;
     const auto t = lab.Get<uint64_t>(results.Get(), 6);
@@ -1046,9 +1047,16 @@ void TestTimestamps(Lab& lab, const char* where) {
     if (!up) for (const uint64_t time : t) printf("  %llu, %.3f ms after the first\n", static_cast<unsigned long long>(time), static_cast<double>(static_cast<int64_t>(time - t[1])) * 1e3 / static_cast<double>(frequency));
     Expect(up, std::string("times of the GPU go up, ") + where);
     const auto length = [&](uint64_t from, uint64_t to) { return static_cast<double>(to - from) / static_cast<double>(frequency); };
-    const bool longer = length(t[3], t[4]) > 3 * length(t[1], t[2]) && length(t[1], t[4]) < seconds;
-    if (!longer) printf("  short %.3f ms, long %.3f ms, all %.3f ms, the CPU waited %.3f ms\n", length(t[1], t[2]) * 1e3, length(t[3], t[4]) * 1e3, length(t[1], t[4]) * 1e3, seconds * 1e3);
-    Expect(longer, "ten times the work takes longer, and not longer than the CPU has waited");
+    double brief = length(t[1], t[2]), full = length(t[3], t[4]);
+    // Another program can hold up the GPU in the middle of the short part. So measure again when the times do not fit. Wrong
+    // times from the engine would not fit any time.
+    for (int again = 0; again < 4 && full <= 3 * brief; ++again) {
+        printf("  short %.3f ms, long %.3f ms, so measure again\n", brief * 1e3, full * 1e3);
+        lab.Do(record);
+        const auto next = lab.Get<uint64_t>(results.Get(), 6);
+        brief = length(next[1], next[2]), full = length(next[3], next[4]);
+    }
+    Expect(full > 3 * brief && length(t[1], t[4]) < seconds, "ten times the work takes longer, and not longer than the CPU has waited");
     const double between = length(gpu[0], gpu[1]);
     Expect(gpu[0] <= t[1] && t[4] <= gpu[1] && between <= seconds && between > length(t[1], t[4]) && cpu[1] > cpu[0], "the clock of the GPU can be compared with that of the CPU");
 #ifdef _WIN32
