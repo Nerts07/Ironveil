@@ -5,7 +5,8 @@ target_link_libraries(native_window PUBLIC metal_cpp "-framework AppKit")
 
 add_executable(metal_triangle metal_triangle.cpp)
 ironveil_add_metal_library(metal_triangle triangle.metal)
-set(dxil_folder ${PROJECT_SOURCE_DIR}/tests/shaders/compiled)
+set(IRONVEIL_TEST_SHADERS ${PROJECT_SOURCE_DIR}/tests/shaders/compiled CACHE PATH "The compiled shaders that the tests use")
+set(dxil_folder ${IRONVEIL_TEST_SHADERS})
 target_compile_definitions(metal_triangle PRIVATE
   TRIANGLE_METALLIB="${CMAKE_CURRENT_BINARY_DIR}/triangle.metallib" TRIANGLE_DXIL_FOLDER="${dxil_folder}")
 target_link_libraries(metal_triangle PRIVATE native_window ironveil_shaders "-framework CoreGraphics" "-framework ImageIO")

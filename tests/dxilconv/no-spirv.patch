@@ -1,0 +1,14 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 50b21e94..f436eac1 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -133,9 +133,6 @@ option(ENABLE_SPIRV_CODEGEN "Enables SPIR-V code generation." OFF)
+ option(SPIRV_BUILD_TESTS "Build targets for the SPIR-V unit tests." OFF)
+ 
+ # Enable SPIR-V CodeGen for Linux by default.
+-if(NOT WIN32)
+-  set(ENABLE_SPIRV_CODEGEN ON)
+-endif()
+ 
+ if (${SPIRV_BUILD_TESTS})
+   enable_testing()
