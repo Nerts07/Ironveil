@@ -33,7 +33,10 @@ struct GameSettingsView: View {
                     }
                     TextField("Start options", text: $arguments, prompt: Text("-windowed"))
                 } footer: {
-                    Text("Changes apply the next time the game starts.").foregroundStyle(.secondary)
+                    Text("Changes apply the next time the game starts. The frame rate limit works for DirectX 10, 11 and 12. Older games follow their own settings, so turn on VSync in them to save battery.")
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 Section("Disk space") {
                     LabeledContent("Windows drive and saves", value: text(storage?.windowsDrive))
