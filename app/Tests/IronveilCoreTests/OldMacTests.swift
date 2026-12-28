@@ -179,6 +179,23 @@ private struct FakeApp {
         #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link) == SteamLibrary.standardRoot.path)
     }
 
+    /// macOS keeps these settings in a service that writes the file again when it is only deleted.
+    @Test func removesTheSettingsThatMacOSKeeps() async throws {
+        let scratch = try Scratch()
+        let runtime = try await makeRuntime(scratch)
+        let game = Game(kind: .oldMac, name: "Test", executable: scratch.url.appending(path: "Ironveil Test.app"))
+        let name = OldMacRunner.playerName(for: game)
+        let file = URL.libraryDirectory.appending(path: "Preferences/\(name).plist")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try await Tool.check(URL(filePath: "/usr/bin/defaults"), ["write", name, "resolution", "1"])
+        for _ in 0..<50 where !FileManager.default.fileExists(atPath: file.path) { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(FileManager.default.fileExists(atPath: file.path))
+
+        OldMacRunner(paths: runtime.paths, runtime: runtime).removeSettings(of: game)
+        try await Task.sleep(for: .seconds(4))
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+
     @Test func findsProcessesByTheirFolder() async throws {
         // This test program itself is a process whose place is known.
         let own = URL(filePath: CommandLine.arguments[0]).deletingLastPathComponent()

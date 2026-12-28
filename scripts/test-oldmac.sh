@@ -46,7 +46,6 @@ assaultcube() {
   wait "$player" || true
   # macOS keeps the launcher's window position in the user's own Library, under the name of the game's copy.
   local settings; settings="$(cd "$home"/games/*/player/*/ && ls | grep '(')"
-  defaults delete "$settings" 2>/dev/null || true
   rm -f "$HOME/Library/Preferences/$settings.plist"
   [ -n "$(find "$home"/games/*/home -name saved.cfg)" ] || { echo "  its settings are not in its own home"; status=1; }
   return "$status"

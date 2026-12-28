@@ -113,9 +113,9 @@ public struct OldMacRunner: Runner {
 
     /// Settings that macOS keeps outside the game's own home folder, because it asks no program where its home is.
     public func removeSettings(of game: Game, in preferences: URL = .libraryDirectory.appending(path: "Preferences")) {
-        let name = Self.playerName(for: game)
-        UserDefaults.standard.removePersistentDomain(forName: name)
-        try? FileManager.default.removeItem(at: preferences.appending(path: name + ".plist"))
+        // Only the file. macOS answers `removePersistentDomain` by writing an empty file a moment later. What it still
+        // remembers does not matter, because no other game ever gets this name.
+        try? FileManager.default.removeItem(at: preferences.appending(path: Self.playerName(for: game) + ".plist"))
     }
 
     /// Gives the game a copy of 32Silicon under a name of its own. The copy shares its data with the original, so it
