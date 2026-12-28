@@ -10,7 +10,16 @@
 
 namespace ironveil {
 
-enum class ShaderStage { kVertex, kPixel, kCompute };
+enum class ShaderStage { kVertex, kPixel, kCompute, kGeometry };
+
+// Metal has no geometry shaders, which get whole points or triangles and make new ones. The converter turns them into mesh
+// shaders. The vertex shader before one is then converted in another way: it fetches its vertices by itself, with a small
+// extra function that is made for the layout of the vertex buffers.
+struct BeforeGeometry {
+    uint32_t topology;  // a D3D12_PRIMITIVE_TOPOLOGY_TYPE number
+    struct Element { std::string name; uint32_t index, format, slot, offset; };
+    std::vector<Element> inputs;
+};
 
 struct MetalShader {
     std::vector<uint8_t> metallib;  // a complete Metal library with one function
@@ -22,6 +31,11 @@ struct MetalShader {
     struct Input { std::string name; uint32_t attribute; };
     std::vector<Input> inputs;
     uint32_t group[3] = {};  // how many threads work together in a group of a compute shader
+    // Of a vertex shader before a geometry shader: the library with the extra function, and how large a vertex becomes.
+    std::vector<uint8_t> fetch;
+    uint32_t vertex_size = 0;
+    uint32_t primitives = 0;  // how many points or triangles a geometry shader can take at once
+    uint32_t repeats = 0;     // how often it runs for each of them, its [instance(n)]
 
     explicit operator bool() const { return error.empty(); }
 };
@@ -32,7 +46,7 @@ struct MetalShader {
 // `root_signature` is the game's list of what its shaders use, as D3D12SerializeRootSignature writes it. Without one,
 // the shader may not use any resources.
 MetalShader ConvertShader(std::span<const uint8_t> bytecode, ShaderStage stage,
-                          std::span<const uint8_t> root_signature = {});
+                          std::span<const uint8_t> root_signature = {}, const BeforeGeometry* geometry = nullptr);
 
 // Where each root parameter lies in the memory that shaders read their arguments from.
 struct RootLayout {

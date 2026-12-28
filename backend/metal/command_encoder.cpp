@@ -8,10 +8,13 @@
 
 #include <metal_irconverter_runtime/metal_irconverter_runtime.h>
 
+#include "shader_runtime.h"
+
 namespace ironveil::metal {
 namespace {
 
-constexpr uint32_t kTriangleList = 4, kTriangleStrip = 5;  // D3D_PRIMITIVE_TOPOLOGY
+constexpr uint32_t kPointList = 1, kTriangleList = 4, kTriangleStrip = 5;  // D3D_PRIMITIVE_TOPOLOGY
+constexpr uint32_t kPoints = 1, kTriangles = 3;                            // D3D12_PRIMITIVE_TOPOLOGY_TYPE
 
 template <typename Command>
 bool Changed(const Command& a, const Command& b) { return memcmp(&a, &b, sizeof a) != 0; }  // these structs have no gaps
@@ -166,8 +169,11 @@ Encoder::Ready Encoder::Prepare(bool with_arguments) {
         return Ready::kInvalid;
     const MTL::Texture* picture = target ? target : depth;
     if (!picture) return Ready::kUnsupported;
-    if (state_.topology != kTriangleList && state_.topology != kTriangleStrip) return Ready::kUnsupported;
-    if ((pipeline->vertex_arguments || pipeline->pixel_arguments) && !state_.arguments.size) return Ready::kInvalid;
+    const bool triangles = state_.topology == kTriangleList || state_.topology == kTriangleStrip;
+    if (!triangles && state_.topology != kPointList) return Ready::kUnsupported;
+    if (pipeline->topology != (triangles ? kTriangles : kPoints)) return Ready::kInvalid;
+    const bool reads_arguments = pipeline->vertex_arguments || pipeline->mesh_arguments || pipeline->pixel_arguments;
+    if (reads_arguments && !state_.arguments.size) return Ready::kInvalid;
     if (depth && (depth->width() < picture->width() || depth->height() < picture->height())) return Ready::kInvalid;
 
     // Metal does not accept a scissor outside the target. Direct3D cuts it off, and draws nothing without one.
@@ -206,11 +212,14 @@ Encoder::Ready Encoder::Prepare(bool with_arguments) {
                                static_cast<NS::UInteger>(right - left), static_cast<NS::UInteger>(bottom - top)});
     if (Changed(set_.blend, state_.blend)) pass_->setBlendColor(state_.blend.factor[0], state_.blend.factor[1], state_.blend.factor[2], state_.blend.factor[3]);
     const auto& arguments = state_.arguments;
-    if (with_arguments && (pipeline->vertex_arguments || pipeline->pixel_arguments) && Changed(set_.arguments, arguments)) {
-        if (pipeline->vertex_arguments) pass_->setVertexBytes(arguments.bytes, arguments.size, kIRArgumentBufferBindPoint);
+    if (with_arguments && reads_arguments && Changed(set_.arguments, arguments)) {
+        if (pipeline->vertex_arguments && pipeline->geometry) pass_->setObjectBytes(arguments.bytes, arguments.size, kIRArgumentBufferBindPoint);
+        else if (pipeline->vertex_arguments) pass_->setVertexBytes(arguments.bytes, arguments.size, kIRArgumentBufferBindPoint);
+        if (pipeline->mesh_arguments) pass_->setMeshBytes(arguments.bytes, arguments.size, kIRArgumentBufferBindPoint);
         if (pipeline->pixel_arguments) pass_->setFragmentBytes(arguments.bytes, arguments.size, kIRArgumentBufferBindPoint);
     }
-    for (uint32_t slot = 0; slot < std::size(state_.vertices); ++slot) {
+    if (pipeline->geometry) SetVerticesForGeometry(*pipeline);
+    for (uint32_t slot = 0; slot < std::size(state_.vertices) && !pipeline->geometry; ++slot) {
         const auto& vertices = state_.vertices[slot];
         if (pipeline->vertex_slots >> slot & 1 && Changed(set_.vertices[slot], vertices))
             pass_->setVertexBuffer(Get<Buffer>(vertices.buffer)->metal.get(), vertices.offset, vertices.stride, kIRVertexBufferBindPoint + slot);
@@ -219,6 +228,21 @@ Encoder::Ready Encoder::Prepare(bool with_arguments) {
     if (!with_arguments) set_.arguments = {};
     Count();
     return Ready::kYes;
+}
+
+// Before a geometry shader, the converter's code reads the vertices by itself. It takes a table of their addresses.
+void Encoder::SetVerticesForGeometry(const Pipeline& pipeline) {
+    bool changed = false;
+    IRRuntimeVertexBuffers table = {};
+    for (uint32_t slot = 0; slot < std::size(state_.vertices); ++slot) {
+        if (!(pipeline.vertex_slots >> slot & 1)) continue;
+        const auto& vertices = state_.vertices[slot];
+        const MTL::Buffer* buffer = Get<Buffer>(vertices.buffer)->metal.get();
+        const uint64_t left = buffer->length() - std::min<uint64_t>(vertices.offset, buffer->length());
+        table[slot] = {buffer->gpuAddress() + vertices.offset, static_cast<uint32_t>(std::min<uint64_t>(left, UINT32_MAX)), vertices.stride};
+        changed |= Changed(set_.vertices[slot], vertices);
+    }
+    if (changed) pass_->setObjectBytes(table, sizeof table, kIRVertexBufferBindPoint);
 }
 
 iv_status Encoder::ToStatus(Ready ready) {
@@ -233,7 +257,10 @@ iv_status Encoder::Draw(const iv_cmd_draw& draw) {
     if (!draw.vertex_count || !draw.instance_count) return IV_OK;
     if (state_.go) return Perhaps(IV_INDIRECT_DRAW, {draw.vertex_count, draw.instance_count, draw.first_vertex, draw.first_instance});
     if (const Ready ready = Prepare(); ready != Ready::kYes) return ToStatus(ready);
-    if (state_.pipeline->needs_draw_params)
+    if (state_.pipeline->geometry)
+        DrawWithGeometry(pass_, {state_.topology, state_.pipeline->vertex_size, state_.pipeline->primitives, state_.pipeline->repeats, draw.vertex_count, draw.instance_count, draw.first_vertex, draw.first_instance, 0, nullptr,
+                                 MTL::IndexTypeUInt16, state_.pipeline->mesh_numbers, state_.pipeline->mesh_info});
+    else if (state_.pipeline->needs_draw_params)
         IRRuntimeDrawPrimitives(pass_, Primitive(), uint64_t{draw.first_vertex}, uint64_t{draw.vertex_count}, uint64_t{draw.instance_count}, uint64_t{draw.first_instance});
     else
         pass_->drawPrimitives(Primitive(), NS::UInteger(draw.first_vertex), NS::UInteger(draw.vertex_count), NS::UInteger(draw.instance_count), NS::UInteger(draw.first_instance));
@@ -251,7 +278,10 @@ iv_status Encoder::DrawIndexed(const iv_cmd_draw_indexed& draw) {
     if (state_.go) return Perhaps(IV_INDIRECT_DRAW_INDEXED, {static_cast<uint32_t>(count), draw.instance_count, draw.first_index, static_cast<uint32_t>(draw.base_vertex), draw.first_instance});
     if (const Ready ready = Prepare(); ready != Ready::kYes) return ToStatus(ready);
     const uint64_t offset = indices.offset + first * indices.index_size;
-    if (state_.pipeline->needs_draw_params)
+    if (state_.pipeline->geometry)
+        DrawWithGeometry(pass_, {state_.topology, state_.pipeline->vertex_size, state_.pipeline->primitives, state_.pipeline->repeats, static_cast<uint32_t>(count), draw.instance_count, static_cast<uint32_t>(offset / indices.index_size),
+                                 draw.first_instance, draw.base_vertex, buffer->metal.get(), IndexType(), state_.pipeline->mesh_numbers, state_.pipeline->mesh_info});
+    else if (state_.pipeline->needs_draw_params)
         IRRuntimeDrawIndexedPrimitives(pass_, Primitive(), count, IndexType(), buffer->metal.get(), offset, uint64_t{draw.instance_count}, int64_t{draw.base_vertex}, uint64_t{draw.first_instance});
     else
         pass_->drawIndexedPrimitives(Primitive(), count, IndexType(), buffer->metal.get(), offset, draw.instance_count, draw.base_vertex, draw.first_instance);
@@ -356,7 +386,7 @@ void Encoder::StartPass(MTL::Texture* target, MTL::Texture* depth) {
     descriptor->setVisibilityResultBuffer(parts_);  // or none, when nobody has asked for pixels yet
     pass_can_count_ = parts_ != nullptr;
     pass_ = commands_->renderCommandEncoder(descriptor);
-    pass_->waitForFence(order_, MTL::RenderStageVertex);
+    pass_->waitForFence(order_, MTL::RenderStageVertex | MTL::RenderStageObject | MTL::RenderStageMesh);
     pass_target_ = target;
     pass_depth_ = depth;
     set_ = {};  // a new pass knows nothing of the one before

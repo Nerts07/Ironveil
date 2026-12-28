@@ -336,3 +336,64 @@ float4 wave_ps(Corner corner) : SV_Target {  // each wave adds up its pixels, an
     if (WaveIsFirstLane()) InterlockedAdd(target[corner.id], together);
     return float4(1, 1, 0, 1);
 }
+
+// ---- Geometry shaders: they get whole points or triangles and make new ones ----
+struct Seed { uint id : ID; };
+Seed point_vs(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
+    Seed seed;
+    seed.id = (a.x + vertex + instance * 100) % 160;
+    return seed;
+}
+[maxvertexcount(4)]
+void square_gs(point Seed seeds[1], inout TriangleStream<Corner> stream) {  // a rectangle for each point, but none for some
+    if (seeds[0].id % 7 == 3) return;
+    for (uint i = 0; i < 4; ++i) stream.Append(MakeCorner(i, seeds[0].id));
+}
+[instance(3)]
+[maxvertexcount(4)]
+void thrice_gs(point Seed seeds[1], uint copy : SV_GSInstanceID, inout TriangleStream<Corner> stream) {  // three in a column
+    for (uint i = 0; i < 4; ++i) stream.Append(MakeCorner(i, seeds[0].id + copy * 16));
+}
+[maxvertexcount(6)]
+void twice_gs(triangle Corner corners[3], inout TriangleStream<Corner> stream) {  // each triangle again, a tenth of the picture lower
+    for (uint copy = 0; copy < 2; ++copy) {
+        for (uint i = 0; i < 3; ++i) {
+            Corner corner = corners[i];
+            corner.position.y -= copy * 0.2;
+            corner.id += copy * 16;
+            stream.Append(corner);
+        }
+        stream.RestartStrip();
+    }
+}
+struct Tint {
+    float4 color : COLOR1;
+    float2 shift : SHIFT;
+    uint vertex : SV_VertexID;
+};
+struct Tinted {
+    float4 color : COLOR1;
+    float2 shift : SHIFT;
+    uint id : ID;
+};
+struct TintedCorner {
+    float4 position : SV_Position;
+    nointerpolation float4 color : COLOR;
+};
+Tinted tint_vs(Tint input) {  // with values from two vertex buffers
+    Tinted tinted;
+    tinted.color = input.color;
+    tinted.shift = input.shift;
+    tinted.id = a.x + input.vertex;
+    return tinted;
+}
+[maxvertexcount(4)]
+void tint_gs(point Tinted seeds[1], inout TriangleStream<TintedCorner> stream) {
+    for (uint i = 0; i < 4; ++i) {
+        TintedCorner corner;
+        corner.position = MakeCorner(i, seeds[0].id).position + float4(seeds[0].shift, 0, 0);
+        corner.color = seeds[0].color;
+        stream.Append(corner);
+    }
+}
+float4 tint_ps(TintedCorner corner) : SV_Target { return corner.color; }

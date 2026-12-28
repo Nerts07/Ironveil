@@ -242,7 +242,16 @@ void TestOverlap(Lab& lab) {
     Expect(lab.Get(over.Get(), kUnit) == content, "a clear happens before another resource takes the same memory");
     lab.Do([&] {
         const float green[4] = {0, 1, 0, 1};
-        alias(over.Get(), nullptr);  // whatever comes next
+        // The newer way to say it: a texture without a layout takes over the memory, and its content does not matter.
+        ComPtr<ID3D12GraphicsCommandList7> newer;
+        Need(lab.list.As(&newer), "ID3D12GraphicsCommandList7");
+        const D3D12_TEXTURE_BARRIER begin = {D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_SYNC_RENDER_TARGET, D3D12_BARRIER_ACCESS_COPY_DEST, D3D12_BARRIER_ACCESS_RENDER_TARGET, D3D12_BARRIER_LAYOUT_UNDEFINED,
+                                             D3D12_BARRIER_LAYOUT_RENDER_TARGET, target.Get(), {}, D3D12_TEXTURE_BARRIER_FLAG_DISCARD};
+        D3D12_BARRIER_GROUP group = {};
+        group.Type = D3D12_BARRIER_TYPE_TEXTURE;
+        group.NumBarriers = 1;
+        group.pTextureBarriers = &begin;
+        newer->Barrier(1, &group);
         list->ClearRenderTargetView(targets->GetCPUDescriptorHandleForHeapStart(), green, 0, nullptr);
         lab.Transition(target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kFrom);
         D3D12_TEXTURE_COPY_LOCATION to = {}, picture = {};

@@ -22,7 +22,10 @@ if [ "$engine" = compare ]; then
   for name in "${names[@]}"; do
     for picture in build/samples/out/mullion/"$name"-*.raw; do
       file=$(basename "$picture")
-      line=$("$tool" "$picture" "build/samples/out/engine/$file") && word=same || { word=DIFFERS; bad=1; }
+      if line=$("$tool" "$picture" "build/samples/out/engine/$file"); then word=same
+      # It calculates on a thread of its own as fast as it can, so no two runs are the same, on any engine.
+      elif [ "$name" = D3D12nBodyGravity ] && [ -f "build/samples/out/engine/$file" ]; then word=look
+      else word=DIFFERS; bad=1; fi
       printf '%-7s %-34s %s\n' "$word" "${file%.raw}" "$line"
     done
   done

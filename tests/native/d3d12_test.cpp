@@ -137,7 +137,7 @@ void TestPipelines(Setup& setup) {
         Expect(setup.device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipeline)) == want && !pipeline, std::string("a pipeline with ") + what + " is refused");
     };
     refuse("a stencil test", E_NOTIMPL, [](auto& d) { d.DepthStencilState.StencilEnable = TRUE; });
-    refuse("an untested depth format", E_NOTIMPL, [](auto& d) { d.DSVFormat = DXGI_FORMAT_D16_UNORM; });
+    refuse("an untested depth format", E_NOTIMPL, [](auto& d) { d.DepthStencilState.DepthEnable = TRUE; d.DSVFormat = DXGI_FORMAT_D16_UNORM; });
     refuse("alpha to coverage", E_NOTIMPL, [](auto& d) { d.BlendState.AlphaToCoverageEnable = TRUE; });
     refuse("logic operations", E_NOTIMPL, [](auto& d) { d.BlendState.RenderTarget[0].LogicOpEnable = TRUE; });
     refuse("wireframe", E_NOTIMPL, [](auto& d) { d.RasterizerState.FillMode = D3D12_FILL_MODE_WIREFRAME; });

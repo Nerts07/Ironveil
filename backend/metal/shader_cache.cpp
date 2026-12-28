@@ -11,7 +11,7 @@ namespace ironveil {
 namespace {
 
 // Raise the last number when the options of the conversion change, see ConvertShader.
-constexpr uint32_t kVersion[4] = {IR_VERSION_MAJOR, IR_VERSION_MINOR, IR_VERSION_PATCH, 1};
+constexpr uint32_t kVersion[4] = {IR_VERSION_MAJOR, IR_VERSION_MINOR, IR_VERSION_PATCH, 3};
 
 // The checksum is at the same place as in a shader, so the same functions work for it.
 struct Header {
@@ -28,7 +28,8 @@ struct Item {
     uint8_t needs_draw_params;
     uint8_t reserved[2];
     uint32_t group[3];
-    uint32_t entry_size, input_count, metallib_size;
+    uint32_t entry_size, input_count, metallib_size, fetch_size;
+    uint32_t vertex_size, primitives, repeats;
 };
 struct Input {
     uint32_t attribute, name_size;
@@ -72,12 +73,24 @@ private:
 
 }  // namespace
 
-std::optional<ShaderCache::Key> ShaderCache::KeyOf(std::span<const uint8_t> bytecode, ShaderStage stage, std::span<const uint8_t> root_signature) {
+std::optional<ShaderCache::Key> ShaderCache::KeyOf(std::span<const uint8_t> bytecode, ShaderStage stage, std::span<const uint8_t> root_signature, const BeforeGeometry* geometry) {
     if (!ShaderChecksumMatches(bytecode) || (!root_signature.empty() && !ShaderChecksumMatches(root_signature))) return std::nullopt;
     Key key = {static_cast<uint8_t>(stage)};
     constexpr size_t kChecksum = 4, kSize = 16;
     std::copy_n(bytecode.data() + kChecksum, kSize, key.data() + 1);
     if (!root_signature.empty()) std::copy_n(root_signature.data() + kChecksum, kSize, key.data() + 1 + kSize);
+    if (geometry) {
+        Writer writer;
+        writer.bytes.resize(20);  // the checksum leaves out this many bytes
+        writer.Add(geometry->topology);
+        for (const auto& input : geometry->inputs) {
+            const uint32_t numbers[] = {input.index, input.format, input.slot, input.offset, static_cast<uint32_t>(input.name.size())};
+            writer.Add(numbers);
+            writer.Add(input.name.data(), input.name.size());
+        }
+        const auto checksum = ComputeShaderChecksum(writer.bytes);
+        std::copy_n(checksum.data(), kSize, key.data() + 1 + 2 * kSize);
+    }
     return key;
 }
 
@@ -114,13 +127,14 @@ std::vector<uint8_t> ShaderCache::Save(std::span<const Shared> shaders) {
     for (const auto& entry : shaders) {
         const MetalShader& s = entry->shader;
         writer.Add(Item{entry->key, s.needs_draw_params, {}, {s.group[0], s.group[1], s.group[2]}, static_cast<uint32_t>(s.entry_point.size()), static_cast<uint32_t>(s.inputs.size()),
-                        static_cast<uint32_t>(s.metallib.size())});
+                        static_cast<uint32_t>(s.metallib.size()), static_cast<uint32_t>(s.fetch.size()), s.vertex_size, s.primitives, s.repeats});
         writer.Add(s.entry_point.data(), s.entry_point.size());
         for (const auto& input : s.inputs) {
             writer.Add(Input{input.attribute, static_cast<uint32_t>(input.name.size())});
             writer.Add(input.name.data(), input.name.size());
         }
         writer.Add(s.metallib.data(), s.metallib.size());
+        writer.Add(s.fetch.data(), s.fetch.size());
     }
     header.size = writer.bytes.size();
     memcpy(writer.bytes.data(), &header, sizeof header);
@@ -148,6 +162,10 @@ ShaderCache::Loaded ShaderCache::Load(std::span<const uint8_t> saved, std::vecto
             entry.shader.inputs.push_back({reader.Text(input.name_size), input.attribute});
         }
         if (const uint8_t* metallib = reader.Take(item.metallib_size)) entry.shader.metallib.assign(metallib, metallib + item.metallib_size);
+        if (const uint8_t* fetch = reader.Take(item.fetch_size)) entry.shader.fetch.assign(fetch, fetch + item.fetch_size);
+        entry.shader.vertex_size = item.vertex_size;
+        entry.shader.primitives = item.primitives;
+        entry.shader.repeats = item.repeats;
         shaders.push_back(std::move(entry));
     }
     return reader.Done() ? Loaded::kGood : Loaded::kDamaged;

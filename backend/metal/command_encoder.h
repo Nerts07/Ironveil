@@ -56,6 +56,7 @@ private:
     Ready Prepare(bool with_arguments = true);  // without, when each command brings its own
     static iv_status ToStatus(Ready ready);
     MTL::PrimitiveType Primitive() const;
+    void SetVerticesForGeometry(const Pipeline& pipeline);
     MTL::IndexType IndexType() const;
     iv_status Draw(const iv_cmd_draw& draw);
     iv_status DrawIndexed(const iv_cmd_draw_indexed& draw);

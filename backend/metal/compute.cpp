@@ -143,6 +143,7 @@ iv_status Encoder::Indirect(const iv_cmd_execute_indirect& command, MTL::Buffer*
     const bool indexed = command.kind == IV_INDIRECT_DRAW_INDEXED;
     const auto* indices = Get<Buffer>(state_.indices.buffer);
     if (indexed && !indices) return IV_ERROR_INVALID;
+    if (state_.pipeline && state_.pipeline->geometry) return IV_ERROR_UNSUPPORTED;  // the numbers of such draws must be known here
     if (const Ready ready = Prepare(!own_arguments); ready != Ready::kYes) return ToStatus(ready);
     const Pipeline& pipeline = *state_.pipeline;
     for (uint64_t i = 0; i < command.max_count; ++i) {

@@ -46,6 +46,7 @@ public:
     void STDMETHODCALLTYPE OMSetFrontAndBackStencilRef(UINT, UINT) override {}
     void STDMETHODCALLTYPE SetPipelineState(ID3D12PipelineState* pipeline) override;
     void STDMETHODCALLTYPE ResourceBarrier(UINT count, const D3D12_RESOURCE_BARRIER* barriers) override;
+    void STDMETHODCALLTYPE Barrier(UINT32 count, const D3D12_BARRIER_GROUP* groups) override;
     void STDMETHODCALLTYPE ExecuteBundle(ID3D12GraphicsCommandList* list) override;
     void STDMETHODCALLTYPE SetDescriptorHeaps(UINT count, ID3D12DescriptorHeap* const* heaps) override;
     void STDMETHODCALLTYPE SetComputeRootSignature(ID3D12RootSignature* signature) override { SetRoot(state_.computing, signature); }
@@ -125,7 +126,8 @@ private:
     // What the program has set since Reset. The program must keep these objects alive, as in Direct3D itself.
     struct State {
         const PipelineState* pipeline = nullptr;
-        bool has_topology = false, has_target = false, has_depth = false, has_indices = false, predicated = false;
+        D3D12_PRIMITIVE_TOPOLOGY_TYPE topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_UNDEFINED;
+        bool has_target = false, has_depth = false, has_indices = false, predicated = false;
         Arguments drawing, computing;
     } state_;
     std::vector<std::pair<const QueryHeap*, UINT>> open_queries_;

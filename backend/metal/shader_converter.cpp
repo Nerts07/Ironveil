@@ -57,9 +57,10 @@ std::string CheckContainer(std::span<const uint8_t> data, ShaderStage wanted) {
         // The first number packs the kind of shader and its shader model.
         if (length < 8 || !Read(data, size_t{offset} + 8, version)) return "the shader is damaged: its DXIL is too short";
         const uint32_t kind = version >> 16;
-        const uint32_t expected = wanted == ShaderStage::kVertex ? 1 : wanted == ShaderStage::kPixel ? 0 : 5;
+        const uint32_t expected = wanted == ShaderStage::kVertex ? 1 : wanted == ShaderStage::kPixel ? 0 : wanted == ShaderStage::kGeometry ? 2 : 5;
         if (kind != expected)
-            return wanted == ShaderStage::kVertex ? "this is not a vertex shader" : wanted == ShaderStage::kPixel ? "this is not a pixel shader" : "this is not a compute shader";
+            return wanted == ShaderStage::kVertex ? "this is not a vertex shader" : wanted == ShaderStage::kPixel ? "this is not a pixel shader" :
+                   wanted == ShaderStage::kGeometry ? "this is not a geometry shader" : "this is not a compute shader";
         return ShaderChecksumMatches(data) ? "" : "the shader is damaged: its checksum is wrong";
     }
     if (old_format)
@@ -117,7 +118,7 @@ MetalShader Failure(std::string reason) {
 
 }  // namespace
 
-MetalShader ConvertShader(std::span<const uint8_t> bytecode, ShaderStage stage, std::span<const uint8_t> root_signature) {
+MetalShader ConvertShader(std::span<const uint8_t> bytecode, ShaderStage stage, std::span<const uint8_t> root_signature, const BeforeGeometry* geometry) {
     if (std::string problem = CheckContainer(bytecode, stage); !problem.empty()) return Failure(std::move(problem));
 
     std::string problem;
@@ -133,6 +134,11 @@ MetalShader ConvertShader(std::span<const uint8_t> bytecode, ShaderStage stage, 
     // Each of these flags costs speed, so take only what has a test. Without the first one, shaders ignore the bias of a
     // sampler. Without the second, they read and write beyond the end of a buffer's view, where Direct3D promises zeros.
     IRCompilerSetCompatibilityFlags(compiler.get(), static_cast<IRCompatibilityFlags>(IRCompatibilityFlagSamplerLODBias | IRCompatibilityFlagBoundsCheck));
+    if (geometry || stage == ShaderStage::kGeometry) {
+        IRCompilerEnableGeometryAndTessellationEmulation(compiler.get(), true);
+        IRCompilerSetStageInGenerationMode(compiler.get(), IRStageInCodeGenerationModeUseSeparateStageInFunction);
+        if (geometry) IRCompilerSetInputTopology(compiler.get(), static_cast<IRInputTopology>(geometry->topology));  // the same numbers
+    }
 
     const Object dxil(IRObjectCreateFromDXIL(bytecode.data(), bytecode.size(), IRBytecodeOwnershipNone));
     if (!dxil) return Failure("the converter could not read the shader");
@@ -141,7 +147,8 @@ MetalShader ConvertShader(std::span<const uint8_t> bytecode, ShaderStage stage, 
     const Error error(raw);
     if (!converted) return Failure(Describe("the shader could not be converted", error.get()));
 
-    const IRShaderStage metal_stage = stage == ShaderStage::kVertex ? IRShaderStageVertex : stage == ShaderStage::kPixel ? IRShaderStageFragment : IRShaderStageCompute;
+    const IRShaderStage metal_stage = stage == ShaderStage::kVertex ? IRShaderStageVertex : stage == ShaderStage::kPixel ? IRShaderStageFragment :
+                                      stage == ShaderStage::kGeometry ? IRShaderStageGeometry : IRShaderStageCompute;
     const Binary binary(IRMetalLibBinaryCreate());
     const Reflection reflection(IRShaderReflectionCreate());
     if (!IRObjectGetMetalLibBinary(converted.get(), metal_stage, binary.get()) ||
@@ -160,7 +167,31 @@ MetalShader ConvertShader(std::span<const uint8_t> bytecode, ShaderStage stage, 
         shader.needs_draw_params = info.info_1_0.needs_draw_params;
         for (size_t i = 0; i < info.info_1_0.num_vertex_inputs; ++i)
             shader.inputs.push_back({info.info_1_0.vertex_inputs[i].name, info.info_1_0.vertex_inputs[i].attributeIndex});
+        shader.vertex_size = info.info_1_0.vertex_output_size_in_bytes;
         IRShaderReflectionReleaseVertexInfo(&info);
+    }
+    if (geometry) {
+        IRVersionedInputLayoutDescriptor layout = {};
+        layout.version = IRInputLayoutDescriptorVersion_1;
+        if (geometry->inputs.size() > std::size(layout.desc_1_0.semanticNames)) return Failure("the vertex shader has too many inputs");
+        for (size_t i = 0; i < geometry->inputs.size(); ++i) {
+            const auto& input = geometry->inputs[i];
+            layout.desc_1_0.semanticNames[i] = input.name.c_str();
+            layout.desc_1_0.inputElementDescs[i] = {input.index, static_cast<IRFormat>(input.format), input.slot, input.offset, 0, IRInputClassificationPerVertexData};
+        }
+        layout.desc_1_0.numElements = static_cast<uint32_t>(geometry->inputs.size());
+        const Binary fetch(IRMetalLibBinaryCreate());
+        if (!IRMetalLibSynthesizeStageInFunction(compiler.get(), reflection.get(), &layout, fetch.get())) return Failure("the converter could not make the function that reads vertices");
+        shader.fetch.resize(IRMetalLibGetBytecodeSize(fetch.get()));
+        IRMetalLibGetBytecode(fetch.get(), shader.fetch.data());
+    }
+    if (stage == ShaderStage::kGeometry) {
+        IRVersionedGSInfo info = {};
+        if (!IRShaderReflectionCopyGeometryInfo(reflection.get(), IRReflectionVersion_1_0, &info)) return Failure("the converter gave no description of the geometry shader");
+        shader.primitives = info.info_1_0.max_input_primitives_per_mesh_threadgroup;
+        shader.repeats = std::max(info.info_1_0.instance_count, 1u);
+        IRShaderReflectionReleaseGeometryInfo(&info);
+        if (!shader.primitives) return Failure("the converter gave a geometry shader that takes nothing");
     }
     if (stage == ShaderStage::kCompute) {
         IRVersionedCSInfo info = {};

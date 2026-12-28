@@ -1238,6 +1238,11 @@ int main(int argc, char** argv) {
         {
             const auto stage = std::make_unique<Stage>(*lab);
             TestPixelWrites(*lab, *stage);
+            printf("the same with the newer barriers\n");
+            lab->newer_barriers = true;
+            TestPixelWrites(*lab, *stage);
+            TestOrder(*lab);
+            lab->newer_barriers = false;
             TestIndirectDispatch(*lab);
             TestIndirectDraws(*lab, *stage);
             TestOcclusion(*lab, *stage);

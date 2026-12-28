@@ -222,7 +222,8 @@ enum { IV_CULL_NONE = 1, IV_CULL_FRONT = 2, IV_CULL_BACK = 3 }; /* the numbers o
 
 /* One value that a vertex shader reads from a vertex buffer. */
 typedef struct {
-    char name[60];              /* the semantic in lower case with its number, such as texcoord0 */
+    char name[56];              /* the semantic in lower case with its number, such as texcoord0 */
+    uint32_t name_length;       /* without the number */
     uint32_t format;
     uint32_t slot;
     uint32_t offset;
@@ -243,6 +244,8 @@ typedef struct {
     uint64_t vertex_shader_size;
     iv_address pixel_shader;    /* 0: none, so only depth is written */
     uint64_t pixel_shader_size;
+    iv_address geometry_shader; /* 0: none. It gets whole points or triangles and makes new ones */
+    uint64_t geometry_shader_size;
     iv_address root_signature;  /* a serialized root signature */
     uint64_t root_signature_size;
     iv_blend blend;
@@ -251,10 +254,10 @@ typedef struct {
     uint32_t cull_mode;
     uint32_t front_counter_clockwise;
     uint32_t depth_clip;
-    uint32_t depth_format;      /* 0: no depth buffer */
-    uint32_t depth_test;
+    uint32_t depth_format;      /* 0: no depth test, and the depth buffer stays as it is */
     uint32_t depth_write;
     uint32_t depth_compare;     /* a D3D12_COMPARISON_FUNC number */
+    uint32_t topology;          /* what is drawn, a D3D12_PRIMITIVE_TOPOLOGY_TYPE number */
     uint32_t input_count;
     iv_address inputs;          /* iv_input_element[input_count] */
     iv_address saved;           /* 0, or what IV_PIPELINE_SAVE gave for the same shaders. Then this is faster */
@@ -503,7 +506,7 @@ typedef struct {
 
 /* A changed size means that Windows and macOS would read different things. */
 static_assert(sizeof(iv_device_create_params) == 88 && sizeof(iv_buffer_create_params) == 64);
-static_assert(sizeof(iv_texture_create_params) == 56 && sizeof(iv_pipeline_create_params) == 416);
+static_assert(sizeof(iv_texture_create_params) == 56 && sizeof(iv_pipeline_create_params) == 432);
 static_assert(sizeof(iv_descriptor) == 24 && sizeof(iv_texture_view_create_params) == 40 && sizeof(iv_sampler_create_params) == 80);
 static_assert(sizeof(iv_root_signature_layout_params) == 544 && sizeof(iv_input_element) == 72);
 static_assert(sizeof(iv_cmd_set_root_arguments) == 528 && sizeof(iv_cmd_draw_indexed) == 32 && sizeof(iv_cmd_set_index_buffer) == 32);

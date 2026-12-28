@@ -15,9 +15,10 @@ namespace ironveil {
 class ShaderCache {
 public:
     // The kind of shader and the checksums that are written in the shader and in its root signature. None when one of
-    // them is wrong, because then the data is damaged.
-    using Key = std::array<uint8_t, 33>;
-    static std::optional<Key> KeyOf(std::span<const uint8_t> bytecode, ShaderStage stage, std::span<const uint8_t> root_signature);
+    // them is wrong, because then the data is damaged. For a vertex shader before a geometry shader, a checksum of what
+    // comes with it is added.
+    using Key = std::array<uint8_t, 49>;
+    static std::optional<Key> KeyOf(std::span<const uint8_t> bytecode, ShaderStage stage, std::span<const uint8_t> root_signature, const BeforeGeometry* geometry = nullptr);
 
     struct Entry {
         Key key;
@@ -34,7 +35,7 @@ public:
     static Loaded Load(std::span<const uint8_t> saved, std::vector<Entry>& shaders);
 
 private:
-    static size_t SizeOf(const Entry& entry) { return entry.shader.metallib.size() + 256; }
+    static size_t SizeOf(const Entry& entry) { return entry.shader.metallib.size() + entry.shader.fetch.size() + 256; }
     static constexpr size_t kMost = size_t{64} << 20;  // forgets what was not used for the longest time
 
     std::mutex mutex_;  // protects everything below: any thread makes pipelines

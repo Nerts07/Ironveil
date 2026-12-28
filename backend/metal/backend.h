@@ -165,8 +165,12 @@ struct Pipeline final : Object {
     NS::SharedPtr<MTL::DepthStencilState> depth;
     bool vertex_arguments = false, pixel_arguments = false;   // whether each shader reads root arguments
     uint32_t vertex_slots = 0;                                // one bit for each vertex buffer it reads
-    std::weak_ptr<const ShaderCache::Entry> shaders[2];       // as long as the device remembers them
-    bool has_pixel_shader = false;
+    uint32_t topology = 3;                                    // a D3D12_PRIMITIVE_TOPOLOGY_TYPE number
+    // With a geometry shader, Metal runs an object shader, which has the vertex shader inside, and a mesh shader. The
+    // arguments above are then those of the object shader.
+    bool geometry = false, mesh_arguments = false, mesh_numbers = false, mesh_info = false;  // what the mesh shader reads
+    uint32_t vertex_size = 0, primitives = 0, repeats = 0;    // see MetalShader
+    std::vector<std::weak_ptr<const ShaderCache::Entry>> shaders;  // as long as the device remembers them
 };
 
 struct ComputePipeline final : Object {

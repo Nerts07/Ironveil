@@ -60,6 +60,7 @@ struct Lab {
     std::map<std::string, ComPtr<ID3D12PipelineState>> pipelines;
     UINT64 value = 0;
     UINT used = 0;  // views
+    bool newer_barriers = false;  // how Wait says what it wants
     static constexpr UINT kViewCount = 1024;
     static constexpr UINT64 kReadSize = 4u << 20;
 
@@ -255,6 +256,20 @@ struct Lab {
         list->ResourceBarrier(1, &barrier);
     }
     void Wait(ID3D12Resource* resource = nullptr) {  // what was written before must be there afterwards
+        if (newer_barriers) {
+            constexpr auto kAll = D3D12_BARRIER_SYNC_ALL_SHADING;
+            constexpr auto kUnordered = D3D12_BARRIER_ACCESS_UNORDERED_ACCESS;
+            const D3D12_GLOBAL_BARRIER global = {kAll, kAll, kUnordered, kUnordered};
+            const D3D12_BUFFER_BARRIER buffer = {kAll, kAll, kUnordered, kUnordered, resource, 0, UINT64_MAX};
+            D3D12_BARRIER_GROUP group = {};
+            group.Type = resource ? D3D12_BARRIER_TYPE_BUFFER : D3D12_BARRIER_TYPE_GLOBAL;
+            group.NumBarriers = 1;
+            if (resource) group.pBufferBarriers = &buffer;
+            else group.pGlobalBarriers = &global;
+            ComPtr<ID3D12GraphicsCommandList7> newer;
+            Need(list.As(&newer), "ID3D12GraphicsCommandList7");
+            return newer->Barrier(1, &group);
+        }
         D3D12_RESOURCE_BARRIER barrier = {};
         barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
         barrier.UAV.pResource = resource;

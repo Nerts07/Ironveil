@@ -128,7 +128,10 @@ private:
 // Shaders and settings for drawing, or a compute shader, compiled for the GPU.
 class PipelineState final : public DeviceChild<ID3D12PipelineState, ID3D12Pageable> {
 public:
-    struct Uses { bool compute = false, target = false, depth = false; };
+    struct Uses {
+        bool compute = false, target = false, depth = false, geometry = false;
+        D3D12_PRIMITIVE_TOPOLOGY_TYPE topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_UNDEFINED;
+    };
     using Digest = std::array<uint8_t, 16>;  // a checksum of everything that makes a pipeline what it is
     // A description that was checked and translated for the backend. It points into the program's memory.
     struct Plan {
@@ -150,6 +153,8 @@ public:
     bool IsCompute() const { return uses_.compute; }
     bool UsesTarget() const { return uses_.target; }
     bool UsesDepth() const { return uses_.depth; }
+    bool UsesGeometry() const { return uses_.geometry; }
+    D3D12_PRIMITIVE_TOPOLOGY_TYPE Topology() const { return uses_.topology; }
     HRESULT STDMETHODCALLTYPE GetCachedBlob(ID3DBlob** blob) override;
 
 private:

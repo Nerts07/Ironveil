@@ -864,6 +864,120 @@ void TestTargetLevels(Lab& lab, Painter& paint) {
     Expect(same, "and its second level stays as it was");
 }
 
+// ---- Geometry shaders ----
+
+void TestGeometry(Lab& lab, Painter& paint) {
+    ID3D12GraphicsCommandList* list = lab.list.Get();
+    const auto pipeline = [&](const char* vertex, const char* geometry, const char* pixel, D3D12_PRIMITIVE_TOPOLOGY_TYPE topology, const std::vector<D3D12_INPUT_ELEMENT_DESC>& layout = {}) {
+        const Bytes code = Load((std::string("compute.") + geometry + ".dxil").c_str());
+        ComPtr<ID3D12PipelineState> result;
+        Need(paint.stage.MakePipeline(vertex, pixel, [&](auto& d) {
+            d.GS = {code.data(), code.size()};
+            d.PrimitiveTopologyType = topology;
+            d.InputLayout = {layout.data(), static_cast<UINT>(layout.size())};
+        }, result), (std::string("a pipeline with the geometry shader ") + geometry).c_str());
+        return result;
+    };
+    const auto points = pipeline("point_vs", "square_gs", "count_ps", D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT);
+    const auto draw = [&](ID3D12PipelineState* with, D3D_PRIMITIVE_TOPOLOGY topology, uint32_t first, const std::function<void()>& what) {
+        paint.ResetCounts();
+        paint.Do([&] {
+            paint.stage.Clear();
+            paint.Start("count_ps", first);
+            list->SetPipelineState(with);
+            list->IASetPrimitiveTopology(topology);
+            what();
+        });
+        return paint.Counts();
+    };
+    const auto squares = [](uint32_t first, uint32_t count, uint32_t instances) {
+        Numbers want(160);
+        for (uint32_t i = 0; i < instances; ++i)
+            for (uint32_t v = 0; v < count; ++v)
+                if (const uint32_t id = (first + v + i * 100) % 160; id % 7 != 3) ++want[id];
+        return want;
+    };
+    constexpr auto kPointList = D3D_PRIMITIVE_TOPOLOGY_POINTLIST;
+    ExpectSame(draw(points.Get(), kPointList, 0, [&] { list->DrawInstanced(160, 1, 0, 0); }), squares(0, 160, 1), "a geometry shader makes a square of each point, or none");
+    Expect(paint.Is(0, kCounted) && paint.Is(3, kBlack) && paint.Is(159, kCounted), "and they are in the picture");
+    ExpectSame(draw(points.Get(), kPointList, 4, [&] { list->DrawInstanced(7, 3, 11, 5); list->DrawInstanced(1, 1, 0, 0); }), [&] {
+        Numbers want = squares(4, 7, 3);
+        ++want[4];
+        return want;
+    }(), "points of several instances, numbered from 0");
+    ExpectSame(draw(points.Get(), kPointList, 0, [&] { list->DrawInstanced(100000, 1, 0, 0); }), squares(0, 100000, 1), "100000 points");
+    const auto indices = lab.Buffer(Numbers{99, 99, 5, 6, 40, 40, 12});
+    ExpectSame(draw(points.Get(), kPointList, 1, [&] {
+        const D3D12_INDEX_BUFFER_VIEW view = {indices->GetGPUVirtualAddress() + 4, 24, DXGI_FORMAT_R32_UINT};
+        list->IASetIndexBuffer(&view);
+        list->DrawIndexedInstanced(5, 1, 1, 0, 0);
+    }), Only({6, 7, 41, 41, 13}), "points that come from an index buffer");
+
+    const auto triangles = pipeline("rect_vs", "twice_gs", "count_ps", D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE), corners = pipeline("indexed_vs", "twice_gs", "count_ps", D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE);
+    ExpectSame(draw(triangles.Get(), D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, 20, [&] { list->DrawInstanced(6, 3, 0, 0); }), Only({20, 21, 22, 36, 37, 38}), "a geometry shader draws triangles twice");
+    ExpectSame(draw(corners.Get(), D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, 50, [&] { list->DrawInstanced(4, 2, 0, 0); }), Only({50, 51, 66, 67}), "and those of a strip");
+
+    const auto columns = pipeline("point_vs", "thrice_gs", "count_ps", D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT);
+    ExpectSame(draw(columns.Get(), kPointList, 0, [&] { list->DrawInstanced(2, 2, 0, 0); }), Only({0, 1, 16, 17, 32, 33, 100, 101, 116, 117, 132, 133}), "a geometry shader that runs three times for each point");
+
+    // Values from two vertex buffers with different steps. All squares but the first go to one place, and the last one wins.
+    const auto tinted = pipeline("tint_vs", "tint_gs", "tint_ps", D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT, {{"SHIFT", 0, DXGI_FORMAT_R32G32_FLOAT, 3, 8, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+                                                                                                          {"COLOR", 1, DXGI_FORMAT_R8G8B8A8_UNORM, 1, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}});
+    std::vector<uint32_t> colors = {0xdeadbeef};
+    std::vector<std::array<float, 4>> shifts = {{9, 9, 9, 9}};
+    for (uint32_t i = 0; i < 16; ++i) {
+        colors.push_back(Pack({static_cast<int>(i * 15), 255 - static_cast<int>(i * 15), 77, 255}));
+        shifts.push_back({9, 9, i ? (8.0f - static_cast<float>(i)) * 0.125f : 0, i ? -0.8f : 0});  // to square 72, in the middle
+    }
+    const auto color_buffer = lab.Buffer(colors), shift_buffer = lab.Buffer(shifts);
+    draw(tinted.Get(), kPointList, 0, [&] {
+        const D3D12_VERTEX_BUFFER_VIEW color_view = {color_buffer->GetGPUVirtualAddress() + 4, 64, 4}, shift_view = {shift_buffer->GetGPUVirtualAddress(), static_cast<UINT>(shifts.size() * 16), 16};
+        list->IASetVertexBuffers(1, 1, &color_view);
+        list->IASetVertexBuffers(3, 1, &shift_view);
+        list->DrawInstanced(1, 1, 0, 0);
+        const D3D12_VERTEX_BUFFER_VIEW later = {shift_buffer->GetGPUVirtualAddress() + 16, static_cast<UINT>(shifts.size() * 16 - 16), 16};
+        list->IASetVertexBuffers(3, 1, &later);
+        list->DrawInstanced(16, 1, 0, 0);
+    });
+    Expect(paint.Is(0, {0, 255, 77, 255}) && paint.Is(1, kBlack) && paint.Is(72, {225, 30, 77, 255}, 1), "a geometry shader gets values from vertex buffers, and points stay in order");
+
+    // Such pipelines can be saved, too.
+    ComPtr<ID3DBlob> blob;
+    ComPtr<ID3D12PipelineState> again;
+    Need(points->GetCachedBlob(&blob), "GetCachedBlob");
+    const Bytes code = Load("compute.square_gs.dxil");
+    Need(paint.stage.MakePipeline("point_vs", "count_ps", [&](auto& d) {
+        d.GS = {code.data(), code.size()};
+        d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT;
+        d.CachedPSO = {blob->GetBufferPointer(), blob->GetBufferSize()};
+    }, again), "a pipeline from its own data");
+    ExpectSame(draw(again.Get(), kPointList, 0, [&] { list->DrawInstanced(9, 1, 0, 0); }), squares(0, 9, 1), "a saved pipeline with a geometry shader");
+}
+
+// Without a depth test, a pipeline neither needs a depth buffer nor changes the one that is set. Its format does not matter.
+void TestWithoutDepth(Lab& lab, Painter& paint) {
+    ComPtr<ID3D12PipelineState> flat;
+    Need(paint.stage.MakePipeline("rect_vs", "packed_ps", [](auto& d) {
+        d.DepthStencilState.DepthEnable = FALSE;
+        d.DSVFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
+    }, flat), "a pipeline without a depth test");
+    paint.Do([&] {
+        paint.stage.Clear();
+        paint.Start("packed_ps", 0, Pack({200, 0, 0, 255}));
+        paint.stage.Draw(5, 0.2f);
+        lab.list->SetPipelineState(flat.Get());
+        lab.list->SetGraphicsRoot32BitConstant(0, Pack({0, 200, 0, 255}), 6);
+        paint.stage.Draw(5, 0.9f);  // behind, but visible
+        paint.stage.Draw(6, 0.1f);  // must not leave its depth
+        lab.list->OMSetRenderTargets(1, &paint.stage.canvas.view, FALSE, nullptr);
+        paint.stage.Draw(7, 0.5f);
+        paint.Start("packed_ps", 0, Pack({0, 0, 200, 255}));
+        paint.stage.Draw(6, 0.8f);
+        paint.stage.Draw(5, 0.3f);  // behind the first
+    });
+    Expect(paint.Is(5, {0, 200, 0, 255}) && paint.Is(6, {0, 0, 200, 255}) && paint.Is(7, {0, 200, 0, 255}), "a pipeline without a depth test ignores the depth buffer and leaves it alone");
+}
+
 // Pictures with more than 8 bits for each colour. Shaders read back what was drawn, cleared and mixed.
 void TestTargetFormats(Lab& lab, Painter& paint) {
     const auto colors = lab.Buffer(kWidth * kHeight * 16);
@@ -984,6 +1098,21 @@ void TestMistakes(Lab& lab, Painter& paint) {
     refuse("that mixes two colours of the shader", E_NOTIMPL, [&](auto& d) { d.BlendState.RenderTarget[0] = blend(D3D12_BLEND_SRC1_COLOR, D3D12_BLEND_ONE); });
     refuse("with a colour as the factor for alpha", E_INVALIDARG, [&](auto& d) { d.BlendState.RenderTarget[0] = blend(D3D12_BLEND_ONE, D3D12_BLEND_SRC_COLOR); });
     refuse("with an unknown factor", E_INVALIDARG, [&](auto& d) { d.BlendState.RenderTarget[0] = blend(static_cast<D3D12_BLEND>(12), D3D12_BLEND_ONE); });
+    refuse("for points, but without a geometry shader", E_NOTIMPL, [](auto& d) { d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT; });
+    const Bytes square = Load("compute.square_gs.dxil"), plain = Load("compute.plain_ps.dxil");
+    refuse("with a pixel shader as its geometry shader", E_NOTIMPL, [&](auto& d) { d.GS = {plain.data(), plain.size()}; });
+    ComPtr<ID3D12PipelineState> points;
+    ComPtr<ID3D12CommandSignature> signature;
+    const auto signature_desc = DrawSignature();
+    Need(lab.device->CreateCommandSignature(&signature_desc, nullptr, IID_PPV_ARGS(&signature)), "CreateCommandSignature");
+    Need(paint.stage.MakePipeline("point_vs", "count_ps", [&](auto& d) { d.GS = {square.data(), square.size()}; d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT; }, points), "a pipeline for points");
+    wrong("triangles for a pipeline that draws points", E_INVALIDARG, [&] { list->SetPipelineState(points.Get()); list->DrawInstanced(3, 1, 0, 0); });
+    wrong("points for a pipeline that draws triangles", E_INVALIDARG, [&] { list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_POINTLIST); list->DrawInstanced(3, 1, 0, 0); });
+    wrong("commands in a buffer with a geometry shader say they are missing", E_NOTIMPL, [&] {
+        list->SetPipelineState(points.Get());
+        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_POINTLIST);
+        list->ExecuteIndirect(signature.Get(), 1, paint.counts.Get(), 0, nullptr, 0);
+    });
     refuse("for two render targets", E_NOTIMPL, [](auto& d) { d.NumRenderTargets = 2; d.RTVFormats[1] = d.RTVFormats[0]; });
     refuse("that draws into nothing", E_NOTIMPL, [](auto& d) { d.NumRenderTargets = 0; d.DSVFormat = DXGI_FORMAT_UNKNOWN; });
     refuse("with a render target, but without a pixel shader", E_NOTIMPL, [](auto& d) { d.PS = {}; });
@@ -1039,6 +1168,8 @@ int main() {
         TestDepthTextures(*lab, *paint);
         TestTargetLevels(*lab, *paint);
         TestTargetFormats(*lab, *paint);
+        TestGeometry(*lab, *paint);
+        TestWithoutDepth(*lab, *paint);
         TestMistakes(*lab, *paint);  // last, because other engines do not get over them
     }
     setup.Finish();

@@ -78,6 +78,7 @@ HRESULT ReadInputLayout(const D3D12_INPUT_LAYOUT_DESC& layout, std::vector<iv_in
         if (element.InputSlot >= 16) return NotImplemented("more than 16 vertex buffers");
         const Format format = FormatOf(element.Format);
         if (!format.Can(kVertex)) return NotImplemented("a vertex format other than floats or RGBA with 8 bits");
+        input.name_length = static_cast<uint32_t>(strlen(element.SemanticName));
         const int length = snprintf(input.name, sizeof input.name, "%s%u", element.SemanticName, element.SemanticIndex);
         if (length < 0 || static_cast<size_t>(length) >= sizeof input.name) return NotImplemented("a very long semantic name");
         for (char& c : input.name) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;  // Direct3D ignores the case
@@ -137,11 +138,14 @@ private:
 HRESULT PipelineState::Check(const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc, Plan& plan) {
     // Say no to everything that would be ignored. A pipeline that draws something else is worse than none.
     const auto& raster = desc.RasterizerState;
-    const Uses uses = plan.uses = {false, desc.NumRenderTargets != 0, desc.DSVFormat != DXGI_FORMAT_UNKNOWN};
+    // Without a test, the depth buffer is neither read nor written, and its format does not matter.
+    const bool depth = desc.DepthStencilState.DepthEnable && desc.DSVFormat != DXGI_FORMAT_UNKNOWN;
+    const Uses uses = plan.uses = {false, desc.NumRenderTargets != 0, depth, desc.GS.BytecodeLength != 0, desc.PrimitiveTopologyType};
     if (!desc.pRootSignature) return NotImplemented("a pipeline with its root signature inside the shader");
     if (!desc.VS.pShaderBytecode) return E_INVALIDARG;
     if (!desc.PS.pShaderBytecode && uses.target) return NotImplemented("a pipeline with a render target, but without a pixel shader");
-    if (desc.DS.BytecodeLength || desc.HS.BytecodeLength || desc.GS.BytecodeLength) return NotImplemented("tessellation and geometry shaders");
+    if (desc.DS.BytecodeLength || desc.HS.BytecodeLength) return NotImplemented("tessellation");
+    if (uses.geometry && !desc.PS.pShaderBytecode) return NotImplemented("a pipeline with a geometry shader, but without a pixel shader");
     if (desc.StreamOutput.NumEntries || desc.StreamOutput.NumStrides) return NotImplemented("stream output");
     if (desc.BlendState.AlphaToCoverageEnable) return NotImplemented("alpha to coverage");
     if (desc.SampleMask != UINT_MAX) return NotImplemented("a sample mask");
@@ -151,7 +155,8 @@ HRESULT PipelineState::Check(const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc, Pla
     if (desc.DepthStencilState.StencilEnable) return NotImplemented("stencil tests");
     if (uses.depth && desc.DSVFormat != DXGI_FORMAT_D32_FLOAT) return NotImplemented("a depth buffer that is not D32_FLOAT");
     if (desc.IBStripCutValue != D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED) return NotImplemented("cutting triangle strips");
-    if (desc.PrimitiveTopologyType != D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE) return NotImplemented("a pipeline for points, lines or patches");
+    if (uses.topology != D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE && !(uses.topology == D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT && uses.geometry))
+        return NotImplemented("a pipeline for lines or patches, or for points without a geometry shader");
     if (desc.NumRenderTargets > 1) return NotImplemented("a pipeline for several render targets");
     if (uses.target && !FormatOf(desc.RTVFormats[0]).Can(kTarget)) return NotImplemented("a pipeline for a render target in a format that has no test");
     if (!uses.target && !uses.depth) return NotImplemented("a pipeline without a render target and a depth buffer");
@@ -166,6 +171,9 @@ HRESULT PipelineState::Check(const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc, Pla
     params.vertex_shader_size = desc.VS.BytecodeLength;
     params.pixel_shader = ToAddress(desc.PS.pShaderBytecode);
     params.pixel_shader_size = desc.PS.BytecodeLength;
+    params.geometry_shader = uses.geometry ? ToAddress(desc.GS.pShaderBytecode) : 0;
+    params.geometry_shader_size = desc.GS.BytecodeLength;
+    params.topology = static_cast<uint32_t>(uses.topology);
     params.root_signature = ToAddress(root.data());
     params.root_signature_size = root.size();
     if (uses.target) {
@@ -177,19 +185,21 @@ HRESULT PipelineState::Check(const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc, Pla
     params.cull_mode = static_cast<uint32_t>(raster.CullMode);
     params.front_counter_clockwise = raster.FrontCounterClockwise ? 1 : 0;
     params.depth_clip = raster.DepthClipEnable ? 1 : 0;
-    params.depth_format = static_cast<uint32_t>(desc.DSVFormat);
-    params.depth_test = desc.DepthStencilState.DepthEnable ? 1 : 0;
-    params.depth_write = desc.DepthStencilState.DepthWriteMask == D3D12_DEPTH_WRITE_MASK_ALL ? 1 : 0;
-    params.depth_compare = static_cast<uint32_t>(desc.DepthStencilState.DepthFunc);
+    if (uses.depth) {
+        params.depth_format = static_cast<uint32_t>(desc.DSVFormat);
+        params.depth_write = desc.DepthStencilState.DepthWriteMask == D3D12_DEPTH_WRITE_MASK_ALL ? 1 : 0;
+        params.depth_compare = static_cast<uint32_t>(desc.DepthStencilState.DepthFunc);
+    }
     params.input_count = static_cast<uint32_t>(plan.inputs.size());
 
     DigestWriter digest;
     digest.AddContainer(params.vertex_shader, params.vertex_shader_size);
     digest.AddContainer(params.pixel_shader, params.pixel_shader_size);
+    digest.AddContainer(params.geometry_shader, params.geometry_shader_size);
     digest.AddContainer(params.root_signature, params.root_signature_size);
     digest.Add(params.blend);
-    for (const uint32_t number : {params.target_format, params.write_mask, params.cull_mode, params.front_counter_clockwise, params.depth_clip, params.depth_format, params.depth_test, params.depth_write,
-                                  params.depth_compare, params.input_count})
+    for (const uint32_t number : {params.target_format, params.write_mask, params.cull_mode, params.front_counter_clockwise, params.depth_clip, params.depth_format, params.depth_write,
+                                  params.depth_compare, params.topology, params.input_count})
         digest.Add(number);
     for (const auto& input : plan.inputs) digest.Add(input);
     plan.digest = digest.Finish();
@@ -200,7 +210,7 @@ HRESULT PipelineState::Check(const D3D12_COMPUTE_PIPELINE_STATE_DESC& desc, Plan
     if (!desc.pRootSignature) return NotImplemented("a compute pipeline with its root signature inside the shader");
     if (!desc.CS.pShaderBytecode || !desc.CS.BytecodeLength) return E_INVALIDARG;
     if (desc.Flags != D3D12_PIPELINE_STATE_FLAG_NONE) return NotImplemented("pipeline flags");
-    plan.uses = {true, false, false};
+    plan.uses.compute = true;
     plan.root = static_cast<RootSignature*>(desc.pRootSignature);
     iv_compute_pipeline_create_params& params = plan.computing;
     params.shader = ToAddress(desc.CS.pShaderBytecode);

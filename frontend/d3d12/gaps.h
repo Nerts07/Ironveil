@@ -114,7 +114,6 @@ public:
     void STDMETHODCALLTYPE RSSetShadingRate(D3D12_SHADING_RATE, const D3D12_SHADING_RATE_COMBINER*) override { Missing("RSSetShadingRate"); }
     void STDMETHODCALLTYPE RSSetShadingRateImage(ID3D12Resource*) override { Missing("RSSetShadingRateImage"); }
     void STDMETHODCALLTYPE DispatchMesh(UINT, UINT, UINT) override { Missing("DispatchMesh"); }
-    void STDMETHODCALLTYPE Barrier(UINT32, const D3D12_BARRIER_GROUP*) override { Missing("Barrier"); }
 
 protected:
     virtual void Missing(const char* what) = 0;  // makes sure that the list is never executed

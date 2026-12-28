@@ -162,9 +162,13 @@ bool CommandList::Ready(Arguments& arguments) {
 bool CommandList::ReadyToDraw() {
     const auto no = [&](const char* why) { Fail(E_INVALIDARG, why); return false; };
     if (!Ready(state_.drawing)) return false;
-    if (!state_.has_topology) return no("a draw without a topology, which says how vertices form triangles");
+    if (state_.topology != state_.pipeline->Topology()) return no("a draw without a topology, which says how vertices form triangles, or with another one than its pipeline has");
     if (state_.pipeline->UsesTarget() && !state_.has_target) return no("a draw without a render target");
     if (state_.pipeline->UsesDepth() && !state_.has_depth) return no("a draw without the depth buffer that its pipeline uses");
+    if (state_.predicated && state_.pipeline->UsesGeometry()) {
+        Missing("draws with a geometry shader under predication");
+        return false;
+    }
     if (std::exchange(state_.drawing.changed, false)) Record(IV_CMD_SET_ROOT_ARGUMENTS, state_.drawing.command);
     return true;
 }
@@ -181,10 +185,10 @@ void CommandList::ExecuteBundle(ID3D12GraphicsCommandList* list) {
         return Fail(E_INVALIDARG, "ExecuteBundle needs a direct list, and a bundle that was closed without a mistake");
     // The bundle starts with everything of this list, apart from these two. What it sets stays.
     const auto* pipeline = std::exchange(state_.pipeline, nullptr);
-    const bool has_topology = std::exchange(state_.has_topology, false);
+    const auto topology = std::exchange(state_.topology, D3D12_PRIMITIVE_TOPOLOGY_TYPE_UNDEFINED);
     for (const auto& call : bundle->calls_) call(*this);
     if (!state_.pipeline) state_.pipeline = pipeline;
-    state_.has_topology |= has_topology;
+    if (state_.topology == D3D12_PRIMITIVE_TOPOLOGY_TYPE_UNDEFINED) state_.topology = topology;
 }
 
 void CommandList::SetPredication(ID3D12Resource* resource, UINT64 offset, D3D12_PREDICATION_OP operation) {
@@ -214,6 +218,7 @@ void CommandList::ExecuteIndirect(ID3D12CommandSignature* signature, UINT max_co
         return Fail(E_INVALIDARG, "ExecuteIndirect beyond the end of a buffer or between two numbers");
     if (indexed && !state_.has_indices) return Fail(E_INVALIDARG, "indirect draws with indices, but without an index buffer");
     if (!(compute ? ReadyToCompute() : ReadyToDraw())) return;
+    if (!compute && state_.pipeline->UsesGeometry()) return Missing("ExecuteIndirect with a geometry shader");
     if (kind->Root() && !kind->Root()->SameAs(state_.pipeline->Root())) return Fail(E_INVALIDARG, "ExecuteIndirect changes the arguments of another root signature");
     command.commands = buffer->Handle();
     command.commands_offset = commands_offset;
@@ -277,10 +282,10 @@ void CommandList::IASetIndexBuffer(const D3D12_INDEX_BUFFER_VIEW* view) {
 
 void CommandList::IASetPrimitiveTopology(D3D12_PRIMITIVE_TOPOLOGY topology) {
     if (Keep([=](CommandList& to) { to.IASetPrimitiveTopology(topology); })) return;
-    if (topology != D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST && topology != D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP)
-        return Missing("IASetPrimitiveTopology with anything but triangles");
+    if (topology != D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST && topology != D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP && topology != D3D_PRIMITIVE_TOPOLOGY_POINTLIST)
+        return Missing("IASetPrimitiveTopology with anything but points and triangles");
     Record(IV_CMD_SET_TOPOLOGY, iv_cmd_set_topology{{}, static_cast<uint32_t>(topology), 0});
-    state_.has_topology = true;
+    state_.topology = topology == D3D_PRIMITIVE_TOPOLOGY_POINTLIST ? D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT : D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
 }
 
 void CommandList::OMSetBlendFactor(const FLOAT* factor) {
@@ -394,6 +399,33 @@ void CommandList::ResourceBarrier(UINT count, const D3D12_RESOURCE_BARRIER* barr
             continue;
         }
         written |= barrier.Type == D3D12_RESOURCE_BARRIER_TYPE_UAV || ((barrier.Transition.StateBefore | barrier.Transition.StateAfter) & D3D12_RESOURCE_STATE_UNORDERED_ACCESS) != 0;
+    }
+    if (written || aliasing) Record(IV_CMD_BARRIER, iv_cmd_barrier{{}, aliasing, 0});
+}
+
+// The newer way to say the same. It works, but CheckFeatureSupport does not claim it, because the functions that make
+// resources for it are missing.
+void CommandList::Barrier(UINT32 count, const D3D12_BARRIER_GROUP* groups) {
+    if (count && !groups) return Fail(E_INVALIDARG, "Barrier without groups");
+    bool written = false, aliasing = false;
+    const auto look = [&](D3D12_BARRIER_ACCESS before, D3D12_BARRIER_ACCESS after) {
+        written |= before == D3D12_BARRIER_ACCESS_COMMON || after == D3D12_BARRIER_ACCESS_COMMON || (before | after) & D3D12_BARRIER_ACCESS_UNORDERED_ACCESS;  // common means any access
+    };
+    for (UINT32 i = 0; i < count; ++i) {
+        const D3D12_BARRIER_GROUP& group = groups[i];
+        for (UINT32 b = 0; b < group.NumBarriers; ++b) {
+            if (group.Type == D3D12_BARRIER_TYPE_GLOBAL) {
+                look(group.pGlobalBarriers[b].AccessBefore, group.pGlobalBarriers[b].AccessAfter);
+            } else if (group.Type == D3D12_BARRIER_TYPE_BUFFER) {
+                look(group.pBufferBarriers[b].AccessBefore, group.pBufferBarriers[b].AccessAfter);
+            } else if (group.Type == D3D12_BARRIER_TYPE_TEXTURE) {
+                const D3D12_TEXTURE_BARRIER& texture = group.pTextureBarriers[b];
+                look(texture.AccessBefore, texture.AccessAfter);
+                aliasing |= texture.LayoutBefore == D3D12_BARRIER_LAYOUT_UNDEFINED;  // it takes over memory, and its content does not matter
+            } else {
+                return Fail(E_INVALIDARG, "Barrier with an unknown type");
+            }
+        }
     }
     if (written || aliasing) Record(IV_CMD_BARRIER, iv_cmd_barrier{{}, aliasing, 0});
 }

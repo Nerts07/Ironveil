@@ -41,7 +41,7 @@ done
 # Root signatures as Microsoft's compiler writes them, to compare ours with.
 for version in 1_0 1_1; do dxc cube cube.root_$version -T rootsig_$version -E ROOT_SIGNATURE; done
 # In compute.hlsl, the end of a name says what kind of shader it is.
-for name in $(sed -nE 's/^[A-Za-z0-9]+ ([a-z_]+_(cs|vs|ps))\(.*/\1/p' tests/shaders/compute.hlsl); do
+for name in $(sed -nE 's/^[A-Za-z0-9]+ ([a-z_]+_(cs|vs|ps|gs))\(.*/\1/p' tests/shaders/compute.hlsl); do
   dxc compute compute.$name -T "${name##*_}_6_0" -E "$name" $strip
 done
 "$cli" run --share "$PWD" "$runner" "$(windows "$list")"
