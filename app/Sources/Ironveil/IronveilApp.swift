@@ -13,6 +13,7 @@ struct IronveilApp: App {
                 CommandGroup(replacing: .appSettings) {}
                 CommandGroup(replacing: .newItem) {
                     Button("Open Game…") { delegate.chooseProgram() }.keyboardShortcut("o")
+                    Button("Steam for Windows…") { delegate.openSteam() }
                     Button("Old Mac Games in Steam…") { delegate.showSteamGames() }
                 }
             }
@@ -105,6 +106,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate()
+    }
+
+    func openSteam() {
+        showWindow()
+        model.openSteam()
     }
 
     func showSteamGames() {

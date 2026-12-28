@@ -25,7 +25,7 @@ struct GameSettingsView: View {
             Form {
                 Section {
                     TextField("Name", text: $name)
-                    if game.kind == .windows {
+                    if game.kind != .oldMac {
                         Picker("Frame rate", selection: $frameCap) {
                             Text("30, longest battery life").tag(Int?.some(30))
                             Text("60, recommended").tag(Int?.some(60))
@@ -33,7 +33,7 @@ struct GameSettingsView: View {
                             Text("Match the display").tag(Int?.none)
                         }
                     }
-                    TextField("Start options", text: $arguments, prompt: Text("-windowed"))
+                    TextField("Start options", text: $arguments, prompt: Text(game.kind == .steam ? "-silent" : "-windowed"))
                 } footer: {
                     Text("Changes apply the next time the game starts. " + frameRateNote)
                         .foregroundStyle(.secondary)
@@ -42,7 +42,7 @@ struct GameSettingsView: View {
                 }
                 Section("Disk space") {
                     LabeledContent(
-                        game.kind == .windows ? "Windows drive and saves" : "Settings and saves", value: text(storage?.saves))
+                        storageName, value: text(storage?.saves))
                     LabeledContent("Shader cache") {
                         Text(text(storage?.shaderCache))
                         Button("Clear") {
@@ -68,14 +68,24 @@ struct GameSettingsView: View {
             }
             .padding([.horizontal, .bottom], 20)
         }
-        .frame(width: 480, height: 390)
+        .frame(width: 480, height: 410)
         .task { storage = await model.storage(of: game) }
+    }
+
+    private var storageName: String {
+        switch game.kind {
+        case .windows: "Windows drive and saves"
+        case .oldMac: "Settings and saves"
+        case .steam: "Steam, its games and saves"
+        }
     }
 
     private var frameRateNote: String {
         switch game.kind {
         case .windows:
             "The frame rate limit works for DirectX 10, 11 and 12. Older games follow their own settings, so turn on VSync in them to save battery."
+        case .steam:
+            "The frame rate limit holds for all games in Steam that use DirectX 10, 11 or 12. The start option -silent opens Steam without its large window."
         case .oldMac:
             "Ironveil cannot limit the frame rate of old Mac games. Turn on VSync in the game to save battery, and do not leave it running behind other windows, where macOS lets it draw faster."
         }

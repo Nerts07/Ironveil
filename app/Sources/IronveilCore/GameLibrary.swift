@@ -17,6 +17,8 @@ public struct Game: Codable, Identifiable, Equatable, Sendable {
         case windows
         /// An app for 32-bit Intel Macs, which macOS has refused to start since version 10.15.
         case oldMac
+        /// Steam for Windows, on a Windows drive of its own.
+        case steam
     }
 
     public let id: UUID

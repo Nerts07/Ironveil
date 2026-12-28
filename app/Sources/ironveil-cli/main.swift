@@ -7,7 +7,8 @@ usage: ironveil-cli install
        ironveil-cli storage
        ironveil-cli inspect <file.exe>
        ironveil-cli run [--fps <n|off>] [--env NAME=VALUE]... [--share <folder>] <file.exe or Mac app> [arguments]
-       ironveil-cli stop <file.exe or Mac app>
+       ironveil-cli steam [--env NAME=VALUE]... [options for Steam]
+       ironveil-cli stop <file.exe, Mac app or "steam">
 """
 
 func fail(_ message: String) -> Never {
@@ -22,12 +23,38 @@ func runner(for game: Game, paths: AppPaths) throws -> any Runner {
     guard let runtime = RuntimeManager(paths: paths, manifest: try .bundled()).installed else {
         throw IronveilError.runtimeMissing
     }
+    if game.kind == .steam {
+        return SteamRunner(
+            paths: paths, runtime: runtime, prefixes: PrefixManager(paths: paths), parts: try .bundled(),
+            stage: { print("STAGE \($0)") })
+    }
     return GameRunner(paths: paths, runtime: runtime, prefixes: PrefixManager(paths: paths))
+}
+
+/// Runs Steam for Windows, and installs it first when the library has none.
+func steam(_ words: [String]) async throws {
+    var words = words[...], environment: [String: String] = [:]
+    while words.first == "--env" {
+        words.removeFirst()
+        guard let pair = words.popFirst()?.split(separator: "=", maxSplits: 1), pair.count == 2 else { fail(usage) }
+        environment[String(pair[0])] = String(pair[1])
+    }
+    setvbuf(stdout, nil, _IOLBF, 0)
+    let paths = AppPaths.standard(), store = LibraryStore(url: paths.library)
+    var games = try store.load()
+    var game = games.first { $0.kind == .steam } ?? SteamRunner.game(in: paths)
+    if !games.contains(where: { $0.id == game.id }) {
+        games.append(game)
+        try store.save(games)
+    }
+    game.settings.arguments += words
+    exit(try await runner(for: game, paths: paths).run(game, extraEnvironment: environment).status)
 }
 
 func stop(_ path: String) async throws {
     let paths = AppPaths.standard(), executable = URL(filePath: path).standardizedFileURL
-    guard let game = try LibraryStore(url: paths.library).load().first(where: { $0.executable.path == executable.path })
+    guard let game = try LibraryStore(url: paths.library).load()
+        .first(where: { path == "steam" ? $0.kind == .steam : $0.executable.path == executable.path })
     else { fail("\(path) is not in the library") }
     try await runner(for: game, paths: paths).stop(game)
 }
@@ -100,6 +127,8 @@ do {
         print("imports: \(info.imports.joined(separator: " "))")
         print("icon: \(info.icon.map { "\($0.count) bytes" } ?? "-")")
         try ExeInspector.checkSupported(info, name: url.lastPathComponent)
+    case "steam":
+        try await steam(Array(arguments.dropFirst()))
     case "stop" where arguments.count == 2:
         try await stop(arguments[1])
     case "run":

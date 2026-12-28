@@ -20,6 +20,7 @@ struct LibraryView: View {
                     Text("Drop a Windows .exe or an old 32-bit Mac game here.")
                 } actions: {
                     Button("Open Game…", action: chooseProgram)
+                    Button("Add Steam for Windows…") { model.openSteam() }
                 }
             } else {
                 grid
@@ -27,7 +28,10 @@ struct LibraryView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .toolbar {
-            Button("Open Game", systemImage: "plus", action: chooseProgram)
+            Menu("Add", systemImage: "plus") {
+                Button("Open Game…", action: chooseProgram)
+                Button("Steam for Windows…") { model.openSteam() }
+            }
         }
         .dropDestination(for: URL.self) { urls, _ in
             guard let program = urls.first(where: AppModel.canOpen) else { return false }
@@ -36,6 +40,7 @@ struct LibraryView: View {
         }
         .sheet(item: $model.request) { RequestView(request: $0) }
         .sheet(item: $model.choice) { ChoiceView(choice: $0) }
+        .sheet(isPresented: $model.asksForSteam) { AddSteamView() }
         .sheet(item: $model.steamGames) { SteamGamesView(found: $0) }
         .sheet(item: $details) { game in
             GameSettingsView(game: game) {
@@ -72,6 +77,9 @@ struct LibraryView: View {
     private func removalMessage(for game: Game) -> String {
         if game.kind == .oldMac {
             return "Its settings, and the saves that Ironveil keeps for it, are deleted. This cannot be undone. The game itself stays where it is."
+        }
+        if game.kind == .steam {
+            return "Steam is deleted with every game installed in it, and with saves that are only on this Mac. This cannot be undone. Games you bought stay in your Steam account."
         }
         let installed = game.executable.path.hasPrefix(model.paths.folder(for: game.id).driveC.path)
         return installed
@@ -129,8 +137,12 @@ private struct GameTile: View {
             .help(isRunning ? "\(game.name) is running" : "Play \(game.name)")
             .accessibilityLabel(isRunning ? "\(game.name), running" : "Play \(game.name)")
 
-            if isRunning, game.kind == .oldMac, let value = model.oldMacDownload {
-                ProgressView(value: value) { Text("Getting 32Silicon") }.frame(width: 100)
+            if isRunning, let wait = model.waits[game.id] {
+                if let share = wait.share {
+                    ProgressView(value: share) { Text(wait.text) }.frame(width: 100)
+                } else {
+                    ProgressView(wait.text)
+                }
             } else if isRunning {
                 Button("Stop", systemImage: "stop.fill") { model.stop(game) }
                     .help("Close \(game.name) now. Unsaved progress is lost.")
@@ -207,7 +219,7 @@ private struct RequestView: View {
             GameIcon(image: request.icon.flatMap(NSImage.init(data:)), size: 72)
             Text("Run \(request.game.name)?").font(.title3.bold()).multilineTextAlignment(.center)
             switch request.game.kind {
-            case .windows:
+            case .windows, .steam:
                 Text("Only run programs you trust. This one will be able to read and change everything in this folder:")
                     .multilineTextAlignment(.center).foregroundStyle(.secondary)
                 Text(request.game.sharedFolder.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
@@ -300,5 +312,31 @@ private struct SteamGamesView: View {
         .padding(24)
         .frame(width: 440)
         .onAppear { selection = found.apps.first }
+    }
+}
+
+/// Asked once, before Steam for Windows is downloaded.
+private struct AddSteamView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Text("Add Steam for Windows?").font(.title3.bold())
+            Text("Ironveil loads Valve's own Steam and runs it with Wine. You sign in to Steam yourself, and Ironveil never sees your password. Your Windows games then download and start in Steam.")
+                .multilineTextAlignment(.center).foregroundStyle(.secondary)
+            Text("Steam loads about 510 MB and takes about 2 GB of disk space, without games. While it runs, it needs about 2.5 GB of memory. On a Mac with 8 GB, large games can get very slow.")
+                .multilineTextAlignment(.center).foregroundStyle(.secondary)
+            HStack {
+                Button("Cancel", role: .cancel) { model.asksForSteam = false }.keyboardShortcut(.cancelAction)
+                Button("Add Steam") { model.addSteam() }.keyboardShortcut(.defaultAction).disabled(model.setup != .ready)
+            }
+            .padding(.top, 6)
+            if model.setup != .ready {
+                Text("Finish the download for Windows games first, then add Steam.").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(24)
+        .frame(width: 420)
     }
 }

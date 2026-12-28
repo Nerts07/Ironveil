@@ -18,6 +18,7 @@ public enum IronveilError: LocalizedError, Equatable {
     case modernMacApp(name: String)
     case powerPCApp(name: String)
     case scriptApp(name: String)
+    case steamDidNotStart
 
     public var errorDescription: String? {
         switch self {
@@ -53,6 +54,8 @@ public enum IronveilError: LocalizedError, Equatable {
             "\(name) was made for PowerPC Macs, which Apple sold until 2006. Ironveil cannot run these. Look for a later version."
         case .scriptApp(let name):
             "\(name) starts through a script. Ironveil cannot open such old Mac games yet."
+        case .steamDidNotStart:
+            "Steam did not finish its setup. Check the internet connection and start it again. It goes on where it stopped."
         }
     }
 }

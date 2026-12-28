@@ -43,12 +43,19 @@ final class AppModel {
     private(set) var running: Set<UUID> = []
     /// The download for Windows games.
     private(set) var setup = Setup.needed
-    /// How much of 32Silicon is there, from 0 to 1, while the first old Mac game waits for it.
-    private(set) var oldMacDownload: Double?
+    /// What a game waits for before it starts. The share goes from 0 to 1, and is nil when nobody knows it.
+    struct Wait {
+        let text: String
+        var share: Double?
+    }
+
+    private(set) var waits: [UUID: Wait] = [:]
     var problem: Problem?
     var request: Request?
     var choice: Choice?
     var steamGames: SteamGames?
+    /// The question before Steam for Windows is added.
+    var asksForSteam = false
 
     /// Called when the last game has ended.
     @ObservationIgnored var onIdle: () -> Void = {}
@@ -128,6 +135,35 @@ final class AppModel {
         }
     }
 
+    var steam: Game? { games.first { $0.kind == .steam } }
+
+    /// Starts Steam for Windows, or asks before it is added.
+    func openSteam() {
+        if let steam { play(steam) } else { asksForSteam = true }
+    }
+
+    /// The player agreed to add Steam. Its icon comes with it, so there is none until it is installed.
+    func addSteam() {
+        asksForSteam = false
+        guard steam == nil else { return }
+        do {
+            let game = SteamRunner.game(in: paths)
+            games.append(game)
+            try store.save(games)
+            play(game)
+        } catch {
+            report("Steam could not be added", error)
+        }
+    }
+
+    private func addIconOfSteam(_ game: Game) {
+        let icon = paths.folder(for: game.id).icon
+        guard !FileManager.default.fileExists(atPath: icon.path),
+              let data = try? ExeInspector.inspect(game.executable).icon
+        else { return }
+        try? data.write(to: icon)
+    }
+
     /// The player agreed to run a new program.
     func accept(_ request: Request) {
         self.request = nil
@@ -161,10 +197,29 @@ final class AppModel {
         case .oldMac:
             return oldMac.map { runtime in
                 OldMacRunner(paths: paths, runtime: runtime) { value in
-                    Task { @MainActor in self.oldMacDownload = value < 1 ? max(self.oldMacDownload ?? 0, value) : nil }
+                    Task { @MainActor in self.wait(game, value < 1 ? Wait(text: "Getting 32Silicon", share: value) : nil) }
+                }
+            }
+        case .steam:
+            guard setup == .ready, let runtime = manager?.installed, let parts = try? SteamRunner.Parts.bundled() else { return nil }
+            return SteamRunner(paths: paths, runtime: runtime, prefixes: prefixes, parts: parts) { stage in
+                Task { @MainActor in
+                    switch stage {
+                    case .downloading(let value): self.wait(game, Wait(text: "Getting Steam", share: value))
+                    case .installing: self.wait(game, Wait(text: "Setting up Steam"))
+                    case .running:
+                        self.wait(game, nil)
+                        self.addIconOfSteam(game)
+                    }
                 }
             }
         }
+    }
+
+    private func wait(_ game: Game, _ wait: Wait?) {
+        // Reports arrive late, so one may come after the game has ended.
+        guard running.contains(game.id) else { return }
+        waits[game.id] = wait
     }
 
     func play(_ game: Game) {
@@ -193,7 +248,7 @@ final class AppModel {
                 if !stopped.contains(game.id) { report("\(game.name) could not start", error) }
             }
             tasks[game.id] = nil
-            if game.kind == .oldMac { oldMacDownload = nil }
+            waits[game.id] = nil
             running.remove(game.id)
             if running.isEmpty { onIdle() }
         }
@@ -269,7 +324,7 @@ final class AppModel {
     nonisolated private func caches(of game: Game) -> [URL] {
         let folder = paths.folder(for: game.id)
         return switch game.kind {
-        case .windows: [folder.shaderCache, paths.pipelineCache(for: game)]
+        case .windows, .steam: [folder.shaderCache, paths.pipelineCache(for: game)]
         case .oldMac: [folder.homeCaches]
         }
     }
@@ -297,7 +352,7 @@ final class AppModel {
     }
 
     struct Storage: Sendable {
-        /// The Windows drive, or the home folder of an old Mac game without its caches.
+        /// The Windows drive, or the home folder of an old Mac game without its caches. For Steam, also its games.
         var saves: Int64
         var shaderCache: Int64
     }
@@ -306,7 +361,7 @@ final class AppModel {
         let folder = paths.folder(for: game.id)
         let cached = caches(of: game).reduce(0) { $0 + DiskUsage.privateBytes(below: $1) }
         return switch game.kind {
-        case .windows: Storage(saves: DiskUsage.privateBytes(below: folder.prefix), shaderCache: cached)
+        case .windows, .steam: Storage(saves: DiskUsage.privateBytes(below: folder.prefix), shaderCache: cached)
         case .oldMac: Storage(saves: DiskUsage.privateBytes(below: folder.home) - cached, shaderCache: cached)
         }
     }
