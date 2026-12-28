@@ -67,7 +67,7 @@ iv_status iv_call(uint32_t function, void* params) {
     if (!dispatch) return IV_ERROR_FAILED;
     iv_wine_call call = {function, 0, reinterpret_cast<uint64_t>(params)};
     const LONG status = dispatch(library, IV_WINE_ENTRY_CALL, &call);
-    if (status <= IV_OK && status >= IV_ERROR_NOT_VISIBLE) return status;
+    if (status <= IV_OK && status >= IV_ERROR_LAST) return status;
     // Not one of ours. Wine gives its own number when the Mac side crashes, and goes on.
     char what[80];
     snprintf(what, sizeof what, "the Mac side crashed in function %u of the bridge", static_cast<unsigned>(function));

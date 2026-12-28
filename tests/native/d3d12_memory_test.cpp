@@ -1,5 +1,6 @@
 // Checks what a device offers beyond single buffers and textures: heaps in which the program places them by itself,
-// memory that may be moved away, queues for copies, the newer interfaces, and what the device says about itself.
+// memory that may be moved away, queues for copies, the newer interfaces, what the device says about itself, and
+// compiled pipelines that a program keeps in a file.
 #include <memory>
 
 #include "d3d12_lab.h"
@@ -273,7 +274,7 @@ void TestResidency(Lab& lab) {
         return info;
     };
     const auto usage = [&] { return static_cast<INT64>(query(DXGI_MEMORY_SEGMENT_GROUP_LOCAL).CurrentUsage); };
-    constexpr INT64 kSize = 64 << 20, kLittle = 8 << 20;  // Metal itself needs some for commands
+    constexpr INT64 kSize = 64 << 20, kLittle = 16 << 20;  // Metal and its validation need some of their own
     const auto near_to = [&](INT64 got, INT64 want) {
         if (std::abs(got - want) < kLittle) return true;
         printf("  %lld MB instead of %lld MB\n", static_cast<long long>(got >> 20), static_cast<long long>(want >> 20));
@@ -504,6 +505,131 @@ void TestWaves(Lab& lab) {
     ExpectSame(lab.Get(counts.Get(), 2), {49 * 77, 3 * 59}, "waves of pixels count each pixel once");
 }
 
+// ---- Compiled pipelines in a file ----
+
+// Makes the same pipelines at every start of a program.
+struct Pipelines {
+    Lab& lab;
+    Stage& stage;
+    Bytes vertex = Load("compute.rect_vs.dxil"), count = Load("compute.count_ps.dxil"), plain = Load("compute.plain_ps.dxil"), compute = Load("compute.sums_cs.dxil");
+
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC Draw(const Bytes& pixel) const {
+        auto desc = lab.setup.PipelineDesc();
+        desc.pRootSignature = lab.root.Get();
+        desc.VS = {vertex.data(), vertex.size()};
+        desc.PS = {pixel.data(), pixel.size()};
+        return desc;
+    }
+    D3D12_COMPUTE_PIPELINE_STATE_DESC Compute() const {
+        D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {};
+        desc.pRootSignature = lab.root.Get();
+        desc.CS = {compute.data(), compute.size()};
+        return desc;
+    }
+    bool Draws(ID3D12PipelineState* pipeline) const {
+        const auto rectangles = lab.Buffer(std::vector<Rectangle>{{10, 10, 60, 90}}), counts = lab.Buffer(64);
+        lab.Do([&] {
+            stage.Clear();
+            stage.Start("rect_vs", "count_ps", rectangles->GetGPUVirtualAddress(), counts->GetGPUVirtualAddress());
+            lab.list->SetPipelineState(pipeline);
+            lab.list->OMSetRenderTargets(1, &stage.canvas.view, FALSE, nullptr);
+            lab.list->DrawInstanced(6, 1, 0, 0);
+        });
+        return lab.Get(counts.Get(), 1)[0] == 4000;
+    }
+    bool Calculates(ID3D12PipelineState* pipeline) const {
+        const Numbers ones(64, 1);
+        const auto from = lab.Buffer(ones), to = lab.Buffer(256);
+        const UINT views = lab.Take(8);
+        lab.ReadItems(views, from.Get(), 4, 0, 64);
+        lab.WriteBytes(views + 4, to.Get(), 0, 256);
+        lab.Do([&] {
+            lab.list->SetPipelineState(pipeline);
+            lab.Arguments({.reads = views, .writes = views + 4});
+            lab.list->Dispatch(1, 1, 1);
+        });
+        const Numbers got = lab.Get(to.Get(), 64);
+        return got[0] == 1 && got[63] == 64;
+    }
+};
+HRESULT OpenLibrary(Lab& lab, const Bytes& file, ComPtr<ID3D12PipelineLibrary>& library) {
+    ComPtr<ID3D12Device1> device;
+    Need(lab.setup.device.As(&device), "ID3D12Device1");
+    return device->CreatePipelineLibrary(file.empty() ? nullptr : file.data(), file.size(), IID_PPV_ARGS(library.ReleaseAndGetAddressOf()));
+}
+
+Bytes TestLibrary(Lab& lab) {
+    Stage stage(lab);
+    const Pipelines make = {lab, stage};
+    const auto draw = make.Draw(make.count), other = make.Draw(make.plain);
+    const auto compute = make.Compute();
+    ComPtr<ID3D12PipelineState> drawing, second, computing, none;
+    Need(lab.device->CreateGraphicsPipelineState(&draw, IID_PPV_ARGS(&drawing)), "CreateGraphicsPipelineState");
+    Need(lab.device->CreateGraphicsPipelineState(&other, IID_PPV_ARGS(&second)), "CreateGraphicsPipelineState");
+    Need(lab.device->CreateComputePipelineState(&compute, IID_PPV_ARGS(&computing)), "CreateComputePipelineState");
+    ComPtr<ID3D12PipelineLibrary> library;
+    Need(OpenLibrary(lab, {}, library), "an empty library");
+    Expect(library->LoadGraphicsPipeline(L"draw", &draw, IID_PPV_ARGS(&none)) == E_INVALIDARG && !none, "an empty library has no pipelines");
+    Expect(library->StorePipeline(L"draw", drawing.Get()) == S_OK && library->StorePipeline(L"L\u00f6sung", computing.Get()) == S_OK, "a library takes pipelines of both kinds");
+    Expect(library->StorePipeline(L"draw", second.Get()) == E_INVALIDARG, "but each name only once");
+    Bytes file(library->GetSerializedSize());
+    Expect(file.size() > 1000 && library->Serialize(file.data(), file.size() - 1) == E_INVALIDARG && library->Serialize(file.data(), file.size()) == S_OK, "a library goes into a file that is large enough");
+
+    // One pipeline without a library.
+    ComPtr<ID3DBlob> blob;
+    Need(drawing->GetCachedBlob(&blob), "GetCachedBlob");
+    auto cached = draw;
+    cached.CachedPSO = {blob->GetBufferPointer(), blob->GetBufferSize()};
+    ComPtr<ID3D12PipelineState> again;
+    Expect(lab.device->CreateGraphicsPipelineState(&cached, IID_PPV_ARGS(&again)) == S_OK && make.Draws(again.Get()), "a pipeline comes back from its own data");
+    return file;
+}
+
+// At the next start, there is a new device that knows nothing but the file.
+void TestLibraryFile(Lab& lab, const Bytes& file) {
+    Stage stage(lab);
+    const Pipelines make = {lab, stage};
+    const auto draw = make.Draw(make.count);
+    const auto compute = make.Compute();
+    ComPtr<ID3D12PipelineLibrary> library;
+    ComPtr<ID3D12PipelineState> drawing, computing, none;
+    Need(OpenLibrary(lab, file, library), "a library from a file");
+    Expect(library->LoadGraphicsPipeline(L"draw", &draw, IID_PPV_ARGS(&drawing)) == S_OK && make.Draws(drawing.Get()), "a pipeline from a file draws");
+    Expect(library->LoadComputePipeline(L"L\u00f6sung", &compute, IID_PPV_ARGS(&computing)) == S_OK && make.Calculates(computing.Get()), "and one calculates");
+    auto changed = draw;
+    changed.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    const auto other = make.Draw(make.plain);
+    Expect(library->LoadGraphicsPipeline(L"draw", &changed, IID_PPV_ARGS(&none)) == E_INVALIDARG && library->LoadGraphicsPipeline(L"draw", &other, IID_PPV_ARGS(&none)) == E_INVALIDARG &&
+               library->LoadComputePipeline(L"draw", &compute, IID_PPV_ARGS(&none)) == E_INVALIDARG && !none, "a pipeline does not load for another description");
+    Bytes same(library->GetSerializedSize());
+    Expect(library->Serialize(same.data(), same.size()) == S_OK && same == file, "and the library goes back into the same file");
+
+    // Damage must never reach Metal. Any changed byte counts, and so does a missing end.
+    int refused = 0, tried = 0;
+    ComPtr<ID3D12PipelineLibrary> damaged;
+    for (size_t at = 0; at < file.size(); at += file.size() / 50 + 1, ++tried) {
+        Bytes copy = file;
+        copy[at] ^= 0x10;
+        refused += FAILED(OpenLibrary(lab, copy, damaged)) && !damaged;
+    }
+    refused += FAILED(OpenLibrary(lab, Bytes(file.begin(), file.end() - 7), damaged)) && !damaged;
+    Expect(refused == tried + 1, "a damaged file is refused, " + std::to_string(refused) + " of " + std::to_string(tried + 1));
+
+    ComPtr<ID3DBlob> blob;
+    Need(drawing->GetCachedBlob(&blob), "GetCachedBlob");
+    const auto* bytes = static_cast<const uint8_t*>(blob->GetBufferPointer());
+    const Bytes good(bytes, bytes + blob->GetBufferSize());
+    const auto cached = [&](D3D12_GRAPHICS_PIPELINE_STATE_DESC desc, const Bytes& data) {
+        desc.CachedPSO = {data.data(), data.size()};
+        return lab.device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(none.ReleaseAndGetAddressOf()));
+    };
+    Bytes broken = good, old = good;
+    broken[broken.size() / 2] ^= 1;
+    old[20] ^= 1;  // the version of the converter
+    Expect(cached(draw, good) == S_OK && cached(draw, broken) == E_INVALIDARG && !none && cached(other, good) == E_INVALIDARG && !none, "saved data is refused when it is damaged or belongs to other shaders");
+    Expect(cached(draw, old) == static_cast<HRESULT>(0x887e0002) && !none, "and when it comes from another version, the program hears that");  // D3D12_ERROR_DRIVER_VERSION_MISMATCH
+}
+
 // ---- Mistakes ----
 
 void TestMistakes(Lab& lab) {
@@ -537,10 +663,16 @@ void TestMistakes(Lab& lab) {
 }  // namespace
 
 int main() {
+    Bytes file;
+    {
+        Setup first;
+        file = TestLibrary(*std::make_unique<Lab>(first));
+    }
     Setup setup;
     const ULONG references = Count(setup.device.Get());
     {
         const auto lab = std::make_unique<Lab>(setup);
+        TestLibraryFile(*lab, file);
         TestSizes(lab->device);
         TestPlacement(*lab);
         TestMappedHeaps(*lab);

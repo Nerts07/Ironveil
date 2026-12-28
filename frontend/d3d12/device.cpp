@@ -6,6 +6,7 @@
 #include <span>
 
 #include "command_list.h"
+#include "pipeline_library.h"
 
 namespace ironveil {
 namespace {
@@ -175,21 +176,36 @@ HRESULT Device::CreateCommandList1(UINT, D3D12_COMMAND_LIST_TYPE type, D3D12_COM
     return Guard([&] { return Hand(new CommandList(*this, type), riid, result); });  // closed, until Reset gives it an allocator
 }
 
-HRESULT Device::CreateGraphicsPipelineState(const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc, REFIID riid, void** result) {
-    if (!desc) return E_INVALIDARG;
+namespace {
+// The program can give what GetCachedBlob has given it for the same pipeline. Then this is faster.
+template <typename Desc>
+HRESULT MakePipeline(Device& device, const Desc& desc, REFIID riid, void** result) {
     return Guard([&] {
+        PipelineState::Plan plan;
+        if (const HRESULT hr = PipelineState::Check(desc, plan); FAILED(hr)) return hr;
+        const std::span saved(static_cast<const uint8_t*>(desc.CachedPSO.pCachedBlob), desc.CachedPSO.pCachedBlob ? desc.CachedPSO.CachedBlobSizeInBytes : 0);
         PipelineState* pipeline = nullptr;
-        if (const HRESULT hr = PipelineState::Create(*this, *desc, &pipeline); FAILED(hr)) return hr;
+        if (const HRESULT hr = PipelineState::Make(device, plan, saved, &pipeline); FAILED(hr)) return hr;
         return Hand(pipeline, riid, result);
     });
+}
+}  // namespace
+
+HRESULT Device::CreateGraphicsPipelineState(const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc, REFIID riid, void** result) {
+    if (!desc) return E_INVALIDARG;
+    return MakePipeline(*this, *desc, riid, result);
 }
 
 HRESULT Device::CreateComputePipelineState(const D3D12_COMPUTE_PIPELINE_STATE_DESC* desc, REFIID riid, void** result) {
     if (!desc) return E_INVALIDARG;
+    return MakePipeline(*this, *desc, riid, result);
+}
+
+HRESULT Device::CreatePipelineLibrary(const void* blob, SIZE_T size, REFIID riid, void** result) {
     return Guard([&] {
-        PipelineState* pipeline = nullptr;
-        if (const HRESULT hr = PipelineState::CreateCompute(*this, *desc, &pipeline); FAILED(hr)) return hr;
-        return Hand(pipeline, riid, result);
+        PipelineLibrary* library = nullptr;
+        if (const HRESULT hr = PipelineLibrary::Create(*this, blob, size, &library); FAILED(hr)) return hr;
+        return Hand(library, riid, result);
     });
 }
 
@@ -339,7 +355,6 @@ HRESULT Device::CreateReservedResource(const D3D12_RESOURCE_DESC*, D3D12_RESOURC
 HRESULT Device::CreateSharedHandle(ID3D12DeviceChild*, const SECURITY_ATTRIBUTES*, DWORD, LPCWSTR, HANDLE*) { return NotImplemented("ID3D12Device::CreateSharedHandle"); }
 HRESULT Device::OpenSharedHandle(HANDLE, REFIID, void**) { return NotImplemented("ID3D12Device::OpenSharedHandle"); }
 HRESULT Device::OpenSharedHandleByName(LPCWSTR, DWORD, HANDLE*) { return NotImplemented("ID3D12Device::OpenSharedHandleByName"); }
-HRESULT Device::CreatePipelineLibrary(const void*, SIZE_T, REFIID, void**) { return NotImplemented("ID3D12Device1::CreatePipelineLibrary"); }
 HRESULT Device::SetStablePowerState(BOOL) { return NotImplemented("ID3D12Device::SetStablePowerState"); }
 void Device::GetResourceTiling(ID3D12Resource*, UINT*, D3D12_PACKED_MIP_INFO*, D3D12_TILE_SHAPE*, UINT*, UINT, D3D12_SUBRESOURCE_TILING*) { NotImplemented("ID3D12Device::GetResourceTiling"); }
 

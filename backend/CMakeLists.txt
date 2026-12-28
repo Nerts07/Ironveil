@@ -15,7 +15,7 @@ set_target_properties(metal_shader_converter PROPERTIES
   IMPORTED_LOCATION ${converter_library}
   INTERFACE_INCLUDE_DIRECTORIES ${IRONVEIL_SHADER_CONVERTER_DIR}/include)
 
-add_library(ironveil_shaders STATIC metal/shader_converter.cpp metal/shader_runtime.cpp)
+add_library(ironveil_shaders STATIC metal/shader_converter.cpp metal/shader_cache.cpp metal/shader_runtime.cpp)
 target_include_directories(ironveil_shaders PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/metal)
 target_compile_definitions(ironveil_shaders PUBLIC IR_RUNTIME_METALCPP)  # must be the same in every file
 target_link_libraries(ironveil_shaders PUBLIC metal_cpp metal_shader_converter PRIVATE ironveil_common)

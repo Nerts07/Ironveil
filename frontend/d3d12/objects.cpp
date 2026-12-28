@@ -1,12 +1,14 @@
 #include "objects.h"
 
 #include "formats.h"
+#include "shader_checksum.h"
 
 #include <climits>
 #include <cstdio>
 #include <cstring>
 #include <iterator>
 #include <thread>
+#include <type_traits>
 
 namespace ironveil {
 
@@ -108,10 +110,34 @@ HRESULT ReadBlending(const D3D12_RENDER_TARGET_BLEND_DESC& desc, iv_blend& blend
 
 }  // namespace
 
-HRESULT PipelineState::Create(Device& device, const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc, PipelineState** result) {
+namespace {
+
+// Puts together what the digest is made of. All parts have a fixed size or say how long they are.
+class DigestWriter {
+public:
+    template <typename T>
+    void Add(const T& value) {
+        static_assert(std::has_unique_object_representations_v<T>);  // no gaps, whose bytes could be anything
+        const auto* data = reinterpret_cast<const uint8_t*>(&value);
+        bytes_.insert(bytes_.end(), data, data + sizeof value);
+    }
+    // A shader or root signature: its size and the checksum that is written in it.
+    void AddContainer(iv_address address, uint64_t size) {
+        Add(size);
+        Add(size >= 20 ? ComputeShaderChecksum({reinterpret_cast<const uint8_t*>(address), static_cast<size_t>(size)}) : std::array<uint8_t, 16>{});
+    }
+    PipelineState::Digest Finish() const { return ComputeShaderChecksum(bytes_); }
+
+private:
+    std::vector<uint8_t> bytes_ = std::vector<uint8_t>(20);  // the checksum leaves out the first 20 bytes
+};
+
+}  // namespace
+
+HRESULT PipelineState::Check(const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc, Plan& plan) {
     // Say no to everything that would be ignored. A pipeline that draws something else is worse than none.
     const auto& raster = desc.RasterizerState;
-    const Uses uses = {false, desc.NumRenderTargets != 0, desc.DSVFormat != DXGI_FORMAT_UNKNOWN};
+    const Uses uses = plan.uses = {false, desc.NumRenderTargets != 0, desc.DSVFormat != DXGI_FORMAT_UNKNOWN};
     if (!desc.pRootSignature) return NotImplemented("a pipeline with its root signature inside the shader");
     if (!desc.VS.pShaderBytecode) return E_INVALIDARG;
     if (!desc.PS.pShaderBytecode && uses.target) return NotImplemented("a pipeline with a render target, but without a pixel shader");
@@ -132,12 +158,10 @@ HRESULT PipelineState::Create(Device& device, const D3D12_GRAPHICS_PIPELINE_STAT
     if (desc.SampleDesc.Count != 1) return NotImplemented("multisampling");
     if (desc.Flags != D3D12_PIPELINE_STATE_FLAG_NONE) return NotImplemented("pipeline flags");
 
-    std::vector<iv_input_element> inputs;
-    if (const HRESULT hr = ReadInputLayout(desc.InputLayout, inputs); FAILED(hr)) return hr;
-    auto* signature = static_cast<RootSignature*>(desc.pRootSignature);
-    const auto& root = signature->Serialized();
-    iv_pipeline_create_params params = {};
-    params.device = device.Handle();
+    if (const HRESULT hr = ReadInputLayout(desc.InputLayout, plan.inputs); FAILED(hr)) return hr;
+    plan.root = static_cast<RootSignature*>(desc.pRootSignature);
+    const auto& root = plan.root->Serialized();
+    iv_pipeline_create_params& params = plan.drawing;
     params.vertex_shader = ToAddress(desc.VS.pShaderBytecode);
     params.vertex_shader_size = desc.VS.BytecodeLength;
     params.pixel_shader = ToAddress(desc.PS.pShaderBytecode);
@@ -157,35 +181,77 @@ HRESULT PipelineState::Create(Device& device, const D3D12_GRAPHICS_PIPELINE_STAT
     params.depth_test = desc.DepthStencilState.DepthEnable ? 1 : 0;
     params.depth_write = desc.DepthStencilState.DepthWriteMask == D3D12_DEPTH_WRITE_MASK_ALL ? 1 : 0;
     params.depth_compare = static_cast<uint32_t>(desc.DepthStencilState.DepthFunc);
-    params.input_count = static_cast<uint32_t>(inputs.size());
-    params.inputs = ToAddress(inputs.data());
-    if (const iv_status status = iv_call(IV_PIPELINE_CREATE, &params); status != IV_OK) {
-        Log(LogLevel::kError, "a pipeline could not be made: %s", params.message);
-        return ToHresult(status);
-    }
-    BridgeObject handle(params.pipeline);
-    *result = new PipelineState(device, std::move(handle), signature, uses);
+    params.input_count = static_cast<uint32_t>(plan.inputs.size());
+
+    DigestWriter digest;
+    digest.AddContainer(params.vertex_shader, params.vertex_shader_size);
+    digest.AddContainer(params.pixel_shader, params.pixel_shader_size);
+    digest.AddContainer(params.root_signature, params.root_signature_size);
+    digest.Add(params.blend);
+    for (const uint32_t number : {params.target_format, params.write_mask, params.cull_mode, params.front_counter_clockwise, params.depth_clip, params.depth_format, params.depth_test, params.depth_write,
+                                  params.depth_compare, params.input_count})
+        digest.Add(number);
+    for (const auto& input : plan.inputs) digest.Add(input);
+    plan.digest = digest.Finish();
     return S_OK;
 }
 
-HRESULT PipelineState::CreateCompute(Device& device, const D3D12_COMPUTE_PIPELINE_STATE_DESC& desc, PipelineState** result) {
+HRESULT PipelineState::Check(const D3D12_COMPUTE_PIPELINE_STATE_DESC& desc, Plan& plan) {
     if (!desc.pRootSignature) return NotImplemented("a compute pipeline with its root signature inside the shader");
     if (!desc.CS.pShaderBytecode || !desc.CS.BytecodeLength) return E_INVALIDARG;
     if (desc.Flags != D3D12_PIPELINE_STATE_FLAG_NONE) return NotImplemented("pipeline flags");
-    auto* signature = static_cast<RootSignature*>(desc.pRootSignature);
-    iv_compute_pipeline_create_params params = {};
-    params.device = device.Handle();
+    plan.uses = {true, false, false};
+    plan.root = static_cast<RootSignature*>(desc.pRootSignature);
+    iv_compute_pipeline_create_params& params = plan.computing;
     params.shader = ToAddress(desc.CS.pShaderBytecode);
     params.shader_size = desc.CS.BytecodeLength;
-    params.root_signature = ToAddress(signature->Serialized().data());
-    params.root_signature_size = signature->Serialized().size();
-    if (const iv_status status = iv_call(IV_COMPUTE_PIPELINE_CREATE, &params); status != IV_OK) {
-        Log(LogLevel::kError, "a compute pipeline could not be made: %s", params.message);
-        return ToHresult(status);
-    }
-    BridgeObject handle(params.pipeline);
-    *result = new PipelineState(device, std::move(handle), signature, Uses{true, false, false});
+    params.root_signature = ToAddress(plan.root->Serialized().data());
+    params.root_signature_size = plan.root->Serialized().size();
+    DigestWriter digest;
+    digest.AddContainer(params.shader, params.shader_size);
+    digest.AddContainer(params.root_signature, params.root_signature_size);
+    plan.digest = digest.Finish();
     return S_OK;
+}
+
+HRESULT PipelineState::Make(Device& device, Plan& plan, std::span<const uint8_t> saved, PipelineState** result) {
+    const auto call = [&](iv_function function, auto& params) {
+        params.device = device.Handle();
+        params.saved = ToAddress(saved.data());
+        params.saved_size = saved.size();
+        if (const iv_status status = iv_call(function, &params); status != IV_OK) {
+            Log(LogLevel::kError, "a pipeline could not be made: %s", params.message);
+            return ToHresult(status);
+        }
+        BridgeObject handle(params.pipeline);
+        *result = new PipelineState(device, std::move(handle), plan);
+        return S_OK;
+    };
+    if (plan.uses.compute) return call(IV_COMPUTE_PIPELINE_CREATE, plan.computing);
+    plan.drawing.inputs = ToAddress(plan.inputs.data());
+    return call(IV_PIPELINE_CREATE, plan.drawing);
+}
+
+HRESULT PipelineState::Save(std::vector<uint8_t>& bytes) const {
+    iv_pipeline_save_params params = {Handle(), 0, 0};
+    if (const iv_status status = iv_call(IV_PIPELINE_SAVE, &params); status != IV_OK) {
+        Log(LogLevel::kWarn, "the shaders of a pipeline are not in memory any more, so it cannot be saved");
+        return status == IV_ERROR_UNSUPPORTED ? E_FAIL : ToHresult(status);
+    }
+    bytes.resize(params.size);
+    params.memory = ToAddress(bytes.data());
+    return ToHresult(iv_call(IV_PIPELINE_SAVE, &params));
+}
+
+HRESULT PipelineState::GetCachedBlob(ID3DBlob** blob) {
+    if (!blob) return E_INVALIDARG;
+    *blob = nullptr;
+    return Guard([&] {
+        std::vector<uint8_t> bytes;
+        if (const HRESULT hr = Save(bytes); FAILED(hr)) return hr;
+        *blob = new Blob(std::move(bytes));
+        return S_OK;
+    });
 }
 
 // ---- CommandSignature ----

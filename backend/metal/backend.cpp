@@ -486,6 +486,7 @@ iv_status Choose(uint32_t function, void* params) {
     case IV_HEAP_CREATE: return With<iv_heap_create_params>(params, CreateHeap);
     case IV_TEXTURE_SIZE: return With<iv_texture_size_params>(params, TextureSize);
     case IV_SET_RESIDENT: return With<iv_set_resident_params>(params, SetResident);
+    case IV_PIPELINE_SAVE: return With<iv_pipeline_save_params>(params, SavePipeline);
     default: return IV_ERROR_INVALID;
     }
 }

@@ -6,6 +6,7 @@
 #include <cstring>
 #include <functional>
 #include <string>
+#include <utility>
 
 #include <metal_irconverter_runtime/metal_irconverter_runtime.h>
 
@@ -128,6 +129,46 @@ iv_status Fail(Params& params, iv_status status, const std::string& why) {
     strlcpy(params.message, why.c_str(), sizeof params.message);
     return status;
 }
+
+// Converts the shaders of one pipeline, or finds them: in what the program has saved, or in the device's memory.
+class Shaders {
+public:
+    Shaders(Device& device, std::span<const uint8_t> root_signature) : device_(device), root_(root_signature) {}
+
+    iv_status Load(std::span<const uint8_t> saved, std::string& problem) {
+        if (saved.empty()) return IV_OK;
+        std::vector<ShaderCache::Entry> loaded;
+        switch (ShaderCache::Load(saved, loaded)) {
+        case ShaderCache::Loaded::kGood: break;
+        case ShaderCache::Loaded::kDamaged: problem = "the saved pipeline is damaged"; return IV_ERROR_INVALID;
+        case ShaderCache::Loaded::kOutdated: problem = "the saved pipeline comes from another version"; return IV_ERROR_OUTDATED;
+        }
+        for (auto& entry : loaded) saved_.push_back(device_.shaders.Add(entry.key, std::move(entry.shader)));
+        return IV_OK;
+    }
+    // Returns nullptr when it fails.
+    ShaderCache::Shared Get(std::span<const uint8_t> bytecode, ShaderStage stage, std::string& problem) {
+        const auto key = ShaderCache::KeyOf(bytecode, stage, root_);
+        // The program gave something that was saved for other shaders. Direct3D calls that a mistake.
+        if (!saved_.empty() && std::none_of(saved_.begin(), saved_.end(), [&](const auto& entry) { return key && entry->key == *key; })) {
+            problem = "the saved pipeline has other shaders";
+            return nullptr;
+        }
+        if (key)
+            if (auto known = device_.shaders.Find(*key)) return known;
+        MetalShader shader = ConvertShader(bytecode, stage, root_);
+        if (!shader || !key) {  // without a key, something is damaged, and the converter said so
+            problem = shader.error;
+            return nullptr;
+        }
+        return device_.shaders.Add(*key, std::move(shader));
+    }
+
+private:
+    Device& device_;
+    std::span<const uint8_t> root_;
+    std::vector<ShaderCache::Shared> saved_;
+};
 std::string Describe(const NS::Error* error) { return std::string("Metal: ") + (error ? error->localizedDescription()->utf8String() : "?"); }
 
 }  // namespace
@@ -135,14 +176,19 @@ std::string Describe(const NS::Error* error) { return std::string("Metal: ") + (
 iv_status CreateComputePipeline(iv_compute_pipeline_create_params& params) {
     auto* device = Get<Device>(params.device);
     if (!device) return IV_ERROR_INVALID;
-    MetalShader shader;
-    Convert([&] { shader = ConvertShader(Bytes(params.shader, params.shader_size), ShaderStage::kCompute, Bytes(params.root_signature, params.root_signature_size)); });
-    if (!shader) return Fail(params, IV_ERROR_UNSUPPORTED, "compute shader: " + shader.error);
-    std::string problem = "a converted shader has no function";
+    Shaders shaders(*device, Bytes(params.root_signature, params.root_signature_size));
+    std::string problem;
+    if (const iv_status status = shaders.Load(Bytes(params.saved, params.saved_size), problem); status != IV_OK) return Fail(params, status, problem);
+    ShaderCache::Shared converted;
+    Convert([&] { converted = shaders.Get(Bytes(params.shader, params.shader_size), ShaderStage::kCompute, problem); });
+    if (!converted) return Fail(params, params.saved_size ? IV_ERROR_INVALID : IV_ERROR_UNSUPPORTED, "compute shader: " + problem);
+    const MetalShader& shader = converted->shader;
+    problem = "a converted shader has no function";
     const auto function = LoadFunction(device->metal.get(), shader, problem);
     if (!function) return Fail(params, IV_ERROR_FAILED, problem);
 
     auto pipeline = std::make_unique<ComputePipeline>();
+    pipeline->shader = converted;
     pipeline->group = MTL::Size(shader.group[0], shader.group[1], shader.group[2]);
     const auto descriptor = Own(MTL::ComputePipelineDescriptor::alloc()->init());
     descriptor->setComputeFunction(function.get());
@@ -176,19 +222,26 @@ iv_status CreatePipeline(iv_pipeline_create_params& params) {
     pipeline->front = params.front_counter_clockwise ? MTL::WindingCounterClockwise : MTL::WindingClockwise;
     pipeline->depth_clip = params.depth_clip ? MTL::DepthClipModeClip : MTL::DepthClipModeClamp;
 
-    const auto root_signature = Bytes(params.root_signature, params.root_signature_size);
-    MetalShader vertex, pixel;
+    Shaders shaders(*device, Bytes(params.root_signature, params.root_signature_size));
+    std::string problem;
+    if (const iv_status status = shaders.Load(Bytes(params.saved, params.saved_size), problem); status != IV_OK) return fail(status, problem);
+    ShaderCache::Shared converted, converted_pixel;
     Convert([&] {
-        vertex = ConvertShader(Bytes(params.vertex_shader, params.vertex_shader_size), ShaderStage::kVertex, root_signature);
-        if (vertex && params.pixel_shader) pixel = ConvertShader(Bytes(params.pixel_shader, params.pixel_shader_size), ShaderStage::kPixel, root_signature);
+        converted = shaders.Get(Bytes(params.vertex_shader, params.vertex_shader_size), ShaderStage::kVertex, problem);
+        if (converted && params.pixel_shader) converted_pixel = shaders.Get(Bytes(params.pixel_shader, params.pixel_shader_size), ShaderStage::kPixel, problem);
     });
-    if (!vertex) return fail(IV_ERROR_UNSUPPORTED, "vertex shader: " + vertex.error);
-    if (!pixel) return fail(IV_ERROR_UNSUPPORTED, "pixel shader: " + pixel.error);
+    const iv_status refused = params.saved_size ? IV_ERROR_INVALID : IV_ERROR_UNSUPPORTED;
+    if (!converted) return fail(refused, "vertex shader: " + problem);
+    if (!converted_pixel && params.pixel_shader) return fail(refused, "pixel shader: " + problem);
+    const MetalShader& vertex = converted->shader;
     pipeline->needs_draw_params = vertex.needs_draw_params;
+    pipeline->shaders[0] = converted;
+    pipeline->shaders[1] = converted_pixel;
+    pipeline->has_pixel_shader = params.pixel_shader != 0;
 
-    std::string problem = "a converted shader has no function";
+    problem = "a converted shader has no function";
     const auto vertex_function = LoadFunction(device->metal.get(), vertex, problem);
-    const auto pixel_function = params.pixel_shader ? LoadFunction(device->metal.get(), pixel, problem) : NS::SharedPtr<MTL::Function>();
+    const auto pixel_function = params.pixel_shader ? LoadFunction(device->metal.get(), converted_pixel->shader, problem) : NS::SharedPtr<MTL::Function>();
     if (!vertex_function || (params.pixel_shader && !pixel_function)) return fail(IV_ERROR_FAILED, problem);
 
     const auto descriptor = Own(MTL::RenderPipelineDescriptor::alloc()->init());
@@ -243,6 +296,26 @@ iv_status CreatePipeline(iv_pipeline_create_params& params) {
     pipeline->vertex_arguments = ReadsArguments(reflection->vertexBindings());
     pipeline->pixel_arguments = params.pixel_shader && ReadsArguments(reflection->fragmentBindings());
     params.pipeline = ToHandle(pipeline.release());
+    return IV_OK;
+}
+
+iv_status SavePipeline(iv_pipeline_save_params& params) {
+    const auto* pipeline = Get<Pipeline>(params.pipeline);
+    const auto* compute = Get<ComputePipeline>(params.pipeline);
+    if (!pipeline && !compute) return IV_ERROR_INVALID;
+    std::vector<ShaderCache::Shared> shaders;
+    if (compute) {
+        shaders.push_back(compute->shader.lock());
+    } else {
+        shaders.push_back(pipeline->shaders[0].lock());
+        if (pipeline->has_pixel_shader) shaders.push_back(pipeline->shaders[1].lock());
+    }
+    if (std::find(shaders.begin(), shaders.end(), nullptr) != shaders.end()) return IV_ERROR_UNSUPPORTED;  // forgotten
+    const std::vector<uint8_t> saved = ShaderCache::Save(shaders);
+    const uint64_t room = std::exchange(params.size, saved.size());
+    if (!params.memory) return IV_OK;
+    if (room < saved.size()) return IV_ERROR_INVALID;
+    memcpy(reinterpret_cast<void*>(params.memory), saved.data(), saved.size());
     return IV_OK;
 }
 

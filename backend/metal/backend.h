@@ -12,6 +12,7 @@
 #include <QuartzCore/QuartzCore.hpp>
 
 #include "bridge.h"
+#include "shader_cache.h"
 
 namespace ironveil::metal {
 
@@ -80,6 +81,8 @@ struct Device final : Object {
     // when it changes meanwhile. So that needs the lock, too. The set keeps what was removed alive until it is updated.
     std::mutex resident_mutex;
     bool resident_changed = false;
+
+    ShaderCache shaders;
 
     std::mutex samplers_mutex;  // protects the samplers
     std::map<std::vector<uint32_t>, NS::SharedPtr<MTL::SamplerState>> samplers;
@@ -162,6 +165,8 @@ struct Pipeline final : Object {
     NS::SharedPtr<MTL::DepthStencilState> depth;
     bool vertex_arguments = false, pixel_arguments = false;   // whether each shader reads root arguments
     uint32_t vertex_slots = 0;                                // one bit for each vertex buffer it reads
+    std::weak_ptr<const ShaderCache::Entry> shaders[2];       // as long as the device remembers them
+    bool has_pixel_shader = false;
 };
 
 struct ComputePipeline final : Object {
@@ -170,6 +175,7 @@ struct ComputePipeline final : Object {
     NS::SharedPtr<MTL::ComputePipelineState> metal;
     MTL::Size group;         // threads
     bool arguments = false;  // whether the shader reads root arguments
+    std::weak_ptr<const ShaderCache::Entry> shader;
 };
 
 // The answers lie in a buffer, 8 bytes for each. See queries.cpp.
@@ -218,6 +224,7 @@ void Watch(Device& device, MTL::CommandBuffer* commands);
 
 iv_status CreatePipeline(iv_pipeline_create_params& params);
 iv_status CreateComputePipeline(iv_compute_pipeline_create_params& params);
+iv_status SavePipeline(iv_pipeline_save_params& params);
 iv_status CreateQueryHeap(iv_query_heap_create_params& params);
 iv_status EncodeLists(const iv_queue_submit_params& params, Device& device, MTL::CommandBuffer* commands, MTL::Fence* order);
 iv_status CreateSwapChain(iv_swapchain_create_params& params);

@@ -15,6 +15,7 @@ inline HRESULT ToHresult(iv_status status) {
     case IV_ERROR_OUT_OF_MEMORY: return E_OUTOFMEMORY;
     case IV_ERROR_DEVICE_LOST: return DXGI_ERROR_DEVICE_REMOVED;
     case IV_ERROR_NOT_VISIBLE: return DXGI_STATUS_OCCLUDED;
+    case IV_ERROR_OUTDATED: return D3D12_ERROR_DRIVER_VERSION_MISMATCH;
     default: return E_FAIL;
     }
 }

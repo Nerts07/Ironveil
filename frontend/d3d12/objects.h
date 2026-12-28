@@ -1,7 +1,9 @@
 // The small objects of Direct3D 12. Unless a comment says otherwise, they never change after they are made, so any
 // thread may use them.
 #pragma once
+#include <array>
 #include <deque>
+#include <span>
 #include <vector>
 
 #include "device.h"
@@ -126,21 +128,36 @@ private:
 // Shaders and settings for drawing, or a compute shader, compiled for the GPU.
 class PipelineState final : public DeviceChild<ID3D12PipelineState, ID3D12Pageable> {
 public:
-    static HRESULT Create(Device& device, const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc, PipelineState** result);
-    static HRESULT CreateCompute(Device& device, const D3D12_COMPUTE_PIPELINE_STATE_DESC& desc, PipelineState** result);
+    struct Uses { bool compute = false, target = false, depth = false; };
+    using Digest = std::array<uint8_t, 16>;  // a checksum of everything that makes a pipeline what it is
+    // A description that was checked and translated for the backend. It points into the program's memory.
+    struct Plan {
+        iv_pipeline_create_params drawing = {};
+        iv_compute_pipeline_create_params computing = {};
+        std::vector<iv_input_element> inputs;
+        RootSignature* root = nullptr;
+        Uses uses;
+        Digest digest = {};
+    };
+    static HRESULT Check(const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc, Plan& plan);
+    static HRESULT Check(const D3D12_COMPUTE_PIPELINE_STATE_DESC& desc, Plan& plan);
+    static HRESULT Make(Device& device, Plan& plan, std::span<const uint8_t> saved, PipelineState** result);  // `saved` may be empty
+
     iv_object Handle() const { return handle_.Get(); }
     const RootSignature& Root() const { return *root_.Get(); }
-    struct Uses { bool compute = false, target = false, depth = false; };
+    const Digest& Description() const { return digest_; }
+    HRESULT Save(std::vector<uint8_t>& bytes) const;  // the converted shaders, for a file
     bool IsCompute() const { return uses_.compute; }
     bool UsesTarget() const { return uses_.target; }
     bool UsesDepth() const { return uses_.depth; }
-    HRESULT STDMETHODCALLTYPE GetCachedBlob(ID3DBlob**) override { return NotImplemented("ID3D12PipelineState::GetCachedBlob"); }
+    HRESULT STDMETHODCALLTYPE GetCachedBlob(ID3DBlob** blob) override;
 
 private:
-    PipelineState(Device& device, BridgeObject handle, RootSignature* root, Uses uses) : DeviceChild(device), handle_(std::move(handle)), root_(root), uses_(uses) {}
+    PipelineState(Device& device, BridgeObject handle, const Plan& plan) : DeviceChild(device), handle_(std::move(handle)), root_(plan.root), uses_(plan.uses), digest_(plan.digest) {}
     BridgeObject handle_;
     ComPtr<RootSignature> root_;
     Uses uses_;
+    Digest digest_;
 };
 
 // Describes commands that lie in a buffer: which arguments each one changes, and what it does then.

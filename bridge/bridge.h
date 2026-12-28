@@ -32,7 +32,9 @@ enum {
     IV_ERROR_UNSUPPORTED = -3,   /* valid, but the backend cannot do it yet */
     IV_ERROR_OUT_OF_MEMORY = -4,
     IV_ERROR_DEVICE_LOST = -5,   /* the GPU failed. Nothing works any more on this device */
-    IV_ERROR_NOT_VISIBLE = -6    /* the window shows nothing now, so there was no picture to present to */
+    IV_ERROR_NOT_VISIBLE = -6,   /* the window shows nothing now, so there was no picture to present to */
+    IV_ERROR_OUTDATED = -7,      /* saved data comes from another version of this engine */
+    IV_ERROR_LAST = IV_ERROR_OUTDATED  /* always the last one above. Anything beyond means that the backend crashed in Wine */
 };
 
 enum iv_function {
@@ -63,6 +65,7 @@ enum iv_function {
     IV_HEAP_CREATE,
     IV_TEXTURE_SIZE,
     IV_SET_RESIDENT,
+    IV_PIPELINE_SAVE,
     IV_FUNCTION_COUNT
 };
 
@@ -254,6 +257,8 @@ typedef struct {
     uint32_t depth_compare;     /* a D3D12_COMPARISON_FUNC number */
     uint32_t input_count;
     iv_address inputs;          /* iv_input_element[input_count] */
+    iv_address saved;           /* 0, or what IV_PIPELINE_SAVE gave for the same shaders. Then this is faster */
+    uint64_t saved_size;
     iv_object pipeline;         /* out */
     char message[256];          /* out: why it failed */
 } iv_pipeline_create_params;
@@ -264,9 +269,19 @@ typedef struct {
     uint64_t shader_size;
     iv_address root_signature;
     uint64_t root_signature_size;
+    iv_address saved;           /* as for drawing */
+    uint64_t saved_size;
     iv_object pipeline;         /* out */
     char message[256];          /* out: why it failed */
 } iv_compute_pipeline_create_params;
+
+/* The converted shaders of a pipeline of either kind, so that the program can keep them in a file. This works for a while
+ * after the pipeline was made, and fails with IV_ERROR_UNSUPPORTED later. */
+typedef struct {
+    iv_object pipeline;
+    iv_address memory;          /* where to write it, or 0 to ask only for the size */
+    uint64_t size;              /* in: of the memory. out: of the data */
+} iv_pipeline_save_params;
 
 /* ---- Queries: questions to the GPU, whose answers are 64-bit numbers ---- */
 
@@ -488,7 +503,7 @@ typedef struct {
 
 /* A changed size means that Windows and macOS would read different things. */
 static_assert(sizeof(iv_device_create_params) == 88 && sizeof(iv_buffer_create_params) == 64);
-static_assert(sizeof(iv_texture_create_params) == 56 && sizeof(iv_pipeline_create_params) == 400);
+static_assert(sizeof(iv_texture_create_params) == 56 && sizeof(iv_pipeline_create_params) == 416);
 static_assert(sizeof(iv_descriptor) == 24 && sizeof(iv_texture_view_create_params) == 40 && sizeof(iv_sampler_create_params) == 80);
 static_assert(sizeof(iv_root_signature_layout_params) == 544 && sizeof(iv_input_element) == 72);
 static_assert(sizeof(iv_cmd_set_root_arguments) == 528 && sizeof(iv_cmd_draw_indexed) == 32 && sizeof(iv_cmd_set_index_buffer) == 32);
@@ -496,7 +511,7 @@ static_assert(sizeof(iv_queue_signal_params) == 24 && sizeof(iv_swapchain_create
 static_assert(sizeof(iv_swapchain_present_params) == 24 && sizeof(iv_queue_submit_params) == 24);
 static_assert(sizeof(iv_cmd_clear_target) == 32 && sizeof(iv_cmd_set_viewport) == 32 && sizeof(iv_cmd_draw) == 24);
 static_assert(sizeof(iv_cmd_copy_texture_to_buffer) == 56);
-static_assert(sizeof(iv_buffer_view_create_params) == 72 && sizeof(iv_compute_pipeline_create_params) == 304);
+static_assert(sizeof(iv_buffer_view_create_params) == 72 && sizeof(iv_compute_pipeline_create_params) == 320 && sizeof(iv_pipeline_save_params) == 24);
 static_assert(sizeof(iv_query_heap_create_params) == 24 && sizeof(iv_device_clock_params) == 24);
 static_assert(sizeof(iv_cmd_execute_indirect) == 832 && sizeof(iv_cmd_clear_writable) == 64 && sizeof(iv_cmd_dispatch) == 24);
 static_assert(sizeof(iv_cmd_begin_query) == 24 && sizeof(iv_cmd_resolve_queries) == 48);
