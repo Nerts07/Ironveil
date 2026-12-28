@@ -73,3 +73,6 @@ HRESULT WINAPI CaptureCreateFactory(UINT flags, REFIID riid, void** factory);
 BOOL WINAPI CaptureClock(LARGE_INTEGER* now);
 #define CreateDXGIFactory2 CaptureCreateFactory
 #define QueryPerformanceCounter CaptureClock
+int WINAPI CaptureMessageBox(HWND owner, LPCWSTR text, LPCWSTR title, UINT type);
+#undef MessageBox
+#define MessageBox CaptureMessageBox

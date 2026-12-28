@@ -259,3 +259,13 @@ BOOL WINAPI CaptureClock(LARGE_INTEGER* now) {
     now->QuadPart = start + static_cast<LONGLONG>(picture) * second.QuadPart / 60;
     return TRUE;
 }
+
+// Nobody is there to press OK, so the message goes into the log.
+int WINAPI CaptureMessageBox(HWND owner, LPCWSTR text, LPCWSTR title, UINT type) {
+    if (out.empty()) return MessageBoxW(owner, text, title, type);
+    std::wstring line = text;
+    for (wchar_t& c : line)
+        if (c == L'\n') c = L' ';
+    Say("MESSAGE %ls\n", line.c_str());
+    return IDOK;
+}

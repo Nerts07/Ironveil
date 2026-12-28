@@ -14,7 +14,13 @@ while [[ "${1:-}" == *=* ]]; do settings+=("$1"); shift; done
 bin=build/samples/bin
 out=build/samples/out/$engine
 [ -d "$bin" ] || { echo "run scripts/build-samples.sh first" >&2; exit 2; }
-if [ $# -gt 0 ]; then names=("$@"); else names=(); for exe in "$bin"/*/*.exe; do names+=("$(basename "$exe" .exe)"); done; fi
+if [ $# -gt 0 ]; then names=("$@"); else
+  names=()
+  for exe in "$bin"/*/*.exe; do
+    # Mullion fills 5 GB with this one, and nothing is compared with its pictures, see judge.
+    [ "$engine/$(basename "$exe" .exe)" = mullion/D3D12Residency ] || names+=("$(basename "$exe" .exe)")
+  done
+fi
 
 # Pictures to save, and keys that show the other modes of a sample: "20:0x31" presses the 1 before picture 20.
 modes() { # <sample>
@@ -24,7 +30,9 @@ modes() { # <sample>
   D3D12ExecuteIndirect) echo "3,60,120 30:0x20,90:0x20" ;;                        # without and with culling
   D3D12SmallResources) echo "3,60,120 30:0x20,90:0x20" ;;                         # committed and placed textures
   D3D12SM6WaveIntrinsics) echo "5,15,25,35,45,55,65,75,85 10:0x32,20:0x33,30:0x34,40:0x35,50:0x36,60:0x37,70:0x38,80:0x39" ;;  # nine ways
-  D3D12PipelineStateCache) echo "3,35,85,150 20:0x43,40:0x4d,60:0x43,90:0x31,95:0x32" ;;  # a new library, then single cached pipelines, then fewer effects
+  # Clears its library twice, the second time after a change to single cached pipelines. A new effect sleeps for half a
+  # second before it is shown, so the pictures are far from that moment. Then it switches two effects off.
+  D3D12PipelineStateCache) echo "3,30,140,160,280,300 20:0x43,145:0x4d,150:0x43,285:0x31,290:0x32" ;;
   D3D12nBodyGravity) echo "20,40,60 -" ;;                                         # after 25, 50 and 75 steps of its simulation
   D3D12Residency) echo "3,40,80 -" ;;                                             # it goes on to 8 GB, so stop early
   *) echo "3,60,150 -" ;;
@@ -34,7 +42,8 @@ modes() { # <sample>
 judge() { # <sample> <number of the picture>. Prints what was found, and fails when the picture is wrong
   local theirs="build/samples/out/mullion/$1-$2.raw" ours="build/samples/out/engine/$1-$2.raw"
   case "$1-$2" in
-  # Mullion ends this sample early, so its textures are compared with the colours in the sample.
+  # Mullion draws another number of textures, because it does not keep to its budget, and sometimes loses the device. So
+  # every texture is compared with the colour that the sample gives it.
   D3D12Residency-*) python3 -I tests/samples/check_formula.py residency "$ours" 2>&1 ;;
   # Mullion says that it can show HDR and we do not, so the sample draws other colours with 10 bits.
   D3D12HDR-40) python3 -I tests/samples/check_formula.py hdr "$ours" "${ours/-40/-90}" 2>&1 ;;
@@ -60,6 +69,7 @@ if [ "$engine" = compare ]; then
       if [ "$line" = equal ]; then equal=$((equal + 1)); else notes+=("picture $number: $line"); fi
     done
     grep -qa '^DONE' "$log" 2>/dev/null || { word=FAIL; notes=("it did not end by itself"); }
+    line=$(grep -a '^MESSAGE' "$log" 2>/dev/null | tr -d '\r' | cut -c9-) && { word=FAIL; notes=("it says: $line"); }
     ! grep -a 'ironveil: error' "$log" 2>/dev/null | head -1 | grep . || word=FAIL
     [ $word = FAIL ] && bad=1
     printf '%-4s %-25s %s\n' "$word" "$name" "$([ $equal -gt 0 ] && echo "$equal pictures equal")"
@@ -99,7 +109,7 @@ run() { # <sample>
   local job=$!
   local late=
   while kill -0 $job 2>/dev/null; do
-    if [ $((SECONDS - started)) -ge "${SAMPLE_SECONDS:-30}" ]; then
+    if [ $((SECONDS - started)) -ge "${SAMPLE_SECONDS:-45}" ]; then
       # Ends everything in this sample's own Windows drive, and nothing else.
       for prefix in "$home"/games/*/prefix; do WINEPREFIX="$prefix" "$real"/runtimes/*/wine/bin/wineserver -k 2>/dev/null; done
       late="TIMEOUT "
@@ -112,7 +122,7 @@ run() { # <sample>
   local pictures
   pictures=$(ls "$out/$name"-*.raw 2>/dev/null | wc -l | tr -d ' ')
   printf '%-28s status %-3s %s pictures, %2ss  %s\n' "$name" "$status" "$pictures" $((SECONDS - started)) \
-    "$late$(grep -aE 'terminate called|what\(\)|CAPTURE FAILED|PRESENT FAILED|crashed' "$log" | tr -d '\r' | sort -u | tr '\n' ' ' | cut -c1-200)"
+    "$late$(grep -aE 'terminate called|what\(\)|CAPTURE FAILED|PRESENT FAILED|MESSAGE|crashed' "$log" | tr -d '\r' | sort -u | tr '\n' ' ' | cut -c1-200)"
 }
 
 for name in "${names[@]}"; do
