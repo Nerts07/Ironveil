@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 struct Options {
     double seconds = 0;   // 0 = run until the window is closed
@@ -140,7 +141,8 @@ public:
             ResizeClient(window.hwnd, 800, 600);
             resize_frame_ = frame_;
         }
-        if (options_.seconds > 0 && Elapsed() >= options_.seconds && window.open) DestroyWindow(window.hwnd);
+        // Even a very short run checks the pixels once.
+        if (options_.seconds > 0 && Elapsed() >= options_.seconds && frame_ > 5 && window.open) DestroyWindow(window.hwnd);
     }
     void Report() const {
         const double seconds = Elapsed();
@@ -181,6 +183,19 @@ inline void CheckPixels(const uint8_t* rows, size_t pitch, UINT width, UINT heig
     }
     Log("%s pixels %ux%u", ok ? "PASS" : "FAIL", width, height);
     if (!ok) ExitProcess(1);
+}
+
+// Direct3D 8 and 9 store blue first. The check wants red first.
+inline void CheckBgraPixels(const void* bits, int pitch, UINT width, UINT height) {
+    std::vector<uint8_t> pixels(size_t{width} * height * 4);
+    uint8_t* to = pixels.data();
+    for (UINT y = 0; y < height; ++y) {
+        const uint8_t* from = static_cast<const uint8_t*>(bits) + static_cast<ptrdiff_t>(y) * pitch;
+        for (UINT x = 0; x < width; ++x, from += 4, to += 4) {
+            to[0] = from[2], to[1] = from[1], to[2] = from[0], to[3] = 255;
+        }
+    }
+    CheckPixels(pixels.data(), size_t{width} * 4, width, height);
 }
 
 inline void LogModule(const wchar_t* name) {

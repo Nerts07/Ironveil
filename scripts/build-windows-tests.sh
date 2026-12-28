@@ -12,7 +12,21 @@ build() { # <processor> <source> <output> <product name> <library>
   rm "$out/$3.res"
 }
 
+old() { # <processor> <source> <output> <libraries>...
+  local processor="$1" source="$2" output="$3"
+  shift 3
+  "$processor-w64-mingw32-g++" -std=c++20 -O2 -Wall -Wextra -static -mwindows "tests/windows/$source.cpp" \
+    -o "$out/$output.exe" "$@" -lgdi32 -luuid
+}
+
 jobs=()
+# The graphics of old games, for both processors.
+for pair in x86_64: i686:_32; do
+  old "${pair%:*}" d3d9_triangle "d3d9_triangle${pair#*:}" -ld3d9 -ld3dcompiler_47 & jobs+=($!)
+  old "${pair%:*}" opengl_triangle "opengl_triangle${pair#*:}" -lopengl32 & jobs+=($!)
+  old "${pair%:*}" free_code "free_code${pair#*:}" & jobs+=($!)
+done
+old i686 d3d8_triangle d3d8_triangle_32 -ld3d8 & jobs+=($!)  # Direct3D 8 never existed for 64-bit programs
 build x86_64 d3d11_triangle d3d11_triangle "DX11 Triangle" d3d11 & jobs+=($!)
 build x86_64 d3d12_triangle d3d12_triangle "DX12 Triangle" d3d12 & jobs+=($!)
 build i686 d3d11_triangle d3d11_triangle_32 "DX11 Triangle 32-bit" d3d11 & jobs+=($!)
