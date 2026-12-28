@@ -117,16 +117,24 @@ HRESULT Device::CheckFeatureSupport(D3D12_FEATURE feature, void* data, UINT size
         auto* support = static_cast<D3D12_FEATURE_DATA_FORMAT_SUPPORT*>(data);
         if (size != sizeof *support) return E_INVALIDARG;
         const Format format = FormatOf(support->Format);
-        const bool whole_numbers = support->Format == DXGI_FORMAT_R32_UINT || support->Format == DXGI_FORMAT_R32_SINT, typeless = support->Format == DXGI_FORMAT_R32_TYPELESS || support->Format == DXGI_FORMAT_R16_TYPELESS;
+        const bool typed = !format.Can(kNoType), whole = format.Can(kTexture) && typed && !format.Can(kSmooth), depth = DepthOf(support->Format).draw == support->Format && format.size;
         UINT first = 0, second = 0;
         const auto can = [&](FormatUse use, UINT what) { if (format.Can(use)) first |= what; };
-        can(kTexture, D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_MIP | D3D12_FORMAT_SUPPORT1_SHADER_LOAD | (whole_numbers ? 0 : D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE));
-        can(kTarget, D3D12_FORMAT_SUPPORT1_RENDER_TARGET | D3D12_FORMAT_SUPPORT1_BLENDABLE | D3D12_FORMAT_SUPPORT1_DISPLAY);  // swap chains take all of these
-        can(kDepth, D3D12_FORMAT_SUPPORT1_TEXTURE2D | (typeless ? 0 : D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL));
+        can(kTexture, D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_TEXTURE3D | D3D12_FORMAT_SUPPORT1_TEXTURECUBE | D3D12_FORMAT_SUPPORT1_MIP | (format.block == 1 ? D3D12_FORMAT_SUPPORT1_TEXTURE1D : 0));
+        if (typed) can(kTexture, D3D12_FORMAT_SUPPORT1_SHADER_LOAD | (whole ? 0 : D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE));
+        if (typed) can(kTarget, D3D12_FORMAT_SUPPORT1_RENDER_TARGET | D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RENDERTARGET | D3D12_FORMAT_SUPPORT1_MULTISAMPLE_LOAD);
+        can(kBlend, D3D12_FORMAT_SUPPORT1_BLENDABLE | D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RESOLVE);
+        can(kDepth, D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_TEXTURECUBE | D3D12_FORMAT_SUPPORT1_MIP);
+        if (depth) first |= D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL | D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RENDERTARGET;
+        // The formats that shaders see a depth buffer in.
+        for (const DXGI_FORMAT made : {DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_R16_TYPELESS, DXGI_FORMAT_R24G8_TYPELESS, DXGI_FORMAT_R32G8X24_TYPELESS})
+            if (DepthOf(made).read == support->Format) first |= D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_TEXTURECUBE | D3D12_FORMAT_SUPPORT1_MIP | D3D12_FORMAT_SUPPORT1_SHADER_LOAD | D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE | D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE_COMPARISON | D3D12_FORMAT_SUPPORT1_MULTISAMPLE_LOAD;
+        for (const DXGI_FORMAT shown : {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT})
+            if (support->Format == shown) first |= D3D12_FORMAT_SUPPORT1_DISPLAY;
         can(kValues, D3D12_FORMAT_SUPPORT1_BUFFER);
         can(kVertex, D3D12_FORMAT_SUPPORT1_IA_VERTEX_BUFFER);
-        can(kWrite, D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW);
-        if (format.Can(kWrite)) second |= D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE;
+        if (typed) can(kWrite, D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW);
+        if (typed && format.Can(kWrite)) second |= D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE;
         support->Support1 = static_cast<D3D12_FORMAT_SUPPORT1>(first);
         support->Support2 = static_cast<D3D12_FORMAT_SUPPORT2>(second);
         return S_OK;
@@ -134,7 +142,9 @@ HRESULT Device::CheckFeatureSupport(D3D12_FEATURE feature, void* data, UINT size
     case D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS: {
         auto* levels = static_cast<D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS*>(data);
         if (size != sizeof *levels || !levels->SampleCount) return E_INVALIDARG;
-        levels->NumQualityLevels = levels->SampleCount == 1 && FormatOf(levels->Format).Can(kTarget) ? 1 : 0;  // no multisampling yet
+        const Format format = FormatOf(levels->Format);
+        const bool drawn = (format.Can(kTarget) && !format.Can(kNoType)) || (format.size && DepthOf(levels->Format).draw == levels->Format);
+        levels->NumQualityLevels = drawn && (levels->SampleCount == 1 || levels->SampleCount == 2 || levels->SampleCount == 4) ? 1 : 0;  // what Apple's GPUs have
         return S_OK;
     }
     case D3D12_FEATURE_D3D12_OPTIONS: {

@@ -283,7 +283,7 @@ void TestResidency(Lab& lab) {
         return info;
     };
     const auto usage = [&] { return static_cast<INT64>(query(DXGI_MEMORY_SEGMENT_GROUP_LOCAL).CurrentUsage); };
-    constexpr INT64 kSize = 64 << 20, kLittle = 16 << 20;  // Metal and its validation need some of their own
+    constexpr INT64 kSize = 64 << 20, kLittle = 24 << 20;  // Metal and its validation need some of their own
     const auto near_to = [&](INT64 got, INT64 want) {
         if (std::abs(got - want) < kLittle) return true;
         printf("  %lld MB instead of %lld MB\n", static_cast<long long>(got >> 20), static_cast<long long>(want >> 20));

@@ -1299,7 +1299,7 @@ void TestMistakes(Lab& lab, Painter& paint) {
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_POINTLIST);
         list->ExecuteIndirect(signature.Get(), 1, paint.counts.Get(), 0, nullptr, 0);
     });
-    refuse("for two render targets", E_NOTIMPL, [](auto& d) { d.NumRenderTargets = 2; d.RTVFormats[1] = d.RTVFormats[0]; });
+    refuse("for nine render targets", E_INVALIDARG, [](auto& d) { d.NumRenderTargets = 9; });
     refuse("that draws into nothing", E_NOTIMPL, [](auto& d) { d.NumRenderTargets = 0; d.DSVFormat = DXGI_FORMAT_UNKNOWN; });
 
     const auto texture = [&](const char* what, HRESULT want, const std::function<void(D3D12_RESOURCE_DESC&)>& change) {
@@ -1314,7 +1314,7 @@ void TestMistakes(Lab& lab, Painter& paint) {
     texture("that is compressed and has no whole blocks", E_INVALIDARG, [](auto& d) { d.Format = DXGI_FORMAT_BC1_UNORM; d.Width = 30; });
     texture("that is compressed and a render target", E_INVALIDARG, [](auto& d) { d.Format = DXGI_FORMAT_BC1_UNORM; d.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET; });
     texture("that is compressed and written by shaders", E_INVALIDARG, [](auto& d) { d.Format = DXGI_FORMAT_BC1_UNORM; d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS; });
-    texture("without a type and not for depth", E_NOTIMPL, [](auto& d) { d.Format = DXGI_FORMAT_R32_TYPELESS; });
+    texture("for depth, but in a format for colours", E_INVALIDARG, [](auto& d) { d.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS; d.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL; });
 
     // A border in a colour that Metal does not have. The descriptor stays empty and the log says why.
     const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};

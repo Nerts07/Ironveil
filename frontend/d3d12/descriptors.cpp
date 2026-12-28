@@ -59,6 +59,25 @@ HRESULT Device::CreateDescriptorHeap(const D3D12_DESCRIPTOR_HEAP_DESC* desc, REF
 
 // These functions have no result. When a view does not work, its descriptor stays empty and the log says why.
 
+namespace {
+
+// The part of a texture that a target view shows. A count of UINT_MAX means all layers from the first one on.
+struct TargetPart { UINT level = 0, layer = 0, layers = UINT_MAX; };
+
+const char* FillTarget(const Resource& texture, DXGI_FORMAT format, TargetPart part, TargetDescriptor& descriptor) {
+    const D3D12_RESOURCE_DESC& made = texture.Desc();
+    if (part.level >= made.MipLevels) return "a mip level that does not exist";
+    const UINT layers = made.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? std::max(UINT{made.DepthOrArraySize} >> part.level, 1u) : made.DepthOrArraySize;
+    if (part.layer >= layers) return "a layer that does not exist";
+    if (part.layers == UINT_MAX) part.layers = layers - part.layer;
+    if (!part.layers || part.layers > layers - part.layer) return "layers that do not exist";
+    descriptor.target = {texture.Handle(), static_cast<uint32_t>(format), part.level, part.layer, part.layers};
+    descriptor.samples = made.SampleDesc.Count;
+    return nullptr;
+}
+
+}  // namespace
+
 void Device::CreateRenderTargetView(ID3D12Resource* resource, const D3D12_RENDER_TARGET_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE target) {
     if (!target.ptr) return;
     auto& descriptor = *reinterpret_cast<TargetDescriptor*>(target.ptr);
@@ -67,12 +86,24 @@ void Device::CreateRenderTargetView(ID3D12Resource* resource, const D3D12_RENDER
     if (!texture) return;
     const D3D12_RESOURCE_DESC& made = texture->Desc();
     if (!(made.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)) return Log(LogLevel::kError, "CreateRenderTargetView for a resource that is not a render target");
-    if (desc && ((desc->Format != DXGI_FORMAT_UNKNOWN && desc->Format != made.Format) || desc->ViewDimension != D3D12_RTV_DIMENSION_TEXTURE2D ||
-                 desc->Texture2D.MipSlice || desc->Texture2D.PlaneSlice)) {
-        NotImplemented("CreateRenderTargetView with another format or only a part of the texture");
-        return;
+    const DXGI_FORMAT format = desc && desc->Format != DXGI_FORMAT_UNKNOWN ? desc->Format : made.Format;
+    if (!CanView(made.Format, format) || !FormatOf(format).Can(kTarget)) return Log(LogLevel::kError, "CreateRenderTargetView in a format that does not fit the texture, or without one");
+    const bool volume = made.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D, samples = made.SampleDesc.Count > 1;
+    TargetPart part;
+    bool fits = true;
+    if (desc) switch (desc->ViewDimension) {
+    case D3D12_RTV_DIMENSION_TEXTURE2D: part = {desc->Texture2D.MipSlice, 0, 1}; fits = !volume && !samples && !desc->Texture2D.PlaneSlice; break;
+    case D3D12_RTV_DIMENSION_TEXTURE2DARRAY:
+        part = {desc->Texture2DArray.MipSlice, desc->Texture2DArray.FirstArraySlice, desc->Texture2DArray.ArraySize};
+        fits = !volume && !samples && !desc->Texture2DArray.PlaneSlice;
+        break;
+    case D3D12_RTV_DIMENSION_TEXTURE2DMS: part = {0, 0, 1}; fits = samples; break;
+    case D3D12_RTV_DIMENSION_TEXTURE2DMSARRAY: part = {0, desc->Texture2DMSArray.FirstArraySlice, desc->Texture2DMSArray.ArraySize}; fits = samples; break;
+    case D3D12_RTV_DIMENSION_TEXTURE3D: part = {desc->Texture3D.MipSlice, desc->Texture3D.FirstWSlice, desc->Texture3D.WSize}; fits = volume; break;
+    default: fits = false;
     }
-    descriptor = {texture->Handle(), made.Format, 0};
+    const char* problem = fits ? FillTarget(*texture, format, part, descriptor) : "another kind of texture than this one";
+    if (problem) Log(LogLevel::kError, "CreateRenderTargetView with %s", problem);
 }
 
 void Device::CreateDepthStencilView(ID3D12Resource* resource, const D3D12_DEPTH_STENCIL_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE target) {
@@ -86,12 +117,25 @@ void Device::CreateDepthStencilView(ID3D12Resource* resource, const D3D12_DEPTH_
     const DXGI_FORMAT wish = desc ? desc->Format : DXGI_FORMAT_UNKNOWN;
     const DepthFormat depth = DepthOf(made.Format);
     if (depth.read != DXGI_FORMAT_UNKNOWN && wish == DXGI_FORMAT_UNKNOWN) return Log(LogLevel::kError, "CreateDepthStencilView without a format for a texture that has none");
-    if (desc && ((wish != DXGI_FORMAT_UNKNOWN && wish != depth.draw) || desc->ViewDimension != D3D12_DSV_DIMENSION_TEXTURE2D ||
-                 desc->Texture2D.MipSlice || desc->Flags != D3D12_DSV_FLAG_NONE)) {
-        NotImplemented("CreateDepthStencilView with another format, read-only or for only a part of the texture");
-        return;
+    if (wish != DXGI_FORMAT_UNKNOWN && wish != depth.draw) return Log(LogLevel::kError, "CreateDepthStencilView in a format that does not fit the texture");
+    const bool samples = made.SampleDesc.Count > 1;
+    TargetPart part;
+    bool fits = true;
+    if (desc) {
+        if (desc->Flags != D3D12_DSV_FLAG_NONE) {  // shaders may read it at the same time, which Metal does not promise
+            NotImplemented("CreateDepthStencilView that is read-only");
+            return;
+        }
+        switch (desc->ViewDimension) {
+        case D3D12_DSV_DIMENSION_TEXTURE2D: part = {desc->Texture2D.MipSlice, 0, 1}; fits = !samples; break;
+        case D3D12_DSV_DIMENSION_TEXTURE2DARRAY: part = {desc->Texture2DArray.MipSlice, desc->Texture2DArray.FirstArraySlice, desc->Texture2DArray.ArraySize}; fits = !samples; break;
+        case D3D12_DSV_DIMENSION_TEXTURE2DMS: part = {0, 0, 1}; fits = samples; break;
+        case D3D12_DSV_DIMENSION_TEXTURE2DMSARRAY: part = {0, desc->Texture2DMSArray.FirstArraySlice, desc->Texture2DMSArray.ArraySize}; fits = samples; break;
+        default: fits = false;
+        }
     }
-    descriptor = {texture->Handle(), depth.draw, 0};
+    const char* problem = fits ? FillTarget(*texture, depth.draw, part, descriptor) : "another kind of texture than this one";
+    if (problem) Log(LogLevel::kError, "CreateDepthStencilView with %s", problem);
 }
 
 void Device::CreateConstantBufferView(const D3D12_CONSTANT_BUFFER_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE target) {
@@ -180,7 +224,6 @@ void Device::CreateShaderResourceView(ID3D12Resource* resource, const D3D12_SHAD
     auto* made_from = static_cast<Resource*>(resource);
     if (!made_from) {  // Direct3D allows an empty view, which reads zeros. That is what an empty descriptor does
         if (!desc) Log(LogLevel::kError, "CreateShaderResourceView without a resource and a description");
-        else if (desc->ViewDimension != D3D12_SRV_DIMENSION_BUFFER && desc->ViewDimension != D3D12_SRV_DIMENSION_TEXTURE2D) NotImplemented("an empty view that is not of a buffer or a texture with two dimensions");
         return;
     }
     const D3D12_RESOURCE_DESC& made = made_from->Desc();
@@ -196,25 +239,56 @@ void Device::CreateShaderResourceView(ID3D12Resource* resource, const D3D12_SHAD
         return;
     }
     // Shaders read a depth buffer as ordinary numbers. Direct3D allows that only when it was made without a type.
-    const bool depth = DepthOf(made.Format).read != DXGI_FORMAT_UNKNOWN;
-    if (made.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE || (!depth && !FormatOf(made.Format).Can(kTexture))) return Log(LogLevel::kError, "CreateShaderResourceView for a depth buffer that shaders cannot read");
-    if (depth && (!desc || desc->Format == DXGI_FORMAT_UNKNOWN)) return Log(LogLevel::kError, "CreateShaderResourceView without a format for a texture that has none");
-    const DXGI_FORMAT format = depth ? DepthOf(made.Format).read : made.Format;
+    const bool is_depth = made.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, volume = made.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D, line = made.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE1D;
+    const bool samples = made.SampleDesc.Count > 1, flat = !line && !volume && !samples;
+    const DepthFormat depth = DepthOf(made.Format);
+    if (made.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE || (is_depth && depth.read == DXGI_FORMAT_UNKNOWN)) return Log(LogLevel::kError, "CreateShaderResourceView for a depth buffer that shaders cannot read");
+    const DXGI_FORMAT format = desc && desc->Format != DXGI_FORMAT_UNKNOWN ? desc->Format : made.Format;
+    const bool stencil = is_depth && depth.has_stencil && format == depth.stencil;
+    if (is_depth ? format != depth.read && !stencil : !CanView(made.Format, format)) return Log(LogLevel::kError, "CreateShaderResourceView in a format that does not fit the texture, or without one");
     iv_texture_view_create_params params = {};
     params.texture = made_from->Handle();
+    params.format = static_cast<uint32_t>(is_depth && !stencil ? depth.draw : format);  // the backend knows a depth by the format that draws it
+    params.mapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     params.levels = made.MipLevels;
+    params.layers = volume ? 1 : made.DepthOrArraySize;
+    const bool several = params.layers > 1;
+    params.kind = line ? (several ? IV_TEXTURE_1D_ARRAY : IV_TEXTURE_1D) : volume ? IV_TEXTURE_3D : samples ? (several ? IV_TEXTURE_2D_SAMPLES_ARRAY : IV_TEXTURE_2D_SAMPLES) : several ? IV_TEXTURE_2D_ARRAY : IV_TEXTURE_2D;
     if (desc) {
-        const auto& part = desc->Texture2D;
-        if (desc->ViewDimension != D3D12_SRV_DIMENSION_TEXTURE2D || (desc->Format != DXGI_FORMAT_UNKNOWN && desc->Format != format) ||
-            desc->Shader4ComponentMapping != D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING || part.PlaneSlice || part.ResourceMinLODClamp != 0) {
-            NotImplemented("CreateShaderResourceView with another format, dimension, order of colours or smallest level");
-            return;
+        params.mapping = desc->Shader4ComponentMapping & 0xfff;
+        for (UINT i = 0; i < 4; ++i)
+            if ((desc->Shader4ComponentMapping >> i * 3 & 7) > D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1) return Log(LogLevel::kError, "CreateShaderResourceView with an unknown order of colours");
+        params.mapping |= 0x1000;  // the bit that Direct3D sets in every mapping
+        bool fits = false;
+        UINT plane = stencil ? 1 : 0;
+        const auto take = [&](bool possible, uint32_t kind, UINT first_level, UINT levels, UINT first_layer, UINT layers, float smallest) {
+            fits = possible && first_level < made.MipLevels;
+            params.kind = kind;
+            params.first_level = first_level;
+            params.levels = levels == UINT_MAX && fits ? made.MipLevels - first_level : levels;
+            params.first_layer = first_layer;
+            const UINT all = volume ? 1 : made.DepthOrArraySize;
+            params.layers = layers == UINT_MAX && first_layer < all ? all - first_layer : layers;
+            params.smallest_level = smallest;
+        };
+        switch (desc->ViewDimension) {
+        case D3D12_SRV_DIMENSION_TEXTURE1D: { const auto& p = desc->Texture1D; take(line, IV_TEXTURE_1D, p.MostDetailedMip, p.MipLevels, 0, 1, p.ResourceMinLODClamp); break; }
+        case D3D12_SRV_DIMENSION_TEXTURE1DARRAY: { const auto& p = desc->Texture1DArray; take(line, IV_TEXTURE_1D_ARRAY, p.MostDetailedMip, p.MipLevels, p.FirstArraySlice, p.ArraySize, p.ResourceMinLODClamp); break; }
+        case D3D12_SRV_DIMENSION_TEXTURE2D: { const auto& p = desc->Texture2D; plane = p.PlaneSlice; take(flat, IV_TEXTURE_2D, p.MostDetailedMip, p.MipLevels, 0, 1, p.ResourceMinLODClamp); break; }
+        case D3D12_SRV_DIMENSION_TEXTURE2DARRAY: { const auto& p = desc->Texture2DArray; plane = p.PlaneSlice; take(flat, IV_TEXTURE_2D_ARRAY, p.MostDetailedMip, p.MipLevels, p.FirstArraySlice, p.ArraySize, p.ResourceMinLODClamp); break; }
+        case D3D12_SRV_DIMENSION_TEXTURE2DMS: take(samples, IV_TEXTURE_2D_SAMPLES, 0, 1, 0, 1, 0); break;
+        case D3D12_SRV_DIMENSION_TEXTURE2DMSARRAY: { const auto& p = desc->Texture2DMSArray; take(samples, IV_TEXTURE_2D_SAMPLES_ARRAY, 0, 1, p.FirstArraySlice, p.ArraySize, 0); break; }
+        case D3D12_SRV_DIMENSION_TEXTURE3D: { const auto& p = desc->Texture3D; take(volume, IV_TEXTURE_3D, p.MostDetailedMip, p.MipLevels, 0, 1, p.ResourceMinLODClamp); break; }
+        case D3D12_SRV_DIMENSION_TEXTURECUBE: { const auto& p = desc->TextureCube; take(flat, IV_TEXTURE_CUBE, p.MostDetailedMip, p.MipLevels, 0, 6, p.ResourceMinLODClamp); break; }
+        case D3D12_SRV_DIMENSION_TEXTURECUBEARRAY: { const auto& p = desc->TextureCubeArray; take(flat, IV_TEXTURE_CUBE_ARRAY, p.MostDetailedMip, p.MipLevels, p.First2DArrayFace, p.NumCubes * 6, p.ResourceMinLODClamp); break; }
+        default: break;
         }
-        if (part.MostDetailedMip >= made.MipLevels) return Log(LogLevel::kError, "CreateShaderResourceView for a mip level that does not exist");
-        params.first_level = part.MostDetailedMip;
-        params.levels = part.MipLevels == UINT_MAX ? made.MipLevels - part.MostDetailedMip : part.MipLevels;
+        if (!fits) return Log(LogLevel::kError, "CreateShaderResourceView for another kind of texture than this one, or a mip level that does not exist");
+        if (plane != (stencil ? 1u : 0u)) return Log(LogLevel::kError, "CreateShaderResourceView with a plane that does not fit its format");
+        // Direct3D counts this from the largest level of the texture, and Metal from that of the view.
+        params.smallest_level = std::max(params.smallest_level - static_cast<float>(params.first_level), 0.0f);
     }
-    if (iv_call(IV_TEXTURE_VIEW_CREATE, &params) != IV_OK) return Log(LogLevel::kError, "CreateShaderResourceView with wrong mip levels");
+    if (iv_call(IV_TEXTURE_VIEW_CREATE, &params) != IV_OK) return Log(LogLevel::kError, "CreateShaderResourceView with wrong mip levels or layers");
     descriptor = params.descriptor;
 }
 
@@ -225,7 +299,6 @@ void Device::CreateUnorderedAccessView(ID3D12Resource* resource, ID3D12Resource*
     auto* made_from = static_cast<Resource*>(resource);
     if (!made_from) {
         if (!desc) Log(LogLevel::kError, "CreateUnorderedAccessView without a resource and a description");
-        else if (desc->ViewDimension != D3D12_UAV_DIMENSION_BUFFER && desc->ViewDimension != D3D12_UAV_DIMENSION_TEXTURE2D) NotImplemented("an empty view that is not of a buffer or a texture with two dimensions");
         return;
     }
     const D3D12_RESOURCE_DESC& made = made_from->Desc();
@@ -240,24 +313,56 @@ void Device::CreateUnorderedAccessView(ID3D12Resource* resource, ID3D12Resource*
     if (!(made.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) || counter) return Log(LogLevel::kError, "CreateUnorderedAccessView for a texture that was not made for it, or with a counter");
     iv_texture_view_create_params params = {};
     params.texture = made_from->Handle();
+    const DXGI_FORMAT format = desc && desc->Format != DXGI_FORMAT_UNKNOWN ? desc->Format : made.Format;
+    if (!CanView(made.Format, format) || !FormatOf(format).Can(kWrite)) return Log(LogLevel::kError, "CreateUnorderedAccessView in a format that does not fit the texture, or without one");
+    const bool volume = made.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D, line = made.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE1D;
+    params.format = static_cast<uint32_t>(format);
+    params.mapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    params.writable = 1;
     params.levels = 1;  // shaders write one level at a time
+    params.layers = volume ? 1 : made.DepthOrArraySize;
+    params.kind = line ? (params.layers > 1 ? IV_TEXTURE_1D_ARRAY : IV_TEXTURE_1D) : volume ? IV_TEXTURE_3D : params.layers > 1 ? IV_TEXTURE_2D_ARRAY : IV_TEXTURE_2D;
     if (desc) {
-        if (desc->ViewDimension != D3D12_UAV_DIMENSION_TEXTURE2D || (desc->Format != DXGI_FORMAT_UNKNOWN && desc->Format != made.Format) || desc->Texture2D.PlaneSlice) {
-            NotImplemented("CreateUnorderedAccessView with another format or dimension");
-            return;
+        bool fits = false;
+        const auto take = [&](bool possible, uint32_t kind, UINT level, UINT first, UINT layers) {
+            fits = possible;
+            params.kind = kind;
+            params.first_level = level;
+            params.first_layer = first;
+            params.layers = layers == UINT_MAX && first < made.DepthOrArraySize ? made.DepthOrArraySize - first : layers;
+        };
+        switch (desc->ViewDimension) {
+        case D3D12_UAV_DIMENSION_TEXTURE1D: take(line, IV_TEXTURE_1D, desc->Texture1D.MipSlice, 0, 1); break;
+        case D3D12_UAV_DIMENSION_TEXTURE1DARRAY: take(line, IV_TEXTURE_1D_ARRAY, desc->Texture1DArray.MipSlice, desc->Texture1DArray.FirstArraySlice, desc->Texture1DArray.ArraySize); break;
+        case D3D12_UAV_DIMENSION_TEXTURE2D: take(!line && !volume && !desc->Texture2D.PlaneSlice, IV_TEXTURE_2D, desc->Texture2D.MipSlice, 0, 1); break;
+        case D3D12_UAV_DIMENSION_TEXTURE2DARRAY:
+            take(!line && !volume && !desc->Texture2DArray.PlaneSlice, IV_TEXTURE_2D_ARRAY, desc->Texture2DArray.MipSlice, desc->Texture2DArray.FirstArraySlice, desc->Texture2DArray.ArraySize);
+            break;
+        case D3D12_UAV_DIMENSION_TEXTURE3D: {
+            take(volume, IV_TEXTURE_3D, desc->Texture3D.MipSlice, 0, 1);
+            const UINT all = std::max(UINT{made.DepthOrArraySize} >> std::min(desc->Texture3D.MipSlice, 31u), 1u);
+            if (desc->Texture3D.FirstWSlice || (desc->Texture3D.WSize != UINT_MAX && desc->Texture3D.WSize != all)) {
+                NotImplemented("CreateUnorderedAccessView for a part of the depth of a texture");
+                return;
+            }
+            break;
         }
-        params.first_level = desc->Texture2D.MipSlice;
+        default: break;
+        }
+        if (!fits) return Log(LogLevel::kError, "CreateUnorderedAccessView for another kind of texture than this one");
     }
-    if (iv_call(IV_TEXTURE_VIEW_CREATE, &params) != IV_OK) return Log(LogLevel::kError, "CreateUnorderedAccessView for a mip level that does not exist");
+    if (iv_call(IV_TEXTURE_VIEW_CREATE, &params) != IV_OK) return Log(LogLevel::kError, "CreateUnorderedAccessView for a mip level or layers that do not exist");
     descriptor = params.descriptor;
 }
 
 HRESULT Device::MakeSampler(const D3D12_SAMPLER_DESC& desc, iv_descriptor& descriptor) {
-    if (D3D12_DECODE_FILTER_REDUCTION(desc.Filter) != D3D12_FILTER_REDUCTION_TYPE_STANDARD) return NotImplemented("a sampler for comparisons, minimum or maximum");
+    const auto reduction = D3D12_DECODE_FILTER_REDUCTION(desc.Filter);
+    const bool compares = reduction == D3D12_FILTER_REDUCTION_TYPE_COMPARISON;
+    if (reduction != D3D12_FILTER_REDUCTION_TYPE_STANDARD && !compares) return NotImplemented("a sampler for the minimum or maximum");
+    if (compares && (desc.ComparisonFunc < D3D12_COMPARISON_FUNC_NEVER || desc.ComparisonFunc > D3D12_COMPARISON_FUNC_ALWAYS)) return E_INVALIDARG;
     bool border = false;
     for (const D3D12_TEXTURE_ADDRESS_MODE mode : {desc.AddressU, desc.AddressV, desc.AddressW}) {
-        if (mode == D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE) return NotImplemented("a sampler with a single mirror");
-        if (mode < D3D12_TEXTURE_ADDRESS_MODE_WRAP || mode > D3D12_TEXTURE_ADDRESS_MODE_BORDER) return E_INVALIDARG;
+        if (mode < D3D12_TEXTURE_ADDRESS_MODE_WRAP || mode > D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE) return E_INVALIDARG;
         border |= mode == D3D12_TEXTURE_ADDRESS_MODE_BORDER;
     }
     // Metal has the same three colours as a static sampler, and no others.
@@ -270,6 +375,7 @@ HRESULT Device::MakeSampler(const D3D12_SAMPLER_DESC& desc, iv_descriptor& descr
     params.linear_mag = D3D12_DECODE_MAG_FILTER(desc.Filter) == D3D12_FILTER_TYPE_LINEAR;
     params.linear_mip = D3D12_DECODE_MIP_FILTER(desc.Filter) == D3D12_FILTER_TYPE_LINEAR;
     params.anisotropy = D3D12_DECODE_IS_ANISOTROPIC_FILTER(desc.Filter) ? std::clamp(desc.MaxAnisotropy, 1u, 16u) : 1;
+    params.comparison = compares ? static_cast<uint32_t>(desc.ComparisonFunc) : 0;
     params.address_u = static_cast<uint32_t>(desc.AddressU);
     params.address_v = static_cast<uint32_t>(desc.AddressV);
     params.address_w = static_cast<uint32_t>(desc.AddressW);

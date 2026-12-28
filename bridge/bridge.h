@@ -143,15 +143,24 @@ typedef struct {
     uint64_t gpu_address;       /* out */
 } iv_buffer_create_params;
 
+/* What kind of texture a shader sees. The first three with only one layer and sample are also how a texture is made. */
+enum {
+    IV_TEXTURE_1D = 1, IV_TEXTURE_1D_ARRAY = 2, IV_TEXTURE_2D = 3, IV_TEXTURE_2D_ARRAY = 4, IV_TEXTURE_2D_SAMPLES = 5, IV_TEXTURE_2D_SAMPLES_ARRAY = 6,
+    IV_TEXTURE_3D = 7, IV_TEXTURE_CUBE = 8, IV_TEXTURE_CUBE_ARRAY = 9
+};
 enum { IV_TEXTURE_TARGET = 1, IV_TEXTURE_DEPTH = 2, IV_TEXTURE_SHADER = 4, IV_TEXTURE_WRITE = 8 }; /* what a texture is used for */
 
 typedef struct {
     iv_object device;
     iv_object heap;             /* as for a buffer */
     uint64_t heap_offset;
+    uint32_t kind;              /* IV_TEXTURE_1D, 2D or 3D. A cube is a 2D texture with 6 layers */
     uint32_t width;
     uint32_t height;
-    uint32_t format;            /* a DXGI_FORMAT number, here and everywhere below */
+    uint32_t depth;             /* of a 3D texture, and 1 otherwise */
+    uint32_t layers;            /* pictures of the same size, one after another. 1 for a 3D texture */
+    uint32_t samples;           /* for each pixel. More than 1 only for 2D */
+    uint32_t format;            /* a DXGI_FORMAT number, here and everywhere below. One without a type can have views of several */
     uint32_t levels;            /* mip levels: the texture and its smaller copies */
     uint32_t usage;
     uint32_t reserved;
@@ -186,15 +195,23 @@ typedef struct {
     iv_descriptor descriptor;   /* out */
 } iv_buffer_view_create_params;
 
-/* A view shows some levels of a texture to shaders. It lives as long as the texture. */
+/* A view shows some levels and layers of a texture to shaders. It lives as long as the texture. */
 typedef struct {
     iv_object texture;
+    uint32_t kind;
+    uint32_t format;            /* the stencil values of a depth buffer have a format of their own */
     uint32_t first_level;
     uint32_t levels;
+    uint32_t first_layer;
+    uint32_t layers;            /* 6 for each cube */
+    uint32_t mapping;           /* the order of the colours, a D3D12_SHADER_COMPONENT_MAPPING number */
+    uint32_t writable;          /* 1: the mapping is the usual one, and there is one level */
+    float smallest_level;       /* shaders use no level larger than this one, counted from first_level */
+    uint32_t reserved;
     iv_descriptor descriptor;   /* out */
 } iv_texture_view_create_params;
 
-enum { IV_ADDRESS_WRAP = 1, IV_ADDRESS_MIRROR = 2, IV_ADDRESS_CLAMP = 3, IV_ADDRESS_BORDER = 4 }; /* the numbers of D3D12_TEXTURE_ADDRESS_MODE */
+enum { IV_ADDRESS_WRAP = 1, IV_ADDRESS_MIRROR = 2, IV_ADDRESS_CLAMP = 3, IV_ADDRESS_BORDER = 4, IV_ADDRESS_MIRROR_ONCE = 5 }; /* the numbers of D3D12_TEXTURE_ADDRESS_MODE */
 enum { IV_BORDER_TRANSPARENT = 0, IV_BORDER_BLACK = 1, IV_BORDER_WHITE = 2 }; /* the numbers of D3D12_STATIC_BORDER_COLOR. Metal has no others */
 
 /* Samplers live as long as the device. Equal ones are shared. */
@@ -205,7 +222,7 @@ typedef struct {
     uint32_t address_u, address_v, address_w;
     float min_lod, max_lod, lod_bias;
     uint32_t border;            /* the colour outside of the texture, only for IV_ADDRESS_BORDER */
-    uint32_t reserved;
+    uint32_t comparison;        /* 0: none, or a D3D12_COMPARISON_FUNC number. The shader compares a depth, as for shadows */
     iv_descriptor descriptor;   /* out */
 } iv_sampler_create_params;
 
@@ -229,6 +246,8 @@ typedef struct {
     uint32_t format;
     uint32_t slot;
     uint32_t offset;
+    uint32_t per_instance;      /* 0: each vertex has a value. 1: each instance, or several together */
+    uint32_t step;              /* how many instances share a value. 0: all of them */
 } iv_input_element;
 
 /* How a new colour is mixed with the one that is there: source * factor, operation, target * factor. The factors are
@@ -241,6 +260,19 @@ typedef struct {
 } iv_blend;
 
 typedef struct {
+    uint32_t format;            /* 0: no render target at this place */
+    uint32_t write_mask;        /* red 1, green 2, blue 4, alpha 8 */
+    iv_blend blend;
+} iv_pipeline_target;
+
+/* What a stencil test compares, and what it does with the number of the pixel. D3D12_STENCIL_OP and _COMPARISON_FUNC. */
+typedef struct {
+    uint32_t fail, depth_fail, pass, compare;
+} iv_stencil_face;
+
+enum { IV_MAX_TARGETS = 8 };
+
+typedef struct {
     iv_object device;
     iv_address vertex_shader;   /* DXIL containers */
     uint64_t vertex_shader_size;
@@ -250,17 +282,25 @@ typedef struct {
     uint64_t geometry_shader_size;
     iv_address root_signature;  /* a serialized root signature */
     uint64_t root_signature_size;
-    iv_blend blend;
-    uint32_t target_format;     /* 0: no render target */
-    uint32_t write_mask;        /* red 1, green 2, blue 4, alpha 8 */
+    iv_pipeline_target targets[IV_MAX_TARGETS];
+    uint32_t samples;           /* for each pixel, the same as in the targets */
+    uint32_t alpha_to_coverage; /* 1: the alpha of a pixel says how many of its samples are drawn */
+    uint32_t wireframe;         /* 1: only the edges of triangles */
+    int32_t depth_bias;         /* moves the depth, against shadows on the surface that casts them */
+    float depth_bias_clamp, depth_bias_slope;
+    uint32_t stencil;           /* 1: with a stencil test, which depth_format must allow */
+    uint32_t stencil_read_mask, stencil_write_mask;
+    iv_stencil_face front, back;
     uint32_t cull_mode;
     uint32_t front_counter_clockwise;
     uint32_t depth_clip;
-    uint32_t depth_format;      /* 0: no depth test, and the depth buffer stays as it is */
+    uint32_t depth_format;      /* 0: neither a depth nor a stencil test, and the depth buffer stays as it is */
     uint32_t depth_write;
     uint32_t depth_compare;     /* a D3D12_COMPARISON_FUNC number */
     uint32_t topology;          /* what is drawn, a D3D12_PRIMITIVE_TOPOLOGY_TYPE number */
+    uint32_t reserved;
     uint32_t input_count;
+    uint32_t reserved2;
     iv_address inputs;          /* iv_input_element[input_count] */
     iv_address saved;           /* 0, or what IV_PIPELINE_SAVE gave for the same shaders. Then this is faster */
     uint64_t saved_size;
@@ -400,7 +440,10 @@ enum iv_command_type {
     IV_CMD_END_QUERY,
     IV_CMD_RESOLVE_QUERIES,
     IV_CMD_SET_BLEND_FACTOR,
-    IV_CMD_SET_PREDICATION
+    IV_CMD_SET_PREDICATION,
+    IV_CMD_SET_STENCIL,
+    IV_CMD_COPY_TEXTURE,
+    IV_CMD_RESOLVE
 };
 
 /* Every command starts with this. The size is that of the whole struct, always a multiple of 8. */
@@ -409,8 +452,24 @@ typedef struct {
     uint32_t size;
 } iv_cmd_header;
 
-typedef struct { iv_cmd_header header; iv_object texture; iv_object depth; } iv_cmd_set_target;  /* 0: none */
-typedef struct { iv_cmd_header header; iv_object texture; float color[4]; } iv_cmd_clear_target;
+/* The part of a texture that draws and clears change: one level, and one or more layers. For a 3D texture, a layer is one
+ * step into the depth. With several layers, a shader says which one each triangle goes to. */
+typedef struct {
+    iv_object texture;          /* 0: none */
+    uint32_t format;            /* how the numbers are written. Only for a texture without a type can it be another one */
+    uint32_t level;
+    uint32_t layer, layers;
+} iv_target;
+typedef struct { int32_t left, top, right, bottom; } iv_rectangle;
+
+typedef struct { iv_cmd_header header; iv_target targets[IV_MAX_TARGETS]; iv_target depth; } iv_cmd_set_target;
+typedef struct {
+    iv_cmd_header header;
+    iv_target target;
+    float color[4];
+    uint32_t whole, reserved;   /* 1: everything. 0: only the rectangle */
+    iv_rectangle rectangle;
+} iv_cmd_clear_target;
 typedef struct { iv_cmd_header header; iv_object pipeline; } iv_cmd_set_pipeline;  /* for drawing or for calculations */
 typedef struct { iv_cmd_header header; float x, y, width, height, min_depth, max_depth; } iv_cmd_set_viewport;
 typedef struct { iv_cmd_header header; int32_t left, top, right, bottom; } iv_cmd_set_scissor;
@@ -419,7 +478,17 @@ typedef struct {
     iv_cmd_header header;
     uint32_t vertex_count, instance_count, first_vertex, first_instance;
 } iv_cmd_draw;
-typedef struct { iv_cmd_header header; iv_object texture; float depth; uint32_t reserved; } iv_cmd_clear_depth;
+enum { IV_CLEAR_DEPTH = 1, IV_CLEAR_STENCIL = 2 };
+typedef struct {
+    iv_cmd_header header;
+    iv_target target;
+    float depth;
+    uint32_t stencil;
+    uint32_t what;              /* IV_CLEAR_ */
+    uint32_t whole;             /* as for a target */
+    iv_rectangle rectangle;
+} iv_cmd_clear_depth;
+typedef struct { iv_cmd_header header; uint32_t front, back; } iv_cmd_set_stencil;  /* the numbers that stencil tests compare with */
 typedef struct {
     iv_cmd_header header;
     uint32_t size;
@@ -453,9 +522,28 @@ typedef struct {
     iv_object buffer;
     uint64_t buffer_offset;
     uint32_t row_pitch;         /* bytes from one row to the next in the buffer */
-    uint32_t level;
-    uint32_t x, y, width, height; /* in the texture */
+    uint32_t slice_pitch;       /* bytes from one picture of a 3D texture to the next */
+    uint32_t level, layer;
+    uint32_t x, y, z, width, height, depth; /* in the texture */
+    uint32_t stencil;           /* 1: the stencil values of a depth buffer, instead of its depth */
+    uint32_t reserved;
 } iv_cmd_copy_texture_to_buffer, iv_cmd_copy_buffer_to_texture;
+
+/* From one texture to another, in formats of the same family. Of a depth buffer, both parts are copied. */
+typedef struct {
+    iv_cmd_header header;
+    iv_object to, from;
+    uint32_t to_level, to_layer, to_x, to_y, to_z;
+    uint32_t from_level, from_layer, from_x, from_y, from_z;
+    uint32_t width, height, depth;
+    uint32_t layers;            /* that many, one after another */
+} iv_cmd_copy_texture;
+
+/* Turns the samples of each pixel into one colour. */
+typedef struct {
+    iv_cmd_header header;
+    iv_target to, from;
+} iv_cmd_resolve;
 
 /* What shaders wrote before must be there for everything after. The same for resources that share memory. */
 typedef struct { iv_cmd_header header; uint32_t shared_memory, reserved; } iv_cmd_barrier;
@@ -522,20 +610,20 @@ typedef struct {
 
 /* A changed size means that Windows and macOS would read different things. */
 static_assert(sizeof(iv_device_create_params) == 88 && sizeof(iv_buffer_create_params) == 64);
-static_assert(sizeof(iv_texture_create_params) == 56 && sizeof(iv_pipeline_create_params) == 432);
-static_assert(sizeof(iv_descriptor) == 24 && sizeof(iv_texture_view_create_params) == 40 && sizeof(iv_sampler_create_params) == 80);
-static_assert(sizeof(iv_root_signature_layout_params) == 544 && sizeof(iv_input_element) == 72);
+static_assert(sizeof(iv_texture_create_params) == 72 && sizeof(iv_pipeline_create_params) == 792);
+static_assert(sizeof(iv_descriptor) == 24 && sizeof(iv_texture_view_create_params) == 72 && sizeof(iv_sampler_create_params) == 80);
+static_assert(sizeof(iv_root_signature_layout_params) == 544 && sizeof(iv_input_element) == 80);
 static_assert(sizeof(iv_cmd_set_root_arguments) == 528 && sizeof(iv_cmd_draw_indexed) == 32 && sizeof(iv_cmd_set_index_buffer) == 32);
 static_assert(sizeof(iv_fence_watch_params) == 24 && sizeof(iv_fence_next_params) == 8);
 static_assert(sizeof(iv_queue_signal_params) == 24 && sizeof(iv_swapchain_create_params) == 40);
 static_assert(sizeof(iv_swapchain_present_params) == 24 && sizeof(iv_queue_submit_params) == 24);
-static_assert(sizeof(iv_cmd_clear_target) == 32 && sizeof(iv_cmd_set_viewport) == 32 && sizeof(iv_cmd_draw) == 24);
-static_assert(sizeof(iv_cmd_copy_texture_to_buffer) == 56);
+static_assert(sizeof(iv_cmd_clear_target) == 72 && sizeof(iv_target) == 24 && sizeof(iv_cmd_set_target) == 224 && sizeof(iv_cmd_set_viewport) == 32 && sizeof(iv_cmd_draw) == 24);
+static_assert(sizeof(iv_cmd_copy_texture_to_buffer) == 80 && sizeof(iv_cmd_copy_texture) == 80 && sizeof(iv_cmd_resolve) == 56 && sizeof(iv_cmd_clear_depth) == 64);
 static_assert(sizeof(iv_buffer_view_create_params) == 72 && sizeof(iv_compute_pipeline_create_params) == 320 && sizeof(iv_pipeline_save_params) == 24);
 static_assert(sizeof(iv_query_heap_create_params) == 24 && sizeof(iv_device_clock_params) == 24);
 static_assert(sizeof(iv_cmd_execute_indirect) == 832 && sizeof(iv_cmd_clear_writable) == 64 && sizeof(iv_cmd_dispatch) == 24);
 static_assert(sizeof(iv_cmd_begin_query) == 24 && sizeof(iv_cmd_resolve_queries) == 48);
-static_assert(sizeof(iv_heap_create_params) == 32 && sizeof(iv_texture_size_params) == 72 && sizeof(iv_set_resident_params) == 24 && sizeof(iv_device_memory_params) == 24);
+static_assert(sizeof(iv_heap_create_params) == 32 && sizeof(iv_texture_size_params) == 88 && sizeof(iv_set_resident_params) == 24 && sizeof(iv_device_memory_params) == 24);
 static_assert(sizeof(iv_blend) == 32 && sizeof(iv_cmd_set_blend_factor) == 24 && sizeof(iv_cmd_set_predication) == 32);
 #endif
 #endif

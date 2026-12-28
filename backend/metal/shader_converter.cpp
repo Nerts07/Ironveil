@@ -154,7 +154,7 @@ MetalShader ConvertShader(std::span<const uint8_t> bytecode, ShaderStage stage, 
     IRCompilerSetMinimumGPUFamily(compiler.get(), IRGPUFamilyApple7);
     // Each of these flags costs speed, so take only what has a test. Without the first one, shaders ignore the bias of a
     // sampler. Without the second, they read and write beyond the end of a buffer's view, where Direct3D promises zeros.
-    IRCompilerSetCompatibilityFlags(compiler.get(), static_cast<IRCompatibilityFlags>(IRCompatibilityFlagSamplerLODBias | IRCompatibilityFlagBoundsCheck));
+    IRCompilerSetCompatibilityFlags(compiler.get(), static_cast<IRCompatibilityFlags>(IRCompatibilityFlagSamplerLODBias | IRCompatibilityFlagTextureMinLODClamp | IRCompatibilityFlagBoundsCheck));
     if (geometry || stage == ShaderStage::kGeometry) {
         IRCompilerEnableGeometryAndTessellationEmulation(compiler.get(), true);
         IRCompilerSetStageInGenerationMode(compiler.get(), IRStageInCodeGenerationModeUseSeparateStageInFunction);
@@ -198,7 +198,8 @@ MetalShader ConvertShader(std::span<const uint8_t> bytecode, ShaderStage stage, 
         for (size_t i = 0; i < geometry->inputs.size(); ++i) {
             const auto& input = geometry->inputs[i];
             layout.desc_1_0.semanticNames[i] = input.name.c_str();
-            layout.desc_1_0.inputElementDescs[i] = {input.index, static_cast<IRFormat>(input.format), input.slot, input.offset, 0, IRInputClassificationPerVertexData};
+            layout.desc_1_0.inputElementDescs[i] = {input.index, static_cast<IRFormat>(input.format), input.slot, input.offset, input.per_instance ? input.step : 0,
+                                                    input.per_instance ? IRInputClassificationPerInstanceData : IRInputClassificationPerVertexData};
         }
         layout.desc_1_0.numElements = static_cast<uint32_t>(geometry->inputs.size());
         const Binary fetch(IRMetalLibBinaryCreate());

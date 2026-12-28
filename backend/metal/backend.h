@@ -55,7 +55,8 @@ using SharedStatus = std::shared_ptr<std::atomic<iv_status>>;
 // signed integers.
 struct Kernels {
     using Kernel = NS::SharedPtr<MTL::ComputePipelineState>;
-    Kernel prepare_indirect, read_predicate, add_pixels, answer_yes_or_no, clear_words, copy_bytes, clear_texture[3], clear_values[3];
+    Kernel prepare_indirect, read_predicate, add_pixels, answer_yes_or_no, clear_words, copy_bytes, clear_texture[3], clear_volume[3], clear_values[3];
+    NS::SharedPtr<MTL::Library> library;  // also has what Device::GetClear draws with
 };
 
 // The GPU writes times only into buffers of a special kind. Metal allows 32 of them for each program, so all queries of a
@@ -93,6 +94,15 @@ struct Device final : Object {
     const Kernels* GetKernels();  // nullptr when they cannot be made
     std::once_flag kernels_once;
     std::unique_ptr<Kernels> kernels;
+
+    // Draws that clear only a part of a target. What they write is given with the draw. nullptr when it cannot be made.
+    struct PartClear {
+        NS::SharedPtr<MTL::RenderPipelineState> pipeline;
+        NS::SharedPtr<MTL::DepthStencilState> states[4];  // for a depth buffer, by IV_CLEAR_
+    };
+    const PartClear* GetClear(MTL::PixelFormat format, uint32_t samples);
+    std::mutex clears_mutex;  // protects the map. What is in it never changes
+    std::map<std::pair<uint64_t, uint32_t>, PartClear> clears;
 
     // Finds a place for one time. Whoever uses it must hold the block until the GPU is done.
     bool TakeTime(std::shared_ptr<TimeBlock>& block, uint32_t& index);
@@ -146,8 +156,15 @@ struct Texture final : Memory {
     static constexpr Kind kKind = Kind::kTexture;
     explicit Texture(Device& d) : Memory(kKind, d) {}
     NS::SharedPtr<MTL::Texture> metal;
-    std::mutex views_mutex;  // protects the views, by first level and number of levels
-    std::map<std::pair<uint32_t, uint32_t>, NS::SharedPtr<MTL::Texture>> views;
+    bool free_format = false;  // made without a type, so views may have any format of the same family
+
+    // Whether a view may have this format: its own, or one of the same size when the texture has no type.
+    bool CanShow(MTL::PixelFormat format) const;
+    // A part of the texture, seen in another way. Metal checks nothing here without its validation, so the caller must.
+    MTL::Texture* View(MTL::TextureType type, MTL::PixelFormat format, NS::Range levels, NS::Range layers, uint32_t mapping = kUsualMapping);
+    static constexpr uint32_t kUsualMapping = 0x1688;  // D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING
+    std::mutex views_mutex;  // protects the views, by everything that makes them different
+    std::map<std::array<uint64_t, 7>, NS::SharedPtr<MTL::Texture>> views;
     MTL::Texture* FindView(uint64_t texture_id);  // the texture or the view with this number, or nullptr
 };
 
@@ -158,7 +175,10 @@ struct Pipeline final : Object {
     static constexpr Kind kKind = Kind::kPipeline;
     Pipeline() : Object(kKind) {}
     NS::SharedPtr<MTL::RenderPipelineState> metal;
-    MTL::PixelFormat target_format = MTL::PixelFormatInvalid;  // invalid: draws only into the depth buffer
+    std::array<MTL::PixelFormat, IV_MAX_TARGETS> targets = {};  // invalid: nothing is drawn into this one
+    uint32_t samples = 1;
+    MTL::TriangleFillMode fill = MTL::TriangleFillModeFill;
+    float depth_bias = 0, depth_bias_slope = 0, depth_bias_clamp = 0;
     MTL::CullMode cull_mode = MTL::CullModeNone;
     MTL::Winding front = MTL::WindingClockwise;
     MTL::DepthClipMode depth_clip = MTL::DepthClipModeClip;
@@ -216,10 +236,15 @@ inline NS::String* Text(const char* text) { return NS::String::string(text, NS::
 
 // PixelFormatInvalid for a DXGI_FORMAT that has no test yet.
 MTL::PixelFormat ToMetalFormat(uint32_t dxgi_format);
-inline bool IsDepth(MTL::PixelFormat format) { return format == MTL::PixelFormatDepth32Float || format == MTL::PixelFormatDepth16Unorm; }
+bool HasNoType(uint32_t dxgi_format);  // the bytes are fixed, and each view says what they mean
+inline bool HasStencil(MTL::PixelFormat format) { return format == MTL::PixelFormatDepth32Float_Stencil8; }
+inline bool IsDepth(MTL::PixelFormat format) { return format == MTL::PixelFormatDepth32Float || format == MTL::PixelFormatDepth16Unorm || HasStencil(format); }
+inline bool HasAtomics(MTL::PixelFormat format) { return format == MTL::PixelFormatR32Uint || format == MTL::PixelFormatR32Sint; }
+std::array<uint32_t, 4> FromBits(MTL::PixelFormat format, const uint32_t (&bits)[4]);  // the four numbers that a pixel with these bits has for a shader
 inline MTL::CompareFunction ToMetalCompare(uint32_t d3d12) { return static_cast<MTL::CompareFunction>(d3d12 - 1); }  // same order, from 1
 
 // Compressed formats store squares of 4 by 4 pixels, called blocks. In all others, a block is one pixel.
+bool SameButCurve(MTL::PixelFormat a, MTL::PixelFormat b);  // the same, apart from the curve of sRGB. Metal always lets one be seen as the other
 uint32_t BlockSize(MTL::PixelFormat format);
 uint32_t BytesPerBlock(MTL::PixelFormat format);
 inline uint64_t Blocks(uint64_t pixels, MTL::PixelFormat format) { return (pixels + BlockSize(format) - 1) / BlockSize(format); }

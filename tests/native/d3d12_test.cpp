@@ -107,13 +107,14 @@ void TestFeatures(Setup& setup) {
     Expect(SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_FEATURE_LEVELS, &levels, sizeof levels)) && levels.MaxSupportedFeatureLevel == D3D_FEATURE_LEVEL_11_0,
            "claims feature level 11_0 and no more");
     D3D12_FEATURE_DATA_FORMAT_SUPPORT format = {DXGI_FORMAT_R8G8B8A8_UNORM, {}, {}};
-    D3D12_FEATURE_DATA_FORMAT_SUPPORT depth = {DXGI_FORMAT_D16_UNORM, {}, {}}, unknown = {DXGI_FORMAT_BC7_UNORM, {}, {}};
+    D3D12_FEATURE_DATA_FORMAT_SUPPORT depth = {DXGI_FORMAT_D16_UNORM, {}, {}}, unknown = {DXGI_FORMAT_R8G8_B8G8_UNORM, {}, {}};
     Expect(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &format, sizeof format) == S_OK && format.Support1 & D3D12_FORMAT_SUPPORT1_RENDER_TARGET && format.Support1 & D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE &&
                !(format.Support1 & D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL) && device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &depth, sizeof depth) == S_OK && depth.Support1 & D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL &&
                !(depth.Support1 & D3D12_FORMAT_SUPPORT1_RENDER_TARGET) && device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &unknown, sizeof unknown) == S_OK && !unknown.Support1 && !unknown.Support2, "what each format can do");
-    D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS one = {DXGI_FORMAT_R8G8B8A8_UNORM, 1, {}, 9}, four = {DXGI_FORMAT_R8G8B8A8_UNORM, 4, {}, 9};
+    D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS one = {DXGI_FORMAT_R8G8B8A8_UNORM, 1, {}, 9}, four = {DXGI_FORMAT_R8G8B8A8_UNORM, 4, {}, 9}, eight = {DXGI_FORMAT_R8G8B8A8_UNORM, 8, {}, 9};
     Expect(device->CheckFeatureSupport(D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &one, sizeof one) == S_OK && one.NumQualityLevels == 1 &&
-               device->CheckFeatureSupport(D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &four, sizeof four) == S_OK && !four.NumQualityLevels, "no multisampling yet");
+               device->CheckFeatureSupport(D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &four, sizeof four) == S_OK && four.NumQualityLevels == 1 &&
+               device->CheckFeatureSupport(D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &eight, sizeof eight) == S_OK && !eight.NumQualityLevels, "4 samples for each pixel, and not 8");
     UINT nothing = 0;
     Expect(device->CheckFeatureSupport(static_cast<D3D12_FEATURE>(999), &nothing, sizeof nothing) == E_NOTIMPL, "a question that has no answer yet");
     Expect(device->CheckFeatureSupport(D3D12_FEATURE_FEATURE_LEVELS, &levels, 4) == E_INVALIDARG, "a question with the wrong size");
@@ -145,12 +146,10 @@ void TestPipelines(Setup& setup) {
         ComPtr<ID3D12PipelineState> pipeline;
         Expect(setup.device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipeline)) == want && !pipeline, std::string("a pipeline with ") + what + " is refused");
     };
-    refuse("a stencil test", E_NOTIMPL, [](auto& d) { d.DepthStencilState.StencilEnable = TRUE; });
-    refuse("an untested depth format", E_NOTIMPL, [](auto& d) { d.DepthStencilState.DepthEnable = TRUE; d.DSVFormat = DXGI_FORMAT_D24_UNORM_S8_UINT; });
-    refuse("alpha to coverage", E_NOTIMPL, [](auto& d) { d.BlendState.AlphaToCoverageEnable = TRUE; });
+    refuse("a depth format without a type", E_INVALIDARG, [](auto& d) { d.DepthStencilState.DepthEnable = TRUE; d.DSVFormat = DXGI_FORMAT_R24G8_TYPELESS; });
+    refuse("8 samples", E_INVALIDARG, [](auto& d) { d.SampleDesc.Count = 8; });
     refuse("logic operations", E_NOTIMPL, [](auto& d) { d.BlendState.RenderTarget[0].LogicOpEnable = TRUE; });
-    refuse("wireframe", E_NOTIMPL, [](auto& d) { d.RasterizerState.FillMode = D3D12_FILL_MODE_WIREFRAME; });
-    refuse("an untested format", E_NOTIMPL, [](auto& d) { d.RTVFormats[0] = DXGI_FORMAT_R11G11B10_FLOAT; });
+    refuse("an untested format", E_NOTIMPL, [](auto& d) { d.RTVFormats[0] = DXGI_FORMAT_R9G9B9E5_SHAREDEXP; });
     refuse("no vertex shader", E_INVALIDARG, [](auto& d) { d.VS = {}; });
     refuse("swapped shaders", E_NOTIMPL, [](auto& d) { std::swap(d.VS, d.PS); });
     Bytes damaged = setup.vertex;
@@ -247,7 +246,7 @@ void TestMistakes(Setup& setup) {
 
     canvas.Again();
     canvas.Bind(pipeline.Get());
-    canvas.list->DiscardResource(canvas.target.Get(), nullptr);
+    canvas.list->ClearState(nullptr);
     Expect(canvas.list->Close() == E_NOTIMPL, "a list with a missing command cannot be closed as if it were fine");
     canvas.Again();
     canvas.list->DrawInstanced(3, 1, 0, 0);
@@ -540,6 +539,37 @@ void TestDxgi(Setup& setup) {
         setup.Finish();
     }
     Expect(good, "pictures with 8, 10 and 16 bits for each colour, one after another");
+
+    // Games draw into a back buffer through a view with the curve of sRGB, though its own format has none.
+    {
+        Canvas canvas(setup);
+        ComPtr<ID3D12Resource> buffer;
+        Need(newest->GetBuffer(0, IID_PPV_ARGS(&buffer)), "GetBuffer");
+        D3D12_RENDER_TARGET_VIEW_DESC curve = {};
+        curve.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        curve.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+        Need(newest->ResizeBuffers(0, kWidth, kHeight, DXGI_FORMAT_R8G8B8A8_UNORM, chain.Flags) == DXGI_ERROR_INVALID_CALL ? S_OK : E_FAIL, "no resize while a buffer is held");
+        buffer.Reset();
+        Need(newest->ResizeBuffers(0, kWidth, kHeight, DXGI_FORMAT_R8G8B8A8_UNORM, chain.Flags), "ResizeBuffers");
+        Need(newest->GetBuffer(0, IID_PPV_ARGS(&buffer)), "GetBuffer");
+        setup.device->CreateRenderTargetView(buffer.Get(), &curve, canvas.view);
+        const float half[4] = {0.5f, 0.5f, 0.5f, 1};
+        canvas.list->ClearRenderTargetView(canvas.view, half, 0, nullptr);
+        D3D12_RESOURCE_BARRIER barrier = {};
+        barrier.Transition = {buffer.Get(), 0, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE};
+        canvas.list->ResourceBarrier(1, &barrier);
+        D3D12_TEXTURE_COPY_LOCATION to = {}, from = {};
+        to.pResource = canvas.readback.Get();
+        to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        to.PlacedFootprint.Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM, kWidth, kHeight, 1, kPitch};
+        from.pResource = buffer.Get();
+        canvas.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+        Need(canvas.list->Close(), "Close");
+        ID3D12CommandList* lists[] = {canvas.list.Get()};
+        setup.queue->ExecuteCommandLists(1, lists);
+        setup.Finish();
+        Expect(std::abs(canvas.Pixels()[0] - 188) <= 1, "a back buffer with the curve of sRGB");
+    }
 
     // A picture of half the size, stretched over the window or not. Look at what the window really shows.
     for (const bool stretch : {true, false}) {

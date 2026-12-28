@@ -50,15 +50,58 @@ void WithLargeStack(const std::function<void()>& work) {
     pthread_attr_destroy(&attributes);
 }
 
-// The type and size of a vertex value, for the formats that have a test.
+// The type and size of a vertex value.
 MTL::VertexFormat ToVertexFormat(uint32_t dxgi_format) {
     switch (dxgi_format) {
-    case 2: return MTL::VertexFormatFloat4;   // DXGI_FORMAT_R32G32B32A32_FLOAT
-    case 6: return MTL::VertexFormatFloat3;   // DXGI_FORMAT_R32G32B32_FLOAT
-    case 16: return MTL::VertexFormatFloat2;  // DXGI_FORMAT_R32G32_FLOAT
-    case 28: return MTL::VertexFormatUChar4Normalized;  // DXGI_FORMAT_R8G8B8A8_UNORM
+    case 2: return MTL::VertexFormatFloat4;
+    case 3: return MTL::VertexFormatUInt4;
+    case 4: return MTL::VertexFormatInt4;
+    case 6: return MTL::VertexFormatFloat3;
+    case 7: return MTL::VertexFormatUInt3;
+    case 8: return MTL::VertexFormatInt3;
+    case 10: return MTL::VertexFormatHalf4;
+    case 11: return MTL::VertexFormatUShort4Normalized;
+    case 12: return MTL::VertexFormatUShort4;
+    case 13: return MTL::VertexFormatShort4Normalized;
+    case 14: return MTL::VertexFormatShort4;
+    case 16: return MTL::VertexFormatFloat2;
+    case 17: return MTL::VertexFormatUInt2;
+    case 18: return MTL::VertexFormatInt2;
+    case 24: return MTL::VertexFormatUInt1010102Normalized;
+    case 28: return MTL::VertexFormatUChar4Normalized;
+    case 30: return MTL::VertexFormatUChar4;
+    case 31: return MTL::VertexFormatChar4Normalized;
+    case 32: return MTL::VertexFormatChar4;
+    case 34: return MTL::VertexFormatHalf2;
+    case 35: return MTL::VertexFormatUShort2Normalized;
+    case 36: return MTL::VertexFormatUShort2;
+    case 37: return MTL::VertexFormatShort2Normalized;
+    case 38: return MTL::VertexFormatShort2;
+    case 41: return MTL::VertexFormatFloat;
+    case 42: return MTL::VertexFormatUInt;
+    case 43: return MTL::VertexFormatInt;
+    case 49: return MTL::VertexFormatUChar2Normalized;
+    case 50: return MTL::VertexFormatUChar2;
+    case 51: return MTL::VertexFormatChar2Normalized;
+    case 52: return MTL::VertexFormatChar2;
+    case 87: return MTL::VertexFormatUChar4Normalized_BGRA;
     default: return MTL::VertexFormatInvalid;
     }
+}
+
+NS::SharedPtr<MTL::StencilDescriptor> ToStencil(const iv_stencil_face& face, uint32_t read_mask, uint32_t write_mask) {
+    for (const uint32_t operation : {face.fail, face.depth_fail, face.pass})
+        if (operation < 1 || operation > 8) return {};
+    if (face.compare < 1 || face.compare > 8) return {};
+    const auto operation = [](uint32_t d3d12) { return static_cast<MTL::StencilOperation>(d3d12 - 1); };  // the same order, from 1
+    auto result = Own(MTL::StencilDescriptor::alloc()->init());
+    result->setStencilCompareFunction(ToMetalCompare(face.compare));
+    result->setStencilFailureOperation(operation(face.fail));
+    result->setDepthFailureOperation(operation(face.depth_fail));
+    result->setDepthStencilPassOperation(operation(face.pass));
+    result->setReadMask(read_mask);
+    result->setWriteMask(write_mask);
+    return result;
 }
 
 // Whether a shader reads a buffer. Metal's validation complains about giving one to a shader that does not.
@@ -267,10 +310,17 @@ iv_status CreatePipeline(iv_pipeline_create_params& params) {
     const auto fail = [&](iv_status status, const std::string& why) { return Fail(params, status, why); };
 
     auto pipeline = std::make_unique<Pipeline>();
-    if (params.target_format) {
-        pipeline->target_format = ToMetalFormat(params.target_format);
-        if (pipeline->target_format == MTL::PixelFormatInvalid || IsDepth(pipeline->target_format) || BlockSize(pipeline->target_format) != 1) return fail(IV_ERROR_UNSUPPORTED, "the render target format");
+    for (size_t i = 0; i < pipeline->targets.size(); ++i) {
+        if (!params.targets[i].format) continue;
+        const MTL::PixelFormat format = pipeline->targets[i] = ToMetalFormat(params.targets[i].format);
+        if (format == MTL::PixelFormatInvalid || IsDepth(format) || BlockSize(format) != 1) return fail(IV_ERROR_UNSUPPORTED, "the render target format");
     }
+    if (!params.samples || !device->metal->supportsTextureSampleCount(params.samples)) return fail(IV_ERROR_UNSUPPORTED, "the number of samples");
+    pipeline->samples = params.samples;
+    pipeline->fill = params.wireframe ? MTL::TriangleFillModeLines : MTL::TriangleFillModeFill;
+    pipeline->depth_bias = static_cast<float>(params.depth_bias);
+    pipeline->depth_bias_slope = params.depth_bias_slope;
+    pipeline->depth_bias_clamp = params.depth_bias_clamp;
     switch (params.cull_mode) {
     case IV_CULL_NONE: pipeline->cull_mode = MTL::CullModeNone; break;
     case IV_CULL_FRONT: pipeline->cull_mode = MTL::CullModeFront; break;
@@ -290,7 +340,7 @@ iv_status CreatePipeline(iv_pipeline_create_params& params) {
         for (const auto& e : elements) {
             const std::string name(e.name, strnlen(e.name, sizeof e.name));
             if (e.name_length >= name.size()) return fail(IV_ERROR_INVALID, "the name of an input");
-            before->inputs.push_back({name.substr(0, e.name_length), static_cast<uint32_t>(std::stoul(name.substr(e.name_length))), e.format, e.slot, e.offset});
+            before->inputs.push_back({name.substr(0, e.name_length), static_cast<uint32_t>(std::stoul(name.substr(e.name_length))), e.format, e.slot, e.offset, e.per_instance != 0, e.step});
         }
     }
     ShaderCache::Shared converted, converted_pixel, converted_geometry;
@@ -319,12 +369,20 @@ iv_status CreatePipeline(iv_pipeline_create_params& params) {
     const auto mesh_descriptor = Own(MTL::MeshRenderPipelineDescriptor::alloc()->init());
     descriptor->setVertexFunction(vertex_function.get());
     descriptor->setFragmentFunction(pixel_function.get());
-    descriptor->setInputPrimitiveTopology(MTL::PrimitiveTopologyClassTriangle);
-    if (params.target_format) {
-        auto* target = (before ? mesh_descriptor->colorAttachments() : descriptor->colorAttachments())->object(0);
-        target->setPixelFormat(pipeline->target_format);
-        target->setWriteMask(ToWriteMask(params.write_mask));
-        if (!SetBlending(target, params.blend)) return fail(IV_ERROR_INVALID, "the way of blending");
+    descriptor->setInputPrimitiveTopology(params.topology == 2 ? MTL::PrimitiveTopologyClassLine : MTL::PrimitiveTopologyClassTriangle);
+    if (before) {
+        mesh_descriptor->setRasterSampleCount(params.samples);
+        mesh_descriptor->setAlphaToCoverageEnabled(params.alpha_to_coverage != 0);
+    } else {
+        descriptor->setRasterSampleCount(params.samples);
+        descriptor->setAlphaToCoverageEnabled(params.alpha_to_coverage != 0);
+    }
+    for (size_t i = 0; i < pipeline->targets.size(); ++i) {
+        if (pipeline->targets[i] == MTL::PixelFormatInvalid) continue;
+        auto* target = (before ? mesh_descriptor->colorAttachments() : descriptor->colorAttachments())->object(i);
+        target->setPixelFormat(pipeline->targets[i]);
+        target->setWriteMask(ToWriteMask(params.targets[i].write_mask));
+        if (!SetBlending(target, params.targets[i].blend)) return fail(IV_ERROR_INVALID, "the way of blending");
     }
 
     // Direct3D ignores the depth of a shader when there is no depth test. Metal demands a depth buffer for it, so there is
@@ -338,9 +396,19 @@ iv_status CreatePipeline(iv_pipeline_create_params& params) {
         if (depth_compare < 1 || depth_compare > 8) return fail(IV_ERROR_INVALID, "the depth comparison");
         if (before) mesh_descriptor->setDepthAttachmentPixelFormat(pipeline->depth_format);
         else descriptor->setDepthAttachmentPixelFormat(pipeline->depth_format);
+        if (HasStencil(pipeline->depth_format)) {
+            if (before) mesh_descriptor->setStencilAttachmentPixelFormat(pipeline->depth_format);
+            else descriptor->setStencilAttachmentPixelFormat(pipeline->depth_format);
+        }
         const auto depth = Own(MTL::DepthStencilDescriptor::alloc()->init());
         depth->setDepthCompareFunction(ToMetalCompare(depth_compare));
         depth->setDepthWriteEnabled(!pipeline->ignored_depth && params.depth_write != 0);
+        if (params.stencil && !pipeline->ignored_depth) {
+            const auto front = ToStencil(params.front, params.stencil_read_mask, params.stencil_write_mask), back = ToStencil(params.back, params.stencil_read_mask, params.stencil_write_mask);
+            if (!front || !back || !HasStencil(pipeline->depth_format)) return fail(IV_ERROR_INVALID, "the stencil test");
+            depth->setFrontFaceStencil(front.get());
+            depth->setBackFaceStencil(back.get());
+        }
         pipeline->depth = Own(device->metal->newDepthStencilState(depth.get()));
         if (!pipeline->depth) return fail(IV_ERROR_OUT_OF_MEMORY, "the depth state");
     }
@@ -359,7 +427,12 @@ iv_status CreatePipeline(iv_pipeline_create_params& params) {
         attribute->setOffset(element->offset);
         attribute->setBufferIndex(buffer);
         // Direct3D gives the distance between vertices with the buffer, not with the pipeline.
-        layout->layouts()->object(buffer)->setStride(MTL::BufferLayoutStrideDynamic);
+        auto* steps = layout->layouts()->object(buffer);
+        steps->setStride(MTL::BufferLayoutStrideDynamic);
+        steps->setStepFunction(element->per_instance ? MTL::VertexStepFunctionPerInstance : MTL::VertexStepFunctionPerVertex);
+        // When all instances share a value, it is that of the first one. Metal's way for this ignores which one is first, so
+        // let the next value come after more instances than there can be.
+        steps->setStepRate(!element->per_instance ? 1 : element->step ? element->step : INT32_MAX);
         pipeline->vertex_slots |= 1u << element->slot;
     }
     if (before) {

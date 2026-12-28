@@ -198,21 +198,6 @@ iv_status Encoder::Perhaps(uint32_t kind, const std::array<uint32_t, 5>& numbers
 
 // ---- Clears ----
 
-namespace {
-
-// The numbers that a shader must write so that these bits end up in memory.
-std::array<uint32_t, 4> FromBits(MTL::PixelFormat format, const uint32_t (&bits)[4]) {
-    std::array<uint32_t, 4> result;
-    for (size_t i = 0; i < 4; ++i) {
-        if (format == MTL::PixelFormatRGBA8Unorm) result[i] = std::bit_cast<uint32_t>(static_cast<float>(bits[i] & 255) / 255.0f);
-        else if (format == MTL::PixelFormatRGBA16Float) result[i] = std::bit_cast<uint32_t>(static_cast<float>(std::bit_cast<_Float16>(static_cast<uint16_t>(bits[i]))));
-        else result[i] = bits[i];
-    }
-    return result;
-}
-
-}  // namespace
-
 iv_status Encoder::ClearWritable(const iv_cmd_clear_writable& clear) {
     const Kernels* kernels = device_.GetKernels();
     if (!kernels) return IV_ERROR_FAILED;
@@ -240,11 +225,18 @@ iv_status Encoder::ClearWritable(const iv_cmd_clear_writable& clear) {
     std::array<uint32_t, 4> color;
     if (clear.is_float) memcpy(color.data(), clear.values, sizeof color);
     else color = FromBits(format, clear.values);
-    StartKernel(values ? kernels->clear_values[which] : kernels->clear_texture[which]);
-    compute_->setTexture(target, 0);
+    const MTL::TextureType type = target->textureType();
+    const bool volume = type == MTL::TextureType3D, several = type == MTL::TextureType2DArray;
+    if (!values && !volume && !several && type != MTL::TextureType2D) return IV_ERROR_UNSUPPORTED;
+    StartKernel(values ? kernels->clear_values[which] : volume ? kernels->clear_volume[which] : kernels->clear_texture[which]);
     SetBytes(color.data(), sizeof color, 0);
-    const NS::UInteger width = target->width(), height = target->height();
-    compute_->dispatchThreads(MTL::Size(width, height, 1), MTL::Size(std::min<NS::UInteger>(width, 16), std::min<NS::UInteger>(height, 16), 1));
+    const NS::UInteger width = target->width(), height = target->height(), layers = several ? target->arrayLength() : 1;
+    for (NS::UInteger i = 0; i < layers; ++i) {
+        const auto layer = several ? Own(target->newTextureView(format, MTL::TextureType2D, NS::Range(0, 1), NS::Range(i, 1))) : NS::RetainPtr(target);
+        if (!layer) return IV_ERROR_OUT_OF_MEMORY;
+        compute_->setTexture(layer.get(), 0);  // the command buffer keeps it
+        compute_->dispatchThreads(MTL::Size(width, height, volume ? target->depth() : 1), MTL::Size(std::min<NS::UInteger>(width, 16), std::min<NS::UInteger>(height, 16), 1));
+    }
     return IV_OK;
 }
 

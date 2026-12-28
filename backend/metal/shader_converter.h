@@ -17,7 +17,7 @@ enum class ShaderStage { kVertex, kPixel, kCompute, kGeometry };
 // extra function that is made for the layout of the vertex buffers.
 struct BeforeGeometry {
     uint32_t topology;  // a D3D12_PRIMITIVE_TOPOLOGY_TYPE number
-    struct Element { std::string name; uint32_t index, format, slot, offset; };
+    struct Element { std::string name; uint32_t index, format, slot, offset; bool per_instance; uint32_t step; };
     std::vector<Element> inputs;
 };
 

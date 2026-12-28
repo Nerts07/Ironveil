@@ -13,8 +13,8 @@
 namespace ironveil::metal {
 namespace {
 
-constexpr uint32_t kPointList = 1, kTriangleList = 4, kTriangleStrip = 5;  // D3D_PRIMITIVE_TOPOLOGY
-constexpr uint32_t kPoints = 1, kTriangles = 3;                            // D3D12_PRIMITIVE_TOPOLOGY_TYPE
+constexpr uint32_t kPointList = 1, kLineList = 2, kLineStrip = 3, kTriangleList = 4, kTriangleStrip = 5;  // D3D_PRIMITIVE_TOPOLOGY
+constexpr uint32_t kPoints = 1, kLines = 2, kTriangles = 3;                // D3D12_PRIMITIVE_TOPOLOGY_TYPE
 
 template <typename Command>
 bool Changed(const Command& a, const Command& b) { return memcmp(&a, &b, sizeof a) != 0; }  // these structs have no gaps
@@ -65,28 +65,37 @@ iv_status Encoder::Command(const iv_cmd_header& header, const uint8_t* data) {
     switch (header.type) {
     case IV_CMD_SET_TARGET:
         return As<iv_cmd_set_target>(header, data, [&](const auto& c) {
-            const auto *texture = Get<Texture>(c.texture), *depth = Get<Texture>(c.depth);
-            if ((c.texture && !texture) || (c.depth && !depth) || (depth && !IsDepth(depth->metal->pixelFormat()))) return IV_ERROR_INVALID;
-            state_.target = texture ? texture->metal.get() : nullptr;
-            state_.depth = depth ? depth->metal.get() : nullptr;
-            return IV_OK;
+            for (size_t i = 0; i < state_.targets.size(); ++i)
+                if (const iv_status status = Read(c.targets[i], false, state_.targets[i]); status != IV_OK) return status;
+            return Read(c.depth, true, state_.depth);
         });
     case IV_CMD_CLEAR_TARGET:
-        return As<iv_cmd_clear_target>(header, data, [&](const auto& c) {
-            const auto* texture = Get<Texture>(c.texture);
-            if (!texture) return IV_ERROR_INVALID;
-            if (pass_target_ == texture->metal.get()) EndPass();
-            Remember({texture->metal.get(), MTL::ClearColor(c.color[0], c.color[1], c.color[2], c.color[3]), 0});
+        return As<iv_cmd_clear_target>(header, data, [&](const auto& c) -> iv_status {
+            Clear clear;
+            if (const iv_status status = Read(c.target, false, clear.place); status != IV_OK || !clear.place) return status != IV_OK ? status : IV_ERROR_INVALID;
+            clear.color = MTL::ClearColor(c.color[0], c.color[1], c.color[2], c.color[3]);
+            if (!c.whole) return ClearPart(clear, c.rectangle);
+            Remember(clear);
             return IV_OK;
         });
     case IV_CMD_CLEAR_DEPTH:
-        return As<iv_cmd_clear_depth>(header, data, [&](const auto& c) {
-            const auto* texture = Get<Texture>(c.texture);
-            if (!texture || !IsDepth(texture->metal->pixelFormat())) return IV_ERROR_INVALID;
-            if (pass_depth_ == texture->metal.get()) EndPass();
-            Remember({texture->metal.get(), {}, c.depth});
+        return As<iv_cmd_clear_depth>(header, data, [&](const auto& c) -> iv_status {
+            Clear clear;
+            if (const iv_status status = Read(c.target, true, clear.place); status != IV_OK || !clear.place) return status != IV_OK ? status : IV_ERROR_INVALID;
+            clear.depth = c.depth;
+            clear.stencil = c.stencil;
+            clear.what = c.what & (HasStencil(clear.place.view->pixelFormat()) ? IV_CLEAR_DEPTH | IV_CLEAR_STENCIL : IV_CLEAR_DEPTH);
+            if (!clear.what) return IV_OK;
+            if (!c.whole) return ClearPart(clear, c.rectangle);
+            Remember(clear);
             return IV_OK;
         });
+    case IV_CMD_SET_STENCIL:
+        return As<iv_cmd_set_stencil>(header, data, [&](const auto& c) { state_.stencil = c; return IV_OK; });
+    case IV_CMD_COPY_TEXTURE:
+        return As<iv_cmd_copy_texture>(header, data, [&](const auto& c) { return CopyTexture(c); });
+    case IV_CMD_RESOLVE:
+        return As<iv_cmd_resolve>(header, data, [&](const auto& c) { return Resolve(c); });
     case IV_CMD_SET_ROOT_ARGUMENTS:
         return As<iv_cmd_set_root_arguments>(header, data, [&](const auto& c) {
             if (c.size > sizeof c.bytes) return IV_ERROR_INVALID;
@@ -163,21 +172,29 @@ Encoder::Ready Encoder::Prepare(bool with_arguments) {
     const Pipeline* pipeline = state_.pipeline;
     if (!pipeline) return Ready::kInvalid;
     // Metal wants a pass to have exactly what the pipeline has. Direct3D allows more to be set than the pipeline uses.
-    MTL::Texture* target = pipeline->target_format != MTL::PixelFormatInvalid ? state_.target : nullptr;
-    MTL::Texture* depth = pipeline->ignored_depth ? IgnoredDepth(target) : IsDepth(pipeline->depth_format) ? state_.depth : nullptr;
-    if ((target ? target->pixelFormat() : MTL::PixelFormatInvalid) != pipeline->target_format || (depth ? depth->pixelFormat() : MTL::PixelFormatInvalid) != pipeline->depth_format)
-        return Ready::kInvalid;
-    const MTL::Texture* picture = target ? target : depth;
+    Targets targets = {};
+    Place first;  // any of them, to learn the size
+    for (size_t i = 0; i < targets.size(); ++i) {
+        if (pipeline->targets[i] == MTL::PixelFormatInvalid) continue;
+        targets[i] = state_.targets[i];
+        if (!targets[i] || targets[i].view->pixelFormat() != pipeline->targets[i] || targets[i].view->sampleCount() != pipeline->samples) return Ready::kInvalid;
+        if (!first) first = targets[i];
+    }
+    const Place depth = pipeline->ignored_depth ? IgnoredDepth(first) : IsDepth(pipeline->depth_format) ? state_.depth : Place{};
+    if ((depth ? depth.view->pixelFormat() : MTL::PixelFormatInvalid) != pipeline->depth_format || (depth && depth.view->sampleCount() != pipeline->samples)) return Ready::kInvalid;
+    const Place picture = first ? first : depth;
     if (!picture) return Ready::kUnsupported;
-    const bool triangles = state_.topology == kTriangleList || state_.topology == kTriangleStrip;
-    if (!triangles && state_.topology != kPointList) return Ready::kUnsupported;
-    if (pipeline->topology != (triangles ? kTriangles : kPoints)) return Ready::kInvalid;
+    const uint32_t topology = state_.topology == kTriangleList || state_.topology == kTriangleStrip ? kTriangles : state_.topology == kLineList || state_.topology == kLineStrip ? kLines : state_.topology == kPointList ? kPoints : 0;
+    if (!topology) return Ready::kUnsupported;
+    if (pipeline->topology != topology) return Ready::kInvalid;
     const bool reads_arguments = pipeline->vertex_arguments || pipeline->mesh_arguments || pipeline->pixel_arguments;
     if (reads_arguments && !state_.arguments.size) return Ready::kInvalid;
-    if (depth && (depth->width() < picture->width() || depth->height() < picture->height())) return Ready::kInvalid;
+    if (depth && (depth.Width() < picture.Width() || depth.Height() < picture.Height())) return Ready::kInvalid;
+    int64_t width = picture.Width(), height = picture.Height();
+    for (const Place& target : targets)
+        if (target) width = std::min<int64_t>(width, target.Width()), height = std::min<int64_t>(height, target.Height());
 
     // Metal does not accept a scissor outside the target. Direct3D cuts it off, and draws nothing without one.
-    const auto width = static_cast<int64_t>(picture->width()), height = static_cast<int64_t>(picture->height());
     const int64_t left = std::clamp<int64_t>(state_.scissor.left, 0, width), right = std::clamp<int64_t>(state_.scissor.right, 0, width);
     const int64_t top = std::clamp<int64_t>(state_.scissor.top, 0, height), bottom = std::clamp<int64_t>(state_.scissor.bottom, 0, height);
     const iv_cmd_set_viewport& view = state_.viewport;
@@ -186,15 +203,15 @@ Encoder::Ready Encoder::Prepare(bool with_arguments) {
     for (uint32_t slot = 0; slot < std::size(state_.vertices); ++slot)
         if (pipeline->vertex_slots >> slot & 1 && !state_.vertices[slot].buffer) return Ready::kInvalid;
 
-    if (pass_ && (pass_target_ != target || pass_depth_ != depth)) EndPass();
+    if (pass_ && (pass_targets_ != targets || pass_depth_ != depth)) EndPass();
     // The shaders may read any other texture through a descriptor, so clears of those cannot wait any longer.
-    const auto other = [&] { return std::find_if(clears_.begin(), clears_.end(), [&](const Clear& c) { return c.texture != target && c.texture != depth; }); };
+    const auto other = [&] { return std::find_if(clears_.begin(), clears_.end(), [&](const Clear& c) { return c.place != depth && std::find(targets.begin(), targets.end(), c.place) == targets.end(); }); };
     for (auto clear = other(); clear != clears_.end(); clear = other()) {
         EndPass();
-        ClearNow(clear->texture);
+        ClearNow(Place(clear->place));
     }
     MakeRoomToCount();
-    if (!pass_) StartPass(target, depth);
+    if (!pass_) StartPass(targets, depth);
     if (set_.pipeline != pipeline) {
         const Pipeline* old = set_.pipeline;
         pass_->setRenderPipelineState(pipeline->metal.get());
@@ -202,6 +219,9 @@ Encoder::Ready Encoder::Prepare(bool with_arguments) {
         if (!old || old->front != pipeline->front) pass_->setFrontFacingWinding(pipeline->front);
         if (!old || old->depth_clip != pipeline->depth_clip) pass_->setDepthClipMode(pipeline->depth_clip);
         if (depth && (!old || old->depth.get() != pipeline->depth.get())) pass_->setDepthStencilState(pipeline->depth.get());
+        if (old ? old->fill != pipeline->fill : pipeline->fill != MTL::TriangleFillModeFill) pass_->setTriangleFillMode(pipeline->fill);
+        const auto bias = [](const Pipeline* p) { return p ? std::array{p->depth_bias, p->depth_bias_slope, p->depth_bias_clamp} : std::array<float, 3>{}; };
+        if (bias(old) != bias(pipeline)) pass_->setDepthBias(pipeline->depth_bias, pipeline->depth_bias_slope, pipeline->depth_bias_clamp);
         // Another pipeline may read other buffers, so give it all of them.
         set_.arguments = {};
         std::fill(std::begin(set_.vertices), std::end(set_.vertices), iv_cmd_set_vertex_buffer{});
@@ -211,6 +231,7 @@ Encoder::Ready Encoder::Prepare(bool with_arguments) {
         pass_->setScissorRect({static_cast<NS::UInteger>(left), static_cast<NS::UInteger>(top),
                                static_cast<NS::UInteger>(right - left), static_cast<NS::UInteger>(bottom - top)});
     if (Changed(set_.blend, state_.blend)) pass_->setBlendColor(state_.blend.factor[0], state_.blend.factor[1], state_.blend.factor[2], state_.blend.factor[3]);
+    if (Changed(set_.stencil, state_.stencil)) pass_->setStencilReferenceValues(state_.stencil.front, state_.stencil.back);
     const auto& arguments = state_.arguments;
     if (with_arguments && reads_arguments && Changed(set_.arguments, arguments)) {
         if (pipeline->vertex_arguments && pipeline->geometry) pass_->setObjectBytes(arguments.bytes, arguments.size, kIRArgumentBufferBindPoint);
@@ -249,7 +270,14 @@ iv_status Encoder::ToStatus(Ready ready) {
     return ready == Ready::kInvalid ? IV_ERROR_INVALID : ready == Ready::kUnsupported ? IV_ERROR_UNSUPPORTED : IV_OK;
 }
 MTL::IndexType Encoder::IndexType() const { return state_.indices.index_size == 2 ? MTL::IndexTypeUInt16 : MTL::IndexTypeUInt32; }
-MTL::PrimitiveType Encoder::Primitive() const { return state_.topology == kTriangleList ? MTL::PrimitiveTypeTriangle : MTL::PrimitiveTypeTriangleStrip; }
+MTL::PrimitiveType Encoder::Primitive() const {
+    switch (state_.topology) {
+    case kLineList: return MTL::PrimitiveTypeLine;
+    case kLineStrip: return MTL::PrimitiveTypeLineStrip;
+    case kTriangleList: return MTL::PrimitiveTypeTriangle;
+    default: return MTL::PrimitiveTypeTriangleStrip;
+    }
+}
 
 // Direct3D numbers vertices and instances from 0 in every draw, and Metal from the first one. Apple's converter puts
 // the subtraction into the shader, so nothing has to be done here.
@@ -323,36 +351,170 @@ iv_status Encoder::CopyBuffer(const iv_cmd_copy_buffer& copy) {
     return IV_OK;
 }
 
+namespace {
+// How large a level is. Copies of compressed textures move whole blocks, but Metal wants the size without the unused rest.
+MTL::Size SizeOf(const MTL::Texture& texture, uint32_t level) {
+    const auto smaller = [&](NS::UInteger size) { return std::max<NS::UInteger>(size >> level, 1); };
+    return MTL::Size(smaller(texture.width()), smaller(texture.height()), smaller(texture.depth()));
+}
+bool FitsLevel(const MTL::Texture& texture, uint32_t level, uint32_t layer, uint32_t layers, const MTL::Origin& at, const MTL::Size& size) {
+    if (level >= texture.mipmapLevelCount() || layer >= texture.arrayLength() || layers > texture.arrayLength() - layer) return false;
+    const MTL::Size all = SizeOf(texture, level);
+    const uint32_t block = BlockSize(texture.pixelFormat());
+    return size.width && size.height && size.depth && at.x + size.width <= all.width && at.y + size.height <= all.height && at.z + size.depth <= all.depth && !(at.x % block) && !(at.y % block);
+}
+}  // namespace
+
 iv_status Encoder::Copy(const iv_cmd_copy_texture_to_buffer& copy, bool to_texture) {
     const auto* texture = Get<Texture>(copy.texture);
     const auto* buffer = Get<Buffer>(copy.buffer);
-    if (!texture || !buffer || IsDepth(texture->metal->pixelFormat()) || copy.level >= texture->metal->mipmapLevelCount()) return IV_ERROR_INVALID;
-    const uint64_t width = std::max<uint64_t>(texture->metal->width() >> copy.level, 1), height = std::max<uint64_t>(texture->metal->height() >> copy.level, 1);
+    if (!texture || !buffer || texture->metal->sampleCount() > 1) return IV_ERROR_INVALID;
     const MTL::PixelFormat format = texture->metal->pixelFormat();
-    const uint64_t row = Blocks(copy.width, format) * BytesPerBlock(format);
-    if (!copy.width || !copy.height || copy.row_pitch < row || uint64_t{copy.x} + copy.width > width || uint64_t{copy.y} + copy.height > height || copy.x % BlockSize(format) || copy.y % BlockSize(format) ||
-        !Fits(*buffer, copy.buffer_offset, uint64_t{copy.row_pitch} * (Blocks(copy.height, format) - 1) + row))
+    if (copy.stencil && !HasStencil(format)) return IV_ERROR_INVALID;
+    const auto origin = MTL::Origin(copy.x, copy.y, copy.z);
+    const auto size = MTL::Size(copy.width, copy.height, copy.depth);
+    if (!FitsLevel(*texture->metal.get(), copy.level, copy.layer, 1, origin, size)) return IV_ERROR_INVALID;
+    const uint64_t row = Blocks(copy.width, format) * (copy.stencil ? 1 : BytesPerBlock(format)), rows = Blocks(copy.height, format);
+    if (copy.row_pitch < row || (copy.depth > 1 && copy.slice_pitch < uint64_t{copy.row_pitch} * rows) ||
+        !Fits(*buffer, copy.buffer_offset, uint64_t{copy.slice_pitch} * (copy.depth - 1) + uint64_t{copy.row_pitch} * (rows - 1) + row))
         return IV_ERROR_INVALID;
-    EndPass();
-    if (Pending(texture->metal.get()) != clears_.end()) ClearNow(texture->metal.get());
-    const auto origin = MTL::Origin(copy.x, copy.y, 0);
-    const auto size = MTL::Size(copy.width, copy.height, 1);
+    ClearTexture(texture);
+    const MTL::BlitOption part = !HasStencil(format) ? MTL::BlitOptionNone : copy.stencil ? MTL::BlitOptionStencilFromDepthStencil : MTL::BlitOptionDepthFromDepthStencil;
+    const uint64_t slice = copy.depth > 1 ? copy.slice_pitch : 0;
     auto* encoder = StartCopy();
-    if (to_texture) encoder->copyFromBuffer(buffer->metal.get(), copy.buffer_offset, copy.row_pitch, 0, size, texture->metal.get(), 0, copy.level, origin);
-    else encoder->copyFromTexture(texture->metal.get(), 0, copy.level, origin, size, buffer->metal.get(), copy.buffer_offset, copy.row_pitch, 0);
+    if (to_texture) encoder->copyFromBuffer(buffer->metal.get(), copy.buffer_offset, copy.row_pitch, slice, size, texture->metal.get(), copy.layer, copy.level, origin, part);
+    else encoder->copyFromTexture(texture->metal.get(), copy.layer, copy.level, origin, size, buffer->metal.get(), copy.buffer_offset, copy.row_pitch, slice, part);
     EndCopy(encoder);
     return IV_OK;
 }
 
-// ---- Passes ----
+iv_status Encoder::CopyTexture(const iv_cmd_copy_texture& copy) {
+    auto *to = Get<Texture>(copy.to), *from = Get<Texture>(copy.from);
+    if (!to || !from || !copy.layers || to->metal->sampleCount() != from->metal->sampleCount()) return IV_ERROR_INVALID;
+    const auto to_at = MTL::Origin(copy.to_x, copy.to_y, copy.to_z), from_at = MTL::Origin(copy.from_x, copy.from_y, copy.from_z);
+    const auto size = MTL::Size(copy.width, copy.height, copy.depth);
+    if (!FitsLevel(*to->metal.get(), copy.to_level, copy.to_layer, copy.layers, to_at, size) || !FitsLevel(*from->metal.get(), copy.from_level, copy.from_layer, copy.layers, from_at, size)) return IV_ERROR_INVALID;
+    // Metal copies only between equal formats. A view of one of them in the format of the other makes them equal.
+    const auto same = [](Texture& texture, MTL::PixelFormat format) {
+        MTL::Texture* all = texture.metal.get();
+        return all->pixelFormat() == format ? all : texture.View(all->textureType(), format, NS::Range(0, all->mipmapLevelCount()), NS::Range(0, all->arrayLength()));
+    };
+    MTL::Texture *target = to->metal.get(), *source = from->metal.get();
+    if (to->CanShow(source->pixelFormat())) target = same(*to, source->pixelFormat());
+    else if (from->CanShow(target->pixelFormat())) source = same(*from, target->pixelFormat());
+    else return IV_ERROR_UNSUPPORTED;
+    if (!target || !source) return IV_ERROR_OUT_OF_MEMORY;
+    ClearTexture(to);
+    ClearTexture(from);
+    auto* encoder = StartCopy();
+    for (uint32_t i = 0; i < copy.layers; ++i) encoder->copyFromTexture(source, copy.from_layer + i, copy.from_level, from_at, size, target, copy.to_layer + i, copy.to_level, to_at);
+    EndCopy(encoder);
+    return IV_OK;
+}
 
-std::vector<Encoder::Clear>::iterator Encoder::Pending(const MTL::Texture* texture) {
-    return std::find_if(clears_.begin(), clears_.end(), [&](const Clear& clear) { return clear.texture == texture; });
+iv_status Encoder::Resolve(const iv_cmd_resolve& resolve) {
+    Place to, from;
+    if (Read(resolve.to, false, to) != IV_OK || Read(resolve.from, false, from) != IV_OK || !to || !from) return IV_ERROR_INVALID;
+    if (from.view->sampleCount() < 2 || to.view->sampleCount() != 1 || to.view->pixelFormat() != from.view->pixelFormat() || to.Width() != from.Width() || to.Height() != from.Height() || to.layers != 1 || from.layers != 1)
+        return IV_ERROR_INVALID;
+    if (KindOf(from.view->pixelFormat()) != ValueKind::kFloat) return IV_ERROR_INVALID;
+    ClearTexture(to.owner);
+    ClearTexture(from.owner);
+    EndWork();
+    auto* descriptor = MTL::RenderPassDescriptor::renderPassDescriptor();
+    auto* attachment = descriptor->colorAttachments()->object(0);
+    attachment->setTexture(from.view);
+    attachment->setSlice(from.layer);
+    attachment->setLoadAction(MTL::LoadActionLoad);
+    attachment->setResolveTexture(to.view);
+    attachment->setResolveLevel(to.level);
+    attachment->setResolveSlice(to.layer);
+    attachment->setStoreAction(MTL::StoreActionStoreAndMultisampleResolve);  // Direct3D keeps the samples
+    auto* encoder = commands_->renderCommandEncoder(descriptor);
+    encoder->waitForFence(order_, MTL::RenderStageVertex);
+    encoder->updateFence(order_, MTL::RenderStageFragment);
+    encoder->endEncoding();
+    return IV_OK;
+}
+
+// ---- Passes and clears ----
+
+iv_status Encoder::Read(const iv_target& target, bool depth, Place& place) {
+    place = {};
+    if (!target.texture) return IV_OK;
+    auto* texture = Get<Texture>(target.texture);
+    if (!texture) return IV_ERROR_INVALID;
+    MTL::Texture* all = texture->metal.get();
+    const MTL::PixelFormat format = ToMetalFormat(target.format);
+    if (IsDepth(format) != depth || !texture->CanShow(format) || !(all->usage() & MTL::TextureUsageRenderTarget)) return IV_ERROR_INVALID;
+    const uint64_t layers = all->textureType() == MTL::TextureType3D ? std::max<uint64_t>(all->depth() >> target.level, 1) : all->arrayLength();
+    if (target.level >= all->mipmapLevelCount() || !target.layers || target.layer >= layers || target.layers > layers - target.layer) return IV_ERROR_INVALID;
+    if (format != all->pixelFormat()) all = texture->View(all->textureType(), format, NS::Range(0, all->mipmapLevelCount()), NS::Range(0, all->arrayLength()));
+    if (!all) return IV_ERROR_OUT_OF_MEMORY;
+    place = {texture, all, target.level, target.layer, target.layers};
+    return IV_OK;
+}
+
+std::vector<Encoder::Clear>::iterator Encoder::Pending(const Place& place) {
+    return std::find_if(clears_.begin(), clears_.end(), [&](const Clear& clear) { return clear.place == place; });
+}
+
+bool Encoder::PassUses(const Texture* texture) const {
+    return pass_ && texture && (pass_depth_.owner == texture || std::any_of(pass_targets_.begin(), pass_targets_.end(), [&](const Place& p) { return p.owner == texture; }));
 }
 
 void Encoder::Remember(const Clear& clear) {
-    if (const auto found = Pending(clear.texture); found != clears_.end()) *found = clear;
-    else clears_.push_back(clear);
+    if (PassUses(clear.place.owner)) EndPass();
+    if (const auto same = Pending(clear.place); same != clears_.end()) {
+        if (!clear.what) same->color = clear.color;
+        if (clear.what & IV_CLEAR_DEPTH) same->depth = clear.depth;
+        if (clear.what & IV_CLEAR_STENCIL) same->stencil = clear.stencil;
+        same->what |= clear.what;
+        return;
+    }
+    // An earlier clear of a part of the same pixels must come first.
+    const auto overlapping = [&] { return std::find_if(clears_.begin(), clears_.end(), [&](const Clear& c) { return c.place.Overlaps(clear.place); }); };
+    for (auto other = overlapping(); other != clears_.end(); other = overlapping()) {
+        EndPass();
+        ClearNow(Place(other->place));
+    }
+    clears_.push_back(clear);
+}
+
+// Clears a rectangle by drawing, because Metal clears only whole targets.
+iv_status Encoder::ClearPart(const Clear& clear, const iv_rectangle& part) {
+    const Place& place = clear.place;
+    const int64_t width = place.Width(), height = place.Height();
+    const int64_t left = std::clamp<int64_t>(part.left, 0, width), right = std::clamp<int64_t>(part.right, 0, width);
+    const int64_t top = std::clamp<int64_t>(part.top, 0, height), bottom = std::clamp<int64_t>(part.bottom, 0, height);
+    if (left >= right || top >= bottom) return IV_OK;
+    const auto* means = device_.GetClear(place.view->pixelFormat(), static_cast<uint32_t>(place.view->sampleCount()));
+    if (!means) return IV_ERROR_FAILED;
+    EndPass();
+    for (auto other = clears_.begin(); other != clears_.end();) {  // an earlier clear of other parts
+        if (other->place.Overlaps(place) && other->place != place) {
+            ClearNow(Place(other->place));
+            other = clears_.begin();
+        } else ++other;
+    }
+    Targets targets = {};
+    if (!clear.what) targets[0] = place;
+    StartPass(targets, clear.what ? place : Place{});
+    pass_->setRenderPipelineState(means->pipeline.get());
+    if (clear.what) {
+        pass_->setDepthStencilState(means->states[clear.what].get());
+        pass_->setStencilReferenceValue(clear.stencil);
+    } else {
+        const float color[4] = {static_cast<float>(clear.color.red), static_cast<float>(clear.color.green), static_cast<float>(clear.color.blue), static_cast<float>(clear.color.alpha)};
+        pass_->setFragmentBytes(color, sizeof color, 0);
+    }
+    const float depth = clear.what ? static_cast<float>(clear.depth) : 0;
+    pass_->setVertexBytes(&depth, sizeof depth, 0);
+    pass_->setViewport({0, 0, static_cast<double>(width), static_cast<double>(height), 0, 1});
+    pass_->setScissorRect({static_cast<NS::UInteger>(left), static_cast<NS::UInteger>(top), static_cast<NS::UInteger>(right - left), static_cast<NS::UInteger>(bottom - top)});
+    pass_->drawPrimitives(MTL::PrimitiveTypeTriangle, NS::UInteger(0), NS::UInteger(3), NS::UInteger(place.layers));
+    EndPass();  // nothing that was set here may stay
+    return IV_OK;
 }
 
 void Encoder::EndPass() {
@@ -361,62 +523,107 @@ void Encoder::EndPass() {
     pass_->updateFence(order_, MTL::RenderStageFragment);
     pass_->endEncoding();
     pass_ = nullptr;
-    pass_target_ = pass_depth_ = nullptr;
+    pass_targets_ = {};
+    pass_depth_ = {};
     pass_can_count_ = counting_ = false;
 }
 
 // A depth buffer as large as the picture, for shaders whose depth goes nowhere. It exists only inside the GPU while a pass
 // draws, and takes no memory.
-MTL::Texture* Encoder::IgnoredDepth(const MTL::Texture* target) {
-    if (!target) return nullptr;
-    if (!ignored_depth_ || ignored_depth_->width() != target->width() || ignored_depth_->height() != target->height()) {
-        auto* descriptor = MTL::TextureDescriptor::texture2DDescriptor(ToMetalFormat(kIgnoredDepth), target->width(), target->height(), false);
+Encoder::Place Encoder::IgnoredDepth(const Place& target) {
+    if (!target) return {};
+    const uint32_t width = target.Width(), height = target.Height(), samples = static_cast<uint32_t>(target.view->sampleCount());
+    const MTL::Texture* old = ignored_depth_.get();
+    if (!old || old->width() != width || old->height() != height || old->sampleCount() != samples || old->arrayLength() != target.layers) {
+        auto* descriptor = MTL::TextureDescriptor::texture2DDescriptor(ToMetalFormat(kIgnoredDepth), width, height, false);
+        const bool several = target.layers > 1;
+        descriptor->setTextureType(samples > 1 ? (several ? MTL::TextureType2DMultisampleArray : MTL::TextureType2DMultisample) : several ? MTL::TextureType2DArray : MTL::TextureType2D);
+        descriptor->setSampleCount(samples);
+        descriptor->setArrayLength(target.layers);
         descriptor->setUsage(MTL::TextureUsageRenderTarget);
         descriptor->setStorageMode(MTL::StorageModeMemoryless);
         EndPass();  // it may use the old one
         ignored_depth_ = Own(device_.metal->newTexture(descriptor));
     }
-    return ignored_depth_.get();
+    return {nullptr, ignored_depth_.get(), 0, 0, target.layers};
 }
 
 void Encoder::ClearAllNow() {
     if (clears_.empty()) return;
     EndPass();
-    while (!clears_.empty()) ClearNow(clears_.back().texture);
+    while (!clears_.empty()) ClearNow(Place(clears_.back().place));
 }
 
-void Encoder::ClearNow(MTL::Texture* texture) {
-    const bool depth = IsDepth(texture->pixelFormat());
-    StartPass(depth ? nullptr : texture, depth ? texture : nullptr);
+void Encoder::ClearTexture(const Texture* texture) {
+    if (PassUses(texture)) EndPass();
+    const auto next = [&] { return std::find_if(clears_.begin(), clears_.end(), [&](const Clear& c) { return c.place.owner == texture; }); };
+    for (auto clear = next(); clear != clears_.end(); clear = next()) {
+        EndPass();
+        ClearNow(Place(clear->place));
+    }
+}
+
+void Encoder::ClearNow(const Place& place) {
+    const bool depth = IsDepth(place.view->pixelFormat());
+    Targets targets = {};
+    if (!depth) targets[0] = place;
+    StartPass(targets, depth ? place : Place{});
     EndPass();
 }
 
-// Clears each texture if a clear is waiting for it, and keeps its content otherwise.
-void Encoder::StartPass(MTL::Texture* target, MTL::Texture* depth) {
+// Clears each target if a clear is waiting for it, and keeps its content otherwise.
+void Encoder::StartPass(const Targets& targets, const Place& depth) {
     EndCompute();
     auto* descriptor = MTL::RenderPassDescriptor::renderPassDescriptor();
-    const auto attach = [&](MTL::RenderPassAttachmentDescriptor* attachment, MTL::Texture* texture) {
-        attachment->setTexture(texture);
+    uint32_t layers = UINT32_MAX;
+    bool volume = false;
+    const auto attach = [&](MTL::RenderPassAttachmentDescriptor* attachment, const Place& place) {
+        attachment->setTexture(place.view);
+        attachment->setLevel(place.level);
+        const bool deep = place.view->textureType() == MTL::TextureType3D;
+        volume |= deep;
+        if (deep) attachment->setDepthPlane(place.layer);
+        else attachment->setSlice(place.layer);
         attachment->setLoadAction(MTL::LoadActionLoad);
         attachment->setStoreAction(MTL::StoreActionStore);
-        const auto clear = Pending(texture);
-        if (clear == clears_.end()) return;
-        attachment->setLoadAction(MTL::LoadActionClear);
-        if (texture == depth) descriptor->depthAttachment()->setClearDepth(clear->depth);
-        else descriptor->colorAttachments()->object(0)->setClearColor(clear->color);
-        clears_.erase(clear);
+        layers = std::min(layers, place.layers);
     };
-    if (target) attach(descriptor->colorAttachments()->object(0), target);
-    if (depth && depth == ignored_depth_.get()) {
-        descriptor->depthAttachment()->setTexture(depth);
-        descriptor->depthAttachment()->setLoadAction(MTL::LoadActionDontCare);
-        descriptor->depthAttachment()->setStoreAction(MTL::StoreActionDontCare);
-    } else if (depth) attach(descriptor->depthAttachment(), depth);
+    for (size_t i = 0; i < targets.size(); ++i) {
+        if (!targets[i]) continue;
+        auto* attachment = descriptor->colorAttachments()->object(i);
+        attach(attachment, targets[i]);
+        const auto clear = Pending(targets[i]);
+        if (clear == clears_.end()) continue;
+        attachment->setLoadAction(MTL::LoadActionClear);
+        attachment->setClearColor(clear->color);
+        clears_.erase(clear);
+    }
+    if (depth) {
+        attach(descriptor->depthAttachment(), depth);
+        const bool stencil = HasStencil(depth.view->pixelFormat());
+        if (stencil) attach(descriptor->stencilAttachment(), depth);
+        if (!depth.owner) {  // see IgnoredDepth
+            descriptor->depthAttachment()->setLoadAction(MTL::LoadActionDontCare);
+            descriptor->depthAttachment()->setStoreAction(MTL::StoreActionDontCare);
+        } else if (const auto clear = Pending(depth); clear != clears_.end()) {
+            if (clear->what & IV_CLEAR_DEPTH) {
+                descriptor->depthAttachment()->setLoadAction(MTL::LoadActionClear);
+                descriptor->depthAttachment()->setClearDepth(clear->depth);
+            }
+            if (stencil && clear->what & IV_CLEAR_STENCIL) {
+                descriptor->stencilAttachment()->setLoadAction(MTL::LoadActionClear);
+                descriptor->stencilAttachment()->setClearStencil(clear->stencil);
+            }
+            clears_.erase(clear);
+        }
+    }
+    // Shaders may choose the layer, also when there is only one. Metal does not allow that length for a 3D texture.
+    if (layers != UINT32_MAX && (layers > 1 || !volume)) descriptor->setRenderTargetArrayLength(layers);
     descriptor->setVisibilityResultBuffer(parts_);  // or none, when nobody has asked for pixels yet
     pass_can_count_ = parts_ != nullptr;
     pass_ = commands_->renderCommandEncoder(descriptor);
     pass_->waitForFence(order_, MTL::RenderStageVertex | MTL::RenderStageObject | MTL::RenderStageMesh);
-    pass_target_ = target;
+    pass_targets_ = targets;
     pass_depth_ = depth;
     set_ = {};  // a new pass knows nothing of the one before
     set_.blend = {};  // Metal begins with zeros, and Direct3D with ones

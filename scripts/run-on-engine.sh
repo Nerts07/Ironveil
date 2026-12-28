@@ -18,7 +18,7 @@ export IRONVEIL_HOME="$folder/home"
 mkdir -p "$IRONVEIL_HOME"
 ln -sfn "$real/runtimes" "$IRONVEIL_HOME/runtimes"
 ln -sfn "$real/templates" "$IRONVEIL_HOME/templates"
-cp -c build/wine/* "$folder/"
-cp -c "${files[@]}" "$folder/"
+cp -cR "${files[@]}" "$folder/"  # with folders, because games have their content in them
+cp -c build/wine/* "$folder/"    # last, so that an older copy of the engine beside the program does not win
 exec app/.build/debug/ironveil-cli run --env WINEDEBUG=+loaddll --env "WINEDLLOVERRIDES=d3d12,dxgi=n" \
   ${extra[@]+"${extra[@]}"} --share "$PWD" "$folder/$program" "$@"

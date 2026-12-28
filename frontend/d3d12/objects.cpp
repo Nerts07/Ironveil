@@ -4,6 +4,7 @@
 #include "shader_checksum.h"
 
 #include <algorithm>
+#include <bit>
 #include <climits>
 #include <cstdio>
 #include <cstring>
@@ -76,18 +77,21 @@ HRESULT ReadInputLayout(const D3D12_INPUT_LAYOUT_DESC& layout, std::vector<iv_in
         const D3D12_INPUT_ELEMENT_DESC& element = layout.pInputElementDescs[i];
         iv_input_element input = {};
         if (!element.SemanticName || element.InputSlot >= std::size(next)) return E_INVALIDARG;
-        if (element.InputSlotClass != D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA) return NotImplemented("vertex data for each instance");
+        const bool per_instance = element.InputSlotClass == D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA;
+        if (!per_instance && (element.InputSlotClass != D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA || element.InstanceDataStepRate)) return E_INVALIDARG;
         if (element.InputSlot >= 16) return NotImplemented("more than 16 vertex buffers");
         const Format format = FormatOf(element.Format);
-        if (!format.Can(kVertex)) return NotImplemented("a vertex format other than floats or RGBA with 8 bits");
+        if (!format.Can(kVertex)) return NotImplemented("a vertex format that has no test");
         input.name_length = static_cast<uint32_t>(strlen(element.SemanticName));
         const int length = snprintf(input.name, sizeof input.name, "%s%u", element.SemanticName, element.SemanticIndex);
         if (length < 0 || static_cast<size_t>(length) >= sizeof input.name) return NotImplemented("a very long semantic name");
         for (char& c : input.name) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;  // Direct3D ignores the case
         input.format = static_cast<uint32_t>(element.Format);
         input.slot = element.InputSlot;
-        input.offset = element.AlignedByteOffset == D3D12_APPEND_ALIGNED_ELEMENT ? next[element.InputSlot] : element.AlignedByteOffset;
-        if (input.offset % 4) return E_INVALIDARG;  // all these formats start at multiples of 4
+        input.per_instance = per_instance;
+        input.step = element.InstanceDataStepRate;
+        input.offset = element.AlignedByteOffset == D3D12_APPEND_ALIGNED_ELEMENT ? (next[element.InputSlot] + format.part - 1) / format.part * format.part : element.AlignedByteOffset;
+        if (input.offset % format.part) return E_INVALIDARG;
         next[element.InputSlot] = input.offset + format.size;
         inputs.push_back(input);
     }
@@ -141,28 +145,34 @@ HRESULT PipelineState::Check(const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc, Pla
     // Say no to everything that would be ignored. A pipeline that draws something else is worse than none.
     const auto& raster = desc.RasterizerState;
     // Without a test, the depth buffer is neither read nor written, and its format does not matter.
-    const bool depth = desc.DepthStencilState.DepthEnable && desc.DSVFormat != DXGI_FORMAT_UNKNOWN;
-    // Without a pixel shader, nothing is written into the render target, so leave it out.
-    const Uses uses = plan.uses = {false, desc.NumRenderTargets != 0 && desc.PS.pShaderBytecode, depth, desc.GS.BytecodeLength != 0, desc.PrimitiveTopologyType};
+    const bool has_depth = desc.DepthStencilState.DepthEnable && desc.DSVFormat != DXGI_FORMAT_UNKNOWN;
+    const bool has_stencil = desc.DepthStencilState.StencilEnable && DepthOf(desc.DSVFormat).has_stencil;
+    Uses& uses = plan.uses = {};
+    uses.depth = has_depth || has_stencil;
+    uses.depth_format = uses.depth ? desc.DSVFormat : DXGI_FORMAT_UNKNOWN;
+    uses.geometry = desc.GS.BytecodeLength != 0;
+    uses.topology = desc.PrimitiveTopologyType;
+    uses.samples = desc.SampleDesc.Count;
+    if (desc.NumRenderTargets > IV_MAX_TARGETS) return E_INVALIDARG;
+    // Without a pixel shader, nothing is written into the render targets, so leave them out.
+    bool any_target = false;
+    for (UINT i = 0; i < desc.NumRenderTargets && desc.PS.pShaderBytecode; ++i) any_target |= (uses.targets[i] = desc.RTVFormats[i]) != DXGI_FORMAT_UNKNOWN;
     if (!desc.pRootSignature) return NotImplemented("a pipeline with its root signature inside the shader");
     if (!desc.VS.pShaderBytecode) return E_INVALIDARG;
     if (desc.DS.BytecodeLength || desc.HS.BytecodeLength) return NotImplemented("tessellation");
     if (uses.geometry && !desc.PS.pShaderBytecode) return NotImplemented("a pipeline with a geometry shader, but without a pixel shader");
     if (desc.StreamOutput.NumEntries || desc.StreamOutput.NumStrides) return NotImplemented("stream output");
-    if (desc.BlendState.AlphaToCoverageEnable) return NotImplemented("alpha to coverage");
     if (desc.SampleMask != UINT_MAX) return NotImplemented("a sample mask");
-    if (raster.FillMode != D3D12_FILL_MODE_SOLID) return NotImplemented("wireframe drawing");
-    if (raster.DepthBias || raster.DepthBiasClamp != 0 || raster.SlopeScaledDepthBias != 0) return NotImplemented("depth bias");
     if (raster.ConservativeRaster || raster.ForcedSampleCount) return NotImplemented("conservative rasterization");
-    if (desc.DepthStencilState.StencilEnable) return NotImplemented("stencil tests");
-    if (uses.depth && desc.DSVFormat != DXGI_FORMAT_D32_FLOAT && desc.DSVFormat != DXGI_FORMAT_D16_UNORM) return NotImplemented("a depth buffer other than D32_FLOAT and D16_UNORM");
-    if (desc.IBStripCutValue != D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED) return NotImplemented("cutting triangle strips");
-    if (uses.topology != D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE && !(uses.topology == D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT && uses.geometry))
-        return NotImplemented("a pipeline for lines or patches, or for points without a geometry shader");
-    if (desc.NumRenderTargets > 1) return NotImplemented("a pipeline for several render targets");
-    if (uses.target && !FormatOf(desc.RTVFormats[0]).Can(kTarget)) return NotImplemented("a pipeline for a render target in a format that has no test");
-    if (!uses.target && !uses.depth) return NotImplemented("a pipeline without a render target and a depth buffer");
-    if (desc.SampleDesc.Count != 1) return NotImplemented("multisampling");
+    if (raster.FillMode != D3D12_FILL_MODE_SOLID && raster.FillMode != D3D12_FILL_MODE_WIREFRAME) return E_INVALIDARG;
+    if (uses.depth && DepthOf(desc.DSVFormat).draw != desc.DSVFormat) return E_INVALIDARG;  // no depth buffer, or one without a type
+    if (desc.IBStripCutValue > D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFFFFFF) return E_INVALIDARG;  // Metal always cuts strips at the highest index
+    if (uses.topology != D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE && uses.topology != (uses.geometry ? D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT : D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE))
+        return NotImplemented("a pipeline for patches, for points without a geometry shader, or for lines with one");
+    for (const DXGI_FORMAT format : uses.targets)
+        if (format != DXGI_FORMAT_UNKNOWN && (!FormatOf(format).Can(kTarget) || FormatOf(format).Can(kNoType))) return NotImplemented("a pipeline for a render target in a format that has no test");
+    if (!any_target && !uses.depth) return NotImplemented("a pipeline without a render target and a depth buffer");
+    if ((uses.samples != 1 && uses.samples != 2 && uses.samples != 4) || desc.SampleDesc.Quality) return E_INVALIDARG;
     if (desc.Flags != D3D12_PIPELINE_STATE_FLAG_NONE) return NotImplemented("pipeline flags");
 
     if (const HRESULT hr = ReadInputLayout(desc.InputLayout, plan.inputs); FAILED(hr)) return hr;
@@ -179,19 +189,40 @@ HRESULT PipelineState::Check(const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc, Pla
     params.topology = static_cast<uint32_t>(uses.topology);
     params.root_signature = ToAddress(root.data());
     params.root_signature_size = root.size();
-    if (uses.target) {
-        const auto& target = desc.BlendState.RenderTarget[0];
-        if (const HRESULT hr = ReadBlending(target, params.blend); FAILED(hr)) return hr;
-        params.target_format = static_cast<uint32_t>(desc.RTVFormats[0]);
-        params.write_mask = target.RenderTargetWriteMask;
+    for (size_t i = 0; i < uses.targets.size(); ++i) {
+        if (uses.targets[i] == DXGI_FORMAT_UNKNOWN) continue;
+        const auto& target = desc.BlendState.RenderTarget[desc.BlendState.IndependentBlendEnable ? i : 0];  // otherwise the first one is for all
+        if (const HRESULT hr = ReadBlending(target, params.targets[i].blend); FAILED(hr)) return hr;
+        if (target.BlendEnable && !FormatOf(uses.targets[i]).Can(kBlend)) {  // whole numbers cannot be mixed
+            if (!i || desc.BlendState.IndependentBlendEnable) return E_INVALIDARG;
+            params.targets[i].blend = {};  // the rule was meant for the others
+        }
+        params.targets[i].format = static_cast<uint32_t>(uses.targets[i]);
+        params.targets[i].write_mask = target.RenderTargetWriteMask;
     }
+    params.samples = uses.samples;
+    params.alpha_to_coverage = desc.BlendState.AlphaToCoverageEnable && uses.samples > 1 ? 1 : 0;
+    params.wireframe = raster.FillMode == D3D12_FILL_MODE_WIREFRAME ? 1 : 0;
+    params.depth_bias = raster.DepthBias;
+    params.depth_bias_clamp = raster.DepthBiasClamp;
+    params.depth_bias_slope = raster.SlopeScaledDepthBias;
     params.cull_mode = static_cast<uint32_t>(raster.CullMode);
     params.front_counter_clockwise = raster.FrontCounterClockwise ? 1 : 0;
     params.depth_clip = raster.DepthClipEnable ? 1 : 0;
     if (uses.depth) {
         params.depth_format = static_cast<uint32_t>(desc.DSVFormat);
-        params.depth_write = desc.DepthStencilState.DepthWriteMask == D3D12_DEPTH_WRITE_MASK_ALL ? 1 : 0;
-        params.depth_compare = static_cast<uint32_t>(desc.DepthStencilState.DepthFunc);
+        params.depth_write = has_depth && desc.DepthStencilState.DepthWriteMask == D3D12_DEPTH_WRITE_MASK_ALL ? 1 : 0;
+        params.depth_compare = static_cast<uint32_t>(has_depth ? desc.DepthStencilState.DepthFunc : D3D12_COMPARISON_FUNC_ALWAYS);
+    }
+    if (has_stencil) {
+        const auto face = [](const D3D12_DEPTH_STENCILOP_DESC& f) {
+            return iv_stencil_face{static_cast<uint32_t>(f.StencilFailOp), static_cast<uint32_t>(f.StencilDepthFailOp), static_cast<uint32_t>(f.StencilPassOp), static_cast<uint32_t>(f.StencilFunc)};
+        };
+        params.stencil = 1;
+        params.stencil_read_mask = desc.DepthStencilState.StencilReadMask;
+        params.stencil_write_mask = desc.DepthStencilState.StencilWriteMask;
+        params.front = face(desc.DepthStencilState.FrontFace);
+        params.back = face(desc.DepthStencilState.BackFace);
     }
     params.input_count = static_cast<uint32_t>(plan.inputs.size());
 
@@ -200,8 +231,13 @@ HRESULT PipelineState::Check(const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc, Pla
     digest.AddContainer(params.pixel_shader, params.pixel_shader_size);
     digest.AddContainer(params.geometry_shader, params.geometry_shader_size);
     digest.AddContainer(params.root_signature, params.root_signature_size);
-    digest.Add(params.blend);
-    for (const uint32_t number : {params.target_format, params.write_mask, params.cull_mode, params.front_counter_clockwise, params.depth_clip, params.depth_format, params.depth_write,
+    for (const auto& target : params.targets) digest.Add(target);
+    digest.Add(params.front);
+    digest.Add(params.back);
+    for (const uint32_t number : {params.samples, params.alpha_to_coverage, params.wireframe, static_cast<uint32_t>(params.depth_bias), std::bit_cast<uint32_t>(params.depth_bias_clamp),
+                                  std::bit_cast<uint32_t>(params.depth_bias_slope), params.stencil, params.stencil_read_mask, params.stencil_write_mask})
+        digest.Add(number);
+    for (const uint32_t number : {params.cull_mode, params.front_counter_clockwise, params.depth_clip, params.depth_format, params.depth_write,
                                   params.depth_compare, params.topology, params.input_count})
         digest.Add(number);
     for (const auto& input : plan.inputs) digest.Add(input);

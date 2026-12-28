@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <functional>
 
 #include "objects.h"
@@ -35,15 +36,15 @@ public:
     void STDMETHODCALLTYPE Dispatch(UINT x, UINT y, UINT z) override;
     void STDMETHODCALLTYPE CopyBufferRegion(ID3D12Resource* to, UINT64 to_offset, ID3D12Resource* from, UINT64 from_offset, UINT64 size) override;
     void STDMETHODCALLTYPE CopyTextureRegion(const D3D12_TEXTURE_COPY_LOCATION* to, UINT x, UINT y, UINT z, const D3D12_TEXTURE_COPY_LOCATION* from, const D3D12_BOX* box) override;
-    void STDMETHODCALLTYPE CopyResource(ID3D12Resource*, ID3D12Resource*) override { Missing("CopyResource"); }
+    void STDMETHODCALLTYPE CopyResource(ID3D12Resource* to, ID3D12Resource* from) override;
     void STDMETHODCALLTYPE CopyTiles(ID3D12Resource*, const D3D12_TILED_RESOURCE_COORDINATE*, const D3D12_TILE_REGION_SIZE*, ID3D12Resource*, UINT64, D3D12_TILE_COPY_FLAGS) override { Missing("CopyTiles"); }
-    void STDMETHODCALLTYPE ResolveSubresource(ID3D12Resource*, UINT, ID3D12Resource*, UINT, DXGI_FORMAT) override { Missing("ResolveSubresource"); }
+    void STDMETHODCALLTYPE ResolveSubresource(ID3D12Resource* to, UINT to_part, ID3D12Resource* from, UINT from_part, DXGI_FORMAT format) override;
     void STDMETHODCALLTYPE IASetPrimitiveTopology(D3D12_PRIMITIVE_TOPOLOGY topology) override;
     void STDMETHODCALLTYPE RSSetViewports(UINT count, const D3D12_VIEWPORT* viewports) override;
     void STDMETHODCALLTYPE RSSetScissorRects(UINT count, const D3D12_RECT* rects) override;
     void STDMETHODCALLTYPE OMSetBlendFactor(const FLOAT* factor) override;
-    void STDMETHODCALLTYPE OMSetStencilRef(UINT) override {}  // only stencil tests use it, and pipelines with those are refused
-    void STDMETHODCALLTYPE OMSetFrontAndBackStencilRef(UINT, UINT) override {}
+    void STDMETHODCALLTYPE OMSetStencilRef(UINT number) override { OMSetFrontAndBackStencilRef(number, number); }
+    void STDMETHODCALLTYPE OMSetFrontAndBackStencilRef(UINT front, UINT back) override;
     void STDMETHODCALLTYPE SetPipelineState(ID3D12PipelineState* pipeline) override;
     void STDMETHODCALLTYPE ResourceBarrier(UINT count, const D3D12_RESOURCE_BARRIER* barriers) override;
     void STDMETHODCALLTYPE Barrier(UINT32 count, const D3D12_BARRIER_GROUP* groups) override;
@@ -75,7 +76,10 @@ public:
     void STDMETHODCALLTYPE ClearUnorderedAccessViewFloat(D3D12_GPU_DESCRIPTOR_HANDLE, D3D12_CPU_DESCRIPTOR_HANDLE view, ID3D12Resource* resource, const FLOAT* values, UINT count, const D3D12_RECT*) override {
         ClearWritable(view, resource, values, true, count);
     }
-    void STDMETHODCALLTYPE DiscardResource(ID3D12Resource*, const D3D12_DISCARD_REGION*) override { Missing("DiscardResource"); }
+    // The program no longer needs the content, so it may be anything afterwards. Keeping it is right, too.
+    void STDMETHODCALLTYPE DiscardResource(ID3D12Resource* resource, const D3D12_DISCARD_REGION*) override {
+        if (!recording_ || !resource) Fail(E_INVALIDARG, "DiscardResource without a resource, or in a closed list");
+    }
     void STDMETHODCALLTYPE BeginQuery(ID3D12QueryHeap* heap, D3D12_QUERY_TYPE type, UINT index) override;
     void STDMETHODCALLTYPE EndQuery(ID3D12QueryHeap* heap, D3D12_QUERY_TYPE type, UINT index) override;
     void STDMETHODCALLTYPE ResolveQueryData(ID3D12QueryHeap* heap, D3D12_QUERY_TYPE type, UINT first, UINT count, ID3D12Resource* buffer, UINT64 offset) override;
@@ -127,7 +131,9 @@ private:
     struct State {
         const PipelineState* pipeline = nullptr;
         D3D12_PRIMITIVE_TOPOLOGY_TYPE topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_UNDEFINED;
-        bool has_target = false, has_depth = false, has_indices = false, predicated = false;
+        std::array<TargetDescriptor, IV_MAX_TARGETS> targets = {};
+        TargetDescriptor depth = {};
+        bool has_indices = false, predicated = false;
         Arguments drawing, computing;
     } state_;
     std::vector<std::pair<const QueryHeap*, UINT>> open_queries_;

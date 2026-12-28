@@ -77,9 +77,10 @@ UINT64 GetFootprints(const D3D12_RESOURCE_DESC& desc, UINT first, UINT count, UI
 // A descriptor tells the GPU how to use a resource. This kind says which picture or depth buffer to draw into. Only
 // command lists read it, on the CPU. Descriptors for shaders are iv_descriptor, whose layout the shaders know.
 struct TargetDescriptor {
-    iv_object texture;  // 0: nothing
-    DXGI_FORMAT format;
+    iv_target target;  // without a texture: nothing
+    uint32_t samples;
     uint32_t reserved;
+    DXGI_FORMAT Format() const { return static_cast<DXGI_FORMAT>(target.format); }
 };
 
 // The program fills the descriptors, and must not do so while a command list or the GPU reads them.
@@ -129,7 +130,10 @@ private:
 class PipelineState final : public DeviceChild<ID3D12PipelineState, ID3D12Pageable> {
 public:
     struct Uses {
-        bool compute = false, target = false, depth = false, geometry = false;
+        bool compute = false, depth = false, geometry = false;
+        std::array<DXGI_FORMAT, IV_MAX_TARGETS> targets = {};  // unknown: draws nothing into this one
+        DXGI_FORMAT depth_format = DXGI_FORMAT_UNKNOWN;
+        UINT samples = 1;
         D3D12_PRIMITIVE_TOPOLOGY_TYPE topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_UNDEFINED;
     };
     using Digest = std::array<uint8_t, 16>;  // a checksum of everything that makes a pipeline what it is
@@ -153,8 +157,7 @@ public:
     const Digest& Description() const { return digest_; }
     HRESULT Save(std::vector<uint8_t>& bytes) const;  // the converted shaders, for a file
     bool IsCompute() const { return uses_.compute; }
-    bool UsesTarget() const { return uses_.target; }
-    bool UsesDepth() const { return uses_.depth; }
+    const Uses& Use() const { return uses_; }
     bool UsesGeometry() const { return uses_.geometry; }
     D3D12_PRIMITIVE_TOPOLOGY_TYPE Topology() const { return uses_.topology; }
     HRESULT STDMETHODCALLTYPE GetCachedBlob(ID3DBlob** blob) override;

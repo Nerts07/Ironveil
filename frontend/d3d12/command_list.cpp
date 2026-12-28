@@ -35,12 +35,15 @@ bool MayHave(D3D12_COMMAND_LIST_TYPE list, iv_command_type command) {
     case IV_CMD_SET_VERTEX_BUFFER:
     case IV_CMD_SET_INDEX_BUFFER:
     case IV_CMD_SET_BLEND_FACTOR:
+    case IV_CMD_SET_STENCIL:
+    case IV_CMD_RESOLVE:
     case IV_CMD_DRAW:
     case IV_CMD_DRAW_INDEXED:
     case IV_CMD_BEGIN_QUERY: return list == D3D12_COMMAND_LIST_TYPE_DIRECT;
     case IV_CMD_COPY_BUFFER:
     case IV_CMD_COPY_BUFFER_TO_TEXTURE:
     case IV_CMD_COPY_TEXTURE_TO_BUFFER:
+    case IV_CMD_COPY_TEXTURE:
     case IV_CMD_BARRIER: return list != D3D12_COMMAND_LIST_TYPE_BUNDLE;
     default: return list == D3D12_COMMAND_LIST_TYPE_DIRECT || list == D3D12_COMMAND_LIST_TYPE_COMPUTE;
     }
@@ -53,6 +56,8 @@ bool IsClearOrCopy(iv_command_type command) {
     case IV_CMD_CLEAR_WRITABLE:
     case IV_CMD_COPY_BUFFER:
     case IV_CMD_COPY_BUFFER_TO_TEXTURE:
+    case IV_CMD_COPY_TEXTURE:
+    case IV_CMD_RESOLVE:
     case IV_CMD_COPY_TEXTURE_TO_BUFFER: return true;
     default: return false;
     }
@@ -163,8 +168,15 @@ bool CommandList::ReadyToDraw() {
     const auto no = [&](const char* why) { Fail(E_INVALIDARG, why); return false; };
     if (!Ready(state_.drawing)) return false;
     if (state_.topology != state_.pipeline->Topology()) return no("a draw without a topology, which says how vertices form triangles, or with another one than its pipeline has");
-    if (state_.pipeline->UsesTarget() && !state_.has_target) return no("a draw without a render target");
-    if (state_.pipeline->UsesDepth() && !state_.has_depth) return no("a draw without the depth buffer that its pipeline uses");
+    const PipelineState::Uses& uses = state_.pipeline->Use();
+    for (size_t i = 0; i < uses.targets.size(); ++i) {
+        if (uses.targets[i] == DXGI_FORMAT_UNKNOWN) continue;
+        const TargetDescriptor& target = state_.targets[i];
+        if (!target.target.texture) return no("a draw without a render target");
+        if (target.Format() != uses.targets[i] || target.samples != uses.samples) return no("a draw into a render target with another format or number of samples than its pipeline has");
+    }
+    if (uses.depth && !state_.depth.target.texture) return no("a draw without the depth buffer that its pipeline uses");
+    if (uses.depth && (state_.depth.Format() != uses.depth_format || state_.depth.samples != uses.samples)) return no("a draw with a depth buffer that has another format or number of samples than its pipeline has");
     if (state_.predicated && state_.pipeline->UsesGeometry()) {
         Missing("draws with a geometry shader under predication");
         return false;
@@ -282,10 +294,10 @@ void CommandList::IASetIndexBuffer(const D3D12_INDEX_BUFFER_VIEW* view) {
 
 void CommandList::IASetPrimitiveTopology(D3D12_PRIMITIVE_TOPOLOGY topology) {
     if (Keep([=](CommandList& to) { to.IASetPrimitiveTopology(topology); })) return;
-    if (topology != D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST && topology != D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP && topology != D3D_PRIMITIVE_TOPOLOGY_POINTLIST)
-        return Missing("IASetPrimitiveTopology with anything but points and triangles");
+    if (topology < D3D_PRIMITIVE_TOPOLOGY_POINTLIST || topology > D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP) return Missing("IASetPrimitiveTopology with anything but points, lines and triangles");
+    const bool line = topology == D3D_PRIMITIVE_TOPOLOGY_LINELIST || topology == D3D_PRIMITIVE_TOPOLOGY_LINESTRIP;
     Record(IV_CMD_SET_TOPOLOGY, iv_cmd_set_topology{{}, static_cast<uint32_t>(topology), 0});
-    state_.topology = topology == D3D_PRIMITIVE_TOPOLOGY_POINTLIST ? D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT : D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    state_.topology = topology == D3D_PRIMITIVE_TOPOLOGY_POINTLIST ? D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT : line ? D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE : D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
 }
 
 void CommandList::OMSetBlendFactor(const FLOAT* factor) {
@@ -293,6 +305,11 @@ void CommandList::OMSetBlendFactor(const FLOAT* factor) {
     if (factor) std::copy_n(factor, 4, command.factor);
     if (Keep([=](CommandList& to) { to.OMSetBlendFactor(command.factor); })) return;
     Record(IV_CMD_SET_BLEND_FACTOR, command);
+}
+
+void CommandList::OMSetFrontAndBackStencilRef(UINT front, UINT back) {
+    if (Keep([=](CommandList& to) { to.OMSetFrontAndBackStencilRef(front, back); })) return;
+    Record(IV_CMD_SET_STENCIL, iv_cmd_set_stencil{{}, front & 255, back & 255});
 }
 
 void CommandList::RSSetViewports(UINT count, const D3D12_VIEWPORT* viewports) {
@@ -430,27 +447,48 @@ void CommandList::Barrier(UINT32 count, const D3D12_BARRIER_GROUP* groups) {
     if (written || aliasing) Record(IV_CMD_BARRIER, iv_cmd_barrier{{}, aliasing, 0});
 }
 
-void CommandList::OMSetRenderTargets(UINT count, const D3D12_CPU_DESCRIPTOR_HANDLE* targets, BOOL, const D3D12_CPU_DESCRIPTOR_HANDLE* depth) {
-    if (count > 1) return Missing("OMSetRenderTargets with several targets");
-    if ((count && (!targets || !targets[0].ptr)) || (depth && !depth->ptr)) return Fail(E_INVALIDARG, "OMSetRenderTargets without a descriptor");
-    const iv_cmd_set_target command = {{}, count ? TargetAt(targets[0]).texture : 0, depth ? TargetAt(*depth).texture : 0};
-    state_.has_target = command.texture != 0;
-    state_.has_depth = command.depth != 0;
+void CommandList::OMSetRenderTargets(UINT count, const D3D12_CPU_DESCRIPTOR_HANDLE* targets, BOOL one_range, const D3D12_CPU_DESCRIPTOR_HANDLE* depth) {
+    if (count > IV_MAX_TARGETS || (count && !targets) || (depth && !depth->ptr)) return Fail(E_INVALIDARG, "OMSetRenderTargets without a descriptor, or with more than 8 targets");
+    iv_cmd_set_target command = {};
+    state_.targets = {};
+    state_.depth = {};
+    for (UINT i = 0; i < count; ++i) {
+        // Either each target has a handle, or there is only one for the first, and the others follow it in the heap.
+        const D3D12_CPU_DESCRIPTOR_HANDLE handle = one_range ? D3D12_CPU_DESCRIPTOR_HANDLE{targets[0].ptr + i * sizeof(TargetDescriptor)} : targets[i];
+        if (!handle.ptr) return Fail(E_INVALIDARG, "OMSetRenderTargets without a descriptor");
+        state_.targets[i] = TargetAt(handle);
+        command.targets[i] = state_.targets[i].target;
+    }
+    if (depth) state_.depth = TargetAt(*depth);
+    command.depth = state_.depth.target;
     Record(IV_CMD_SET_TARGET, command);
 }
 
-void CommandList::ClearDepthStencilView(D3D12_CPU_DESCRIPTOR_HANDLE target, D3D12_CLEAR_FLAGS flags, FLOAT depth, UINT8, UINT count, const D3D12_RECT*) {
-    if (count) return Missing("ClearDepthStencilView with rectangles");
-    if (!target.ptr || !TargetAt(target).texture) return Fail(E_INVALIDARG, "ClearDepthStencilView without a depth buffer");
-    if (!(depth >= 0 && depth <= 1)) return Fail(E_INVALIDARG, "ClearDepthStencilView with a depth outside of 0 to 1");
-    // Our only depth format has no stencil, and Direct3D then ignores that flag.
-    if (flags & D3D12_CLEAR_FLAG_DEPTH) Record(IV_CMD_CLEAR_DEPTH, iv_cmd_clear_depth{{}, TargetAt(target).texture, depth, 0});
+namespace {
+// Calls `clear` once for everything, or once for each rectangle.
+template <typename Clear>
+void ForEachPart(UINT count, const D3D12_RECT* rects, const Clear& clear) {
+    if (!count) return clear(1u, iv_rectangle{});
+    for (UINT i = 0; i < count; ++i) clear(0u, iv_rectangle{rects[i].left, rects[i].top, rects[i].right, rects[i].bottom});
+}
+}  // namespace
+
+void CommandList::ClearDepthStencilView(D3D12_CPU_DESCRIPTOR_HANDLE target, D3D12_CLEAR_FLAGS flags, FLOAT depth, UINT8 stencil, UINT count, const D3D12_RECT* rects) {
+    if (!target.ptr || !TargetAt(target).target.texture || (count && !rects)) return Fail(E_INVALIDARG, "ClearDepthStencilView without a depth buffer or rectangles");
+    if (flags & D3D12_CLEAR_FLAG_DEPTH && !(depth >= 0 && depth <= 1)) return Fail(E_INVALIDARG, "ClearDepthStencilView with a depth outside of 0 to 1");
+    // Direct3D ignores the flag for stencil values when the format has none.
+    const uint32_t what = (flags & D3D12_CLEAR_FLAG_DEPTH ? IV_CLEAR_DEPTH : 0) | (flags & D3D12_CLEAR_FLAG_STENCIL && DepthOf(TargetAt(target).Format()).has_stencil ? IV_CLEAR_STENCIL : 0);
+    if (!what) return;
+    ForEachPart(count, rects, [&](uint32_t whole, const iv_rectangle& part) {
+        Record(IV_CMD_CLEAR_DEPTH, iv_cmd_clear_depth{{}, TargetAt(target).target, what & IV_CLEAR_DEPTH ? depth : 0, stencil, what, whole, part});
+    });
 }
 
-void CommandList::ClearRenderTargetView(D3D12_CPU_DESCRIPTOR_HANDLE target, const FLOAT* color, UINT count, const D3D12_RECT*) {
-    if (count) return Missing("ClearRenderTargetView with rectangles");
-    if (!target.ptr || !TargetAt(target).texture || !color) return Fail(E_INVALIDARG, "ClearRenderTargetView without a target");
-    Record(IV_CMD_CLEAR_TARGET, iv_cmd_clear_target{{}, TargetAt(target).texture, {color[0], color[1], color[2], color[3]}});
+void CommandList::ClearRenderTargetView(D3D12_CPU_DESCRIPTOR_HANDLE target, const FLOAT* color, UINT count, const D3D12_RECT* rects) {
+    if (!target.ptr || !TargetAt(target).target.texture || !color || (count && !rects)) return Fail(E_INVALIDARG, "ClearRenderTargetView without a target, colour or rectangles");
+    ForEachPart(count, rects, [&](uint32_t whole, const iv_rectangle& part) {
+        Record(IV_CMD_CLEAR_TARGET, iv_cmd_clear_target{{}, TargetAt(target).target, {color[0], color[1], color[2], color[3]}, whole, 0, part});
+    });
 }
 
 void CommandList::CopyBufferRegion(ID3D12Resource* to, UINT64 to_offset, ID3D12Resource* from, UINT64 from_offset, UINT64 size) {
@@ -460,52 +498,147 @@ void CommandList::CopyBufferRegion(ID3D12Resource* to, UINT64 to_offset, ID3D12R
     Record(IV_CMD_COPY_BUFFER, iv_cmd_copy_buffer{{}, target->Handle(), to_offset, source->Handle(), from_offset, size});
 }
 
+namespace {
+struct Size { UINT width, height, depth; };
+Size SizeOf(const D3D12_RESOURCE_DESC& desc, UINT level) {
+    const auto smaller = [&](UINT64 size) { return std::max(static_cast<UINT>(size) >> level, 1u); };
+    return {smaller(desc.Width), smaller(desc.Height), desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? smaller(desc.DepthOrArraySize) : 1};
+}
+bool IsDepth(const D3D12_RESOURCE_DESC& desc) { return desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL; }
+}  // namespace
+
 void CommandList::CopyTextureRegion(const D3D12_TEXTURE_COPY_LOCATION* to, UINT x, UINT y, UINT z, const D3D12_TEXTURE_COPY_LOCATION* from, const D3D12_BOX* box) {
     if (!to || !from || !to->pResource || !from->pResource) return Fail(E_INVALIDARG, "CopyTextureRegion without a resource");
-    const bool upload = from->Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    if (upload == (to->Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT)) return Missing("CopyTextureRegion between two textures");
-    if (!upload && (x || y || z)) return Missing("CopyTextureRegion into the middle of a picture in a buffer");
-
-    const auto& at_buffer = upload ? *from : *to;
-    const auto& at_texture = upload ? *to : *from;
-    const auto& buffer = static_cast<const Resource&>(*at_buffer.pResource);
-    const auto& texture = static_cast<const Resource&>(*at_texture.pResource);
-    const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& place = at_buffer.PlacedFootprint;
-    const UINT level = at_texture.SubresourceIndex;
-    if (!IsBuffer(buffer) || IsBuffer(texture) || level >= texture.Desc().MipLevels) return Fail(E_INVALIDARG, "CopyTextureRegion with a wrong kind of resource");
-    const Format format = FormatOf(texture.Desc().Format);
-    if (!format.Can(kTexture)) return Missing("CopyTextureRegion with a depth buffer");
-    const UINT width = std::max(static_cast<UINT>(texture.Desc().Width) >> level, 1u), height = std::max(texture.Desc().Height >> level, 1u);
-    // Copies count pixels, also in a compressed texture. But they always move whole blocks, which may be larger than a
-    // small level.
-    const UINT whole_width = format.Whole(width), whole_height = format.Whole(height), block = format.block;
-
-    // The box is a part of the source, which is the picture in the buffer for an upload and the texture otherwise.
-    const UINT source_width = upload ? place.Footprint.Width : whole_width, source_height = upload ? place.Footprint.Height : whole_height;
-    const D3D12_BOX all = {0, 0, 0, source_width, source_height, 1};
-    const D3D12_BOX& area = box ? *box : all;
     if (box && (box->left >= box->right || box->top >= box->bottom || box->front >= box->back)) return;  // Direct3D copies nothing
-    const uint64_t copy_width = area.right - area.left, copy_height = area.bottom - area.top;
-    const uint64_t room_width = upload ? whole_width : place.Footprint.Width, room_height = upload ? whole_height : place.Footprint.Height;
+    const bool upload = from->Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, download = to->Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    if (upload && download) return Fail(E_INVALIDARG, "CopyTextureRegion between two buffers");
 
-    const bool right_layout = place.Footprint.Format == texture.Desc().Format && place.Footprint.Depth == 1 && place.Footprint.RowPitch % D3D12_TEXTURE_DATA_PITCH_ALIGNMENT == 0 &&
-                              place.Footprint.RowPitch >= uint64_t{format.Blocks(place.Footprint.Width)} * format.size && place.Footprint.Width % block == 0 && place.Footprint.Height % block == 0 && place.Offset % D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT == 0;
-    const bool right_area = area.front == 0 && area.back == 1 && !z && area.right <= source_width && area.bottom <= source_height && copy_width && copy_height &&
-                            x + copy_width <= room_width && y + copy_height <= room_height && x % block == 0 && y % block == 0 && area.left % block == 0 && area.top % block == 0 &&
-                            copy_width % block == 0 && copy_height % block == 0;
-    if (!right_layout || !right_area) return Fail(E_INVALIDARG, "CopyTextureRegion with a layout that does not fit");
+    // Copies count pixels, also in a compressed texture. But they always move whole blocks, which may be larger than a
+    // small level. So `whole` is the size with all blocks, and `size` is what is really there.
+    struct Side {
+        const Resource* resource = nullptr;
+        Subresources parts = {};
+        UINT level = 0, layer = 0, plane = 0;
+        Format format;
+        DXGI_FORMAT stored = DXGI_FORMAT_UNKNOWN;
+        Size size = {}, whole = {};
+    };
+    const auto look = [&](const D3D12_TEXTURE_COPY_LOCATION& location, Side& side) {
+        side.resource = static_cast<const Resource*>(location.pResource);
+        const D3D12_RESOURCE_DESC& desc = side.resource->Desc();
+        if (location.Type == D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT) {
+            if (!IsBuffer(*side.resource)) return false;
+            const auto& place = location.PlacedFootprint.Footprint;
+            side.stored = place.Format;
+            side.format = FormatOf(place.Format);
+            side.size = side.whole = {place.Width, place.Height, place.Depth};
+            return true;
+        }
+        side.parts = PartsOf(desc);
+        if (IsBuffer(*side.resource) || location.SubresourceIndex >= side.parts.Count()) return false;
+        side.level = side.parts.Level(location.SubresourceIndex);
+        side.layer = side.parts.Layer(location.SubresourceIndex);
+        side.plane = side.parts.Plane(location.SubresourceIndex);
+        side.stored = IsDepth(desc) ? PlaneFormat(desc.Format, side.plane) : desc.Format;
+        side.format = FormatOf(side.stored);
+        side.size = side.whole = SizeOf(desc, side.level);
+        side.whole.width = side.format.Whole(side.size.width);
+        side.whole.height = side.format.Whole(side.size.height);
+        return true;
+    };
+    Side target, source;
+    if (!look(*to, target) || !look(*from, source)) return Fail(E_INVALIDARG, "CopyTextureRegion with a wrong kind of resource, or a part that does not exist");
+    if (!target.format.size || source.format.family != target.format.family) return Fail(E_INVALIDARG, "CopyTextureRegion between formats that do not fit");
+    const Side& texture = upload ? target : source;
+    const UINT block = texture.format.block;
+    if ((upload || download) && texture.resource->Desc().SampleDesc.Count != 1) return Fail(E_INVALIDARG, "CopyTextureRegion between a buffer and a texture with several samples");
+    if ((upload || download) && !texture.plane && IsDepth(texture.resource->Desc()) && DepthOf(texture.resource->Desc().Format).draw == DXGI_FORMAT_D24_UNORM_S8_UINT)
+        return Missing("CopyTextureRegion between a buffer and a depth with 24 bits");  // it has 32 bits here
 
+    const D3D12_BOX all = {0, 0, 0, source.whole.width, source.whole.height, source.whole.depth};
+    const D3D12_BOX& area = box ? *box : all;
+    const uint64_t width = area.right - area.left, height = area.bottom - area.top, depth = area.back - area.front;
+    const bool fits = area.right <= source.whole.width && area.bottom <= source.whole.height && area.back <= source.whole.depth && width && height && depth && x + width <= target.whole.width &&
+                      y + height <= target.whole.height && z + depth <= target.whole.depth && !(x % block) && !(y % block) && !(area.left % block) && !(area.top % block) && !(width % block) && !(height % block);
+    if (!fits) return Fail(E_INVALIDARG, "CopyTextureRegion with an area that does not fit");
+
+    if (!upload && !download) {
+        if (IsDepth(source.resource->Desc()) != IsDepth(target.resource->Desc()) || source.parts.planes > 1 || target.parts.planes > 1) return Missing("CopyTextureRegion of only the depth or only the stencil values, or between a depth buffer and another texture");
+        iv_cmd_copy_texture command = {};
+        command.to = target.resource->Handle();
+        command.from = source.resource->Handle();
+        command.to_level = target.level, command.to_layer = target.layer, command.to_x = x, command.to_y = y, command.to_z = z;
+        command.from_level = source.level, command.from_layer = source.layer, command.from_x = area.left, command.from_y = area.top, command.from_z = area.front;
+        command.width = std::min(static_cast<uint32_t>(width), std::min(source.size.width - area.left, target.size.width - x));
+        command.height = std::min(static_cast<uint32_t>(height), std::min(source.size.height - area.top, target.size.height - y));
+        command.depth = static_cast<uint32_t>(depth);
+        command.layers = 1;
+        return Record(IV_CMD_COPY_TEXTURE, command);
+    }
+
+    const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& place = (upload ? from : to)->PlacedFootprint;
+    const auto& footprint = place.Footprint;
+    const uint64_t pitch = footprint.RowPitch, slice = pitch * texture.format.Blocks(footprint.Height);
+    if (pitch % D3D12_TEXTURE_DATA_PITCH_ALIGNMENT || pitch < uint64_t{texture.format.Blocks(footprint.Width)} * texture.format.size || footprint.Width % block || footprint.Height % block ||
+        place.Offset % D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT || slice > UINT32_MAX)
+        return Fail(E_INVALIDARG, "CopyTextureRegion with a layout that does not fit");
+    const Side& buffer = upload ? source : target;
+    // Where the area begins in the picture in the buffer.
+    const uint64_t left = upload ? area.left : x, top = upload ? area.top : y, front = upload ? area.front : z;
     iv_cmd_copy_texture_to_buffer command = {};
-    command.texture = texture.Handle();
-    command.buffer = buffer.Handle();
-    command.buffer_offset = place.Offset + (upload ? uint64_t{area.top / block} * place.Footprint.RowPitch + uint64_t{area.left / block} * format.size : 0);
-    command.row_pitch = place.Footprint.RowPitch;
-    command.level = level;
+    command.texture = texture.resource->Handle();
+    command.buffer = buffer.resource->Handle();
+    command.buffer_offset = place.Offset + front * slice + top / block * pitch + left / block * texture.format.size;
+    command.row_pitch = footprint.RowPitch;
+    command.slice_pitch = static_cast<uint32_t>(slice);
+    command.level = texture.level;
+    command.layer = texture.layer;
     command.x = upload ? x : area.left;
     command.y = upload ? y : area.top;
-    command.width = std::min(static_cast<uint32_t>(copy_width), width - command.x);
-    command.height = std::min(static_cast<uint32_t>(copy_height), height - command.y);
+    command.z = upload ? z : area.front;
+    command.width = std::min(static_cast<uint32_t>(width), texture.size.width - command.x);
+    command.height = std::min(static_cast<uint32_t>(height), texture.size.height - command.y);
+    command.depth = static_cast<uint32_t>(depth);
+    command.stencil = texture.plane;
     Record(upload ? IV_CMD_COPY_BUFFER_TO_TEXTURE : IV_CMD_COPY_TEXTURE_TO_BUFFER, command);
+}
+
+void CommandList::CopyResource(ID3D12Resource* to, ID3D12Resource* from) {
+    const auto *target = static_cast<Resource*>(to), *source = static_cast<Resource*>(from);
+    if (!target || !source || target == source) return Fail(E_INVALIDARG, "CopyResource without two resources");
+    const D3D12_RESOURCE_DESC &a = target->Desc(), &b = source->Desc();
+    if (a.Dimension != b.Dimension || a.Width != b.Width || a.Height != b.Height || a.DepthOrArraySize != b.DepthOrArraySize || a.MipLevels != b.MipLevels || a.SampleDesc.Count != b.SampleDesc.Count)
+        return Fail(E_INVALIDARG, "CopyResource between resources of different sizes");
+    if (IsBuffer(*target)) return CopyBufferRegion(to, 0, from, 0, a.Width);
+    if (FormatOf(a.Format).family != FormatOf(b.Format).family) return Fail(E_INVALIDARG, "CopyResource between formats that do not fit");
+    if (IsDepth(a) != IsDepth(b)) return Missing("CopyResource between a depth buffer and another texture");
+    for (UINT level = 0; level < a.MipLevels; ++level) {
+        const Size size = SizeOf(a, level);
+        iv_cmd_copy_texture command = {};
+        command.to = target->Handle();
+        command.from = source->Handle();
+        command.to_level = command.from_level = level;
+        command.width = size.width;
+        command.height = size.height;
+        command.depth = size.depth;
+        command.layers = PartsOf(a).layers;
+        Record(IV_CMD_COPY_TEXTURE, command);
+    }
+}
+
+void CommandList::ResolveSubresource(ID3D12Resource* to, UINT to_part, ID3D12Resource* from, UINT from_part, DXGI_FORMAT format) {
+    const auto *target = static_cast<Resource*>(to), *source = static_cast<Resource*>(from);
+    if (!target || !source || IsBuffer(*target) || IsBuffer(*source)) return Fail(E_INVALIDARG, "ResolveSubresource without two textures");
+    const D3D12_RESOURCE_DESC &a = target->Desc(), &b = source->Desc();
+    const Subresources to_parts = PartsOf(a), from_parts = PartsOf(b);
+    if (IsDepth(a) || IsDepth(b)) return Missing("ResolveSubresource for a depth buffer");
+    if (to_part >= to_parts.Count() || from_part >= from_parts.Count() || a.SampleDesc.Count != 1 || b.SampleDesc.Count < 2 || !CanView(a.Format, format) || !CanView(b.Format, format) || !FormatOf(format).Can(kBlend))
+        return Fail(E_INVALIDARG, "ResolveSubresource with formats, parts or numbers of samples that do not fit");
+    if (!(a.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)) return Missing("ResolveSubresource into a texture that is not a render target");
+    const Size left = SizeOf(a, to_parts.Level(to_part)), right = SizeOf(b, 0);
+    if (left.width != right.width || left.height != right.height) return Fail(E_INVALIDARG, "ResolveSubresource between different sizes");
+    const auto number = static_cast<uint32_t>(format);
+    Record(IV_CMD_RESOLVE, iv_cmd_resolve{{}, {target->Handle(), number, to_parts.Level(to_part), to_parts.Layer(to_part), 1}, {source->Handle(), number, 0, from_parts.Layer(from_part), 1}});
 }
 
 void CommandList::ClearWritable(D3D12_CPU_DESCRIPTOR_HANDLE view, ID3D12Resource* resource, const void* values, bool is_float, UINT rectangles) {
@@ -519,8 +652,8 @@ void CommandList::ClearWritable(D3D12_CPU_DESCRIPTOR_HANDLE view, ID3D12Resource
     command.is_float = is_float;
     memcpy(command.values, values, sizeof command.values);
     if (!command.descriptor.address && !command.descriptor.texture) return Fail(E_INVALIDARG, "ClearUnorderedAccessView with an empty view");
-    const DXGI_FORMAT format = target->Desc().Format;
-    if (is_float && (format == DXGI_FORMAT_R32_UINT || format == DXGI_FORMAT_R32_SINT)) return Fail(E_INVALIDARG, "ClearUnorderedAccessViewFloat for integers");
+    const Format format = FormatOf(target->Desc().Format);
+    if (is_float && format.Can(kTexture) && !format.Can(kSmooth) && !format.Can(kNoType)) return Fail(E_INVALIDARG, "ClearUnorderedAccessViewFloat for integers");
     Record(IV_CMD_CLEAR_WRITABLE, command);
 }
 

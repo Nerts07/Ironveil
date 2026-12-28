@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs a Direct3D 12 test with Metal validation on. Usage: check_d3d12.sh triangle|cube|test|scene_test|compute_test|draw_test|memory_test FOLDER_WITH_PROGRAMS
+# Runs a Direct3D 12 test with Metal validation on. Usage: check_d3d12.sh triangle|cube|test|scene_test|compute_test|draw_test|basics_test|memory_test FOLDER_WITH_PROGRAMS
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 case="$1"; folder="$2"; log="$folder/d3d12-$1.log"
@@ -28,7 +28,7 @@ if [ "$case" = memory_test ]; then  # shader validation gives every buffer addre
   MTL_SHADER_VALIDATION=0 "$folder/d3d12_$case" >"$log.plain" 2>&1 || { cat "$log.plain"; exit 1; }
   grep -q 'over the same memory have the same address' "$log.plain" || fail "the addresses were not the normal ones"
 fi
-if [ "$case" = draw_test ]; then  # with its checks on, Metal accepts pipelines that it refuses without them, as games run
+if [ "$case" = draw_test ] || [ "$case" = basics_test ]; then  # with its checks on, Metal accepts pipelines that it refuses without them, as games run
   MTL_SHADER_VALIDATION=0 MTL_DEBUG_LAYER=0 "$folder/d3d12_$case" >"$log.plain" 2>&1 || { cat "$log.plain"; exit 1; }
 fi
 grep -q 'Metal API Validation Enabled' "$log" || fail "Metal's API validation was not on"

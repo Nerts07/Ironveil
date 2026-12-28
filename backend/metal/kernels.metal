@@ -72,6 +72,24 @@ template [[host_name("clear_texture_uint")]] kernel void clear_texture<uint>(tex
 template [[host_name("clear_texture_int")]] kernel void clear_texture<int>(texture2d<int, access::write>, constant int4&, uint2);
 
 template <typename T>
+kernel void clear_volume(texture3d<T, access::write> target [[texture(0)]], constant vec<T, 4>& value [[buffer(0)]], uint3 at [[thread_position_in_grid]]) { target.write(value, at); }
+template [[host_name("clear_volume_float")]] kernel void clear_volume<float>(texture3d<float, access::write>, constant float4&, uint3);
+template [[host_name("clear_volume_uint")]] kernel void clear_volume<uint>(texture3d<uint, access::write>, constant uint4&, uint3);
+template [[host_name("clear_volume_int")]] kernel void clear_volume<int>(texture3d<int, access::write>, constant int4&, uint3);
+
+// Clears a part of a target: one triangle that covers all of it for each layer, and the scissor cuts out the part.
+struct PartCorner {
+    float4 position [[position]];
+    uint layer [[render_target_array_index]];
+};
+vertex PartCorner clear_vertex(uint id [[vertex_id]], uint layer [[instance_id]], constant float& depth [[buffer(0)]]) {
+    return {float4(float2((id << 1) & 2, id & 2) * 2 - 1, depth, 1), layer};
+}
+fragment float4 clear_fragment_float(constant float4& color [[buffer(0)]]) { return color; }
+fragment uint4 clear_fragment_uint(constant float4& color [[buffer(0)]]) { return uint4(color); }
+fragment int4 clear_fragment_int(constant float4& color [[buffer(0)]]) { return int4(color); }
+
+template <typename T>
 kernel void clear_values(texture_buffer<T, access::write> target [[texture(0)]], constant vec<T, 4>& value [[buffer(0)]], uint at [[thread_position_in_grid]]) { target.write(value, at); }
 template [[host_name("clear_values_float")]] kernel void clear_values<float>(texture_buffer<float, access::write>, constant float4&, uint);
 template [[host_name("clear_values_uint")]] kernel void clear_values<uint>(texture_buffer<uint, access::write>, constant uint4&, uint);

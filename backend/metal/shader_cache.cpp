@@ -11,7 +11,7 @@ namespace ironveil {
 namespace {
 
 // Raise the last number when the options of the conversion change, see ConvertShader.
-constexpr uint32_t kVersion[4] = {IR_VERSION_MAJOR, IR_VERSION_MINOR, IR_VERSION_PATCH, 3};
+constexpr uint32_t kVersion[4] = {IR_VERSION_MAJOR, IR_VERSION_MINOR, IR_VERSION_PATCH, 4};
 
 // The checksum is at the same place as in a shader, so the same functions work for it.
 struct Header {
@@ -84,7 +84,7 @@ std::optional<ShaderCache::Key> ShaderCache::KeyOf(std::span<const uint8_t> byte
         writer.bytes.resize(20);  // the checksum leaves out this many bytes
         writer.Add(geometry->topology);
         for (const auto& input : geometry->inputs) {
-            const uint32_t numbers[] = {input.index, input.format, input.slot, input.offset, static_cast<uint32_t>(input.name.size())};
+            const uint32_t numbers[] = {input.index, input.format, input.slot, input.offset, input.per_instance, input.step, static_cast<uint32_t>(input.name.size())};
             writer.Add(numbers);
             writer.Add(input.name.data(), input.name.size());
         }

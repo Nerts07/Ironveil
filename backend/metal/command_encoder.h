@@ -13,6 +13,8 @@
 // The parts are in command_encoder.cpp (lists, drawing and copies), compute.cpp (calculations, commands in buffers and
 // clears by shaders) and queries.cpp.
 #pragma once
+#include <algorithm>
+
 #include "backend.h"
 
 namespace ironveil::metal {
@@ -28,10 +30,24 @@ public:
     void Finish();
 
 private:
+    // The part of a texture that a pass draws into.
+    struct Place {
+        Texture* owner = nullptr;       // nullptr for a depth buffer that is thrown away, see IgnoredDepth
+        MTL::Texture* view = nullptr;   // the texture, or a view of all of it in another format. nullptr: nothing
+        uint32_t level = 0, layer = 0, layers = 1;
+        bool operator==(const Place&) const = default;
+        explicit operator bool() const { return view != nullptr; }
+        uint32_t Width() const { return std::max<uint32_t>(static_cast<uint32_t>(view->width()) >> level, 1); }
+        uint32_t Height() const { return std::max<uint32_t>(static_cast<uint32_t>(view->height()) >> level, 1); }
+        bool Overlaps(const Place& other) const { return owner && owner == other.owner && level == other.level && layer < other.layer + other.layers && other.layer < layer + layers; }
+    };
+    using Targets = std::array<Place, IV_MAX_TARGETS>;
+
     // ---- What the program has set ----
     struct State {
-        MTL::Texture* target = nullptr;
-        MTL::Texture* depth = nullptr;
+        Targets targets = {};
+        Place depth;
+        iv_cmd_set_stencil stencil = {};
         const Pipeline* pipeline = nullptr;
         const ComputePipeline* compute = nullptr;
         iv_cmd_set_viewport viewport = {};
@@ -44,9 +60,11 @@ private:
         MTL::Buffer* go = nullptr;  // with predication: a number that is 0 when draws and calculations must be skipped
     };
     struct Clear {
-        MTL::Texture* texture;
-        MTL::ClearColor color;
-        double depth;  // for a depth buffer
+        Place place;
+        MTL::ClearColor color = {};
+        double depth = 0;      // the next three are for a depth buffer
+        uint32_t stencil = 0;
+        uint32_t what = 0;     // IV_CLEAR_
     };
 
     iv_status Command(const iv_cmd_header& header, const uint8_t* data);
@@ -60,22 +78,28 @@ private:
     MTL::IndexType IndexType() const;
     iv_status Draw(const iv_cmd_draw& draw);
     iv_status DrawIndexed(const iv_cmd_draw_indexed& draw);
-    MTL::Texture* IgnoredDepth(const MTL::Texture* target);
+    static iv_status Read(const iv_target& target, bool depth, Place& place);
+    Place IgnoredDepth(const Place& target);
     NS::SharedPtr<MTL::Texture> ignored_depth_;
-    void StartPass(MTL::Texture* target, MTL::Texture* depth);
+    void StartPass(const Targets& targets, const Place& depth);
+    bool PassUses(const Texture* texture) const;
     void EndPass();
 
     // ---- Clears that wait for a pass ----
-    std::vector<Clear>::iterator Pending(const MTL::Texture* texture);
+    std::vector<Clear>::iterator Pending(const Place& place);
     void Remember(const Clear& clear);
-    void ClearNow(MTL::Texture* texture);  // only while no pass draws
-    void ClearAllNow();                    // before work that may read any texture
+    void ClearNow(const Place& place);          // only while no pass draws
+    void ClearTexture(const Texture* texture);  // before other work on this texture. Ends the pass if needed
+    void ClearAllNow();                         // before work that may read any texture
+    iv_status ClearPart(const Clear& clear, const iv_rectangle& part);
 
     // ---- Copies ----
     MTL::BlitCommandEncoder* StartCopy();
     void EndCopy(MTL::BlitCommandEncoder* encoder);
     iv_status CopyBuffer(const iv_cmd_copy_buffer& copy);
     iv_status Copy(const iv_cmd_copy_texture_to_buffer& copy, bool to_texture);
+    iv_status CopyTexture(const iv_cmd_copy_texture& copy);
+    iv_status Resolve(const iv_cmd_resolve& resolve);
 
     // ---- Calculations, in compute.cpp ----
     void StartCompute();
@@ -120,7 +144,8 @@ private:
     std::vector<Clear> clears_;
 
     MTL::RenderCommandEncoder* pass_ = nullptr;
-    MTL::Texture *pass_target_ = nullptr, *pass_depth_ = nullptr;
+    Targets pass_targets_ = {};
+    Place pass_depth_;
     State set_;                   // what the current pass has
 
     MTL::ComputeCommandEncoder* compute_ = nullptr;

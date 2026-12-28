@@ -12,7 +12,7 @@ namespace {
 UINT64 AlignUp(UINT64 value, UINT64 alignment) { return (value + alignment - 1) / alignment * alignment; }
 
 // All levels down to a single pixel.
-UINT16 FullChain(const D3D12_RESOURCE_DESC& desc) { return static_cast<UINT16>(std::bit_width(std::max(desc.Width, UINT64{desc.Height}))); }
+UINT16 FullChain(const D3D12_RESOURCE_DESC& desc) { return static_cast<UINT16>(std::bit_width(std::max({desc.Width, UINT64{desc.Height}, UINT64{desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? desc.DepthOrArraySize : UINT16{1}}}))); }
 
 }  // namespace
 
@@ -23,8 +23,7 @@ HRESULT Heap::Create(Device& device, const D3D12_HEAP_DESC& wish, Heap** result)
     const D3D12_HEAP_TYPE type = desc.Properties.Type;
     if (type != D3D12_HEAP_TYPE_DEFAULT && type != D3D12_HEAP_TYPE_UPLOAD && type != D3D12_HEAP_TYPE_READBACK) return NotImplemented("a custom heap");
     if (!desc.Alignment) desc.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
-    if (desc.Alignment == D3D12_DEFAULT_MSAA_RESOURCE_PLACEMENT_ALIGNMENT) return NotImplemented("a heap for multisampling");
-    if (!desc.SizeInBytes || desc.Alignment != D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT) return E_INVALIDARG;
+    if (!desc.SizeInBytes || (desc.Alignment != D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT && desc.Alignment != D3D12_DEFAULT_MSAA_RESOURCE_PLACEMENT_ALIGNMENT)) return E_INVALIDARG;
     // These say what will not be in the heap. The last one only says that the program does not need zeros.
     constexpr auto kKnown = D3D12_HEAP_FLAG_DENY_BUFFERS | D3D12_HEAP_FLAG_DENY_RT_DS_TEXTURES | D3D12_HEAP_FLAG_DENY_NON_RT_DS_TEXTURES | D3D12_HEAP_FLAG_CREATE_NOT_ZEROED;
     if (desc.Flags & ~kKnown) return NotImplemented("a heap for shared or special use");
@@ -88,31 +87,40 @@ namespace {
 // Checks a wish for a texture and translates it for the backend. Fills in the number of levels when the program leaves
 // that to Direct3D.
 HRESULT Translate(Device& device, D3D12_RESOURCE_DESC& desc, iv_texture_create_params& params) {
-    if (desc.Width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION || desc.Height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION) return E_INVALIDARG;
-    if (!desc.MipLevels) desc.MipLevels = FullChain(desc);
-    if (desc.MipLevels > FullChain(desc)) return E_INVALIDARG;
-    if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.DepthOrArraySize != 1 || desc.SampleDesc.Count != 1 || desc.Layout != D3D12_TEXTURE_LAYOUT_UNKNOWN)
-        return NotImplemented("a texture with one or three dimensions, several layers or samples, or a special layout");
+    const bool line = desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE1D, volume = desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+    const UINT most = volume ? D3D12_REQ_TEXTURE3D_U_V_OR_W_DIMENSION : D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION, samples = desc.SampleDesc.Count;
+    if (desc.Width > most || desc.Height > most || desc.DepthOrArraySize > 2048 || (line && desc.Height != 1)) return E_INVALIDARG;
+    if (desc.Layout != D3D12_TEXTURE_LAYOUT_UNKNOWN) return NotImplemented("a texture with a special layout");
+    // Apple's GPUs have 2 and 4 samples, and CheckFeatureSupport says so.
+    if (samples > 1 && (line || volume || (samples != 2 && samples != 4) || desc.SampleDesc.Quality)) return E_INVALIDARG;
+    if (!desc.MipLevels) desc.MipLevels = samples > 1 ? UINT16{1} : FullChain(desc);
+    if (desc.MipLevels > FullChain(desc) || (samples > 1 && desc.MipLevels != 1)) return E_INVALIDARG;
 
     const Format format = FormatOf(desc.Format);
-    const bool depth = format.Can(kDepth);
-    if (!format.Can(kTexture) && !depth) return NotImplemented("a texture in a format that has no test");
-    const bool target = desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, depth_target = desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+    const bool target = desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, depth = desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
     const bool hidden = desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE, readable = DepthOf(desc.Format).read != DXGI_FORMAT_UNKNOWN, write = desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    if (!format.Can(kTexture) && !format.Can(kDepth)) return NotImplemented("a texture in a format that has no test");
     if (desc.Flags & ~(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))
         return NotImplemented("a texture for shared use");
-    if ((target && depth) || (depth_target && !depth) || (hidden && !depth_target) || (write && depth)) return E_INVALIDARG;
+    if ((depth && (target || write || !format.Can(kDepth) || line || volume)) || (hidden && !depth) || (write && samples > 1)) return E_INVALIDARG;
+    if (!depth && !format.Can(kTexture)) return NotImplemented("a texture for depth that nothing can draw into");
+    if (samples > 1 && !target && !depth) return E_INVALIDARG;
     if (desc.Width % format.block || desc.Height % format.block || (write && !format.Can(kWrite)) || (target && format.block > 1)) return E_INVALIDARG;
     if (target && !format.Can(kTarget)) return NotImplemented("a render target in a format that has no test");
-    if (depth && !depth_target) return NotImplemented("a texture without a type, or one for depth, that nothing can draw into");
+    if (target && line) return NotImplemented("a render target with one dimension");
+    if (line && format.block > 1) return E_INVALIDARG;
 
     params.device = device.Handle();
+    params.kind = line ? IV_TEXTURE_1D : volume ? IV_TEXTURE_3D : IV_TEXTURE_2D;
     params.width = static_cast<uint32_t>(desc.Width);
     params.height = desc.Height;
+    params.depth = volume ? desc.DepthOrArraySize : 1;
+    params.layers = volume ? 1 : desc.DepthOrArraySize;
+    params.samples = samples;
     params.format = static_cast<uint32_t>(depth ? DepthOf(desc.Format).draw : desc.Format);
     params.levels = desc.MipLevels;
     params.usage = depth ? IV_TEXTURE_DEPTH : IV_TEXTURE_SHADER;
-    if (readable && !hidden) params.usage |= IV_TEXTURE_SHADER;
+    if (depth && readable && !hidden) params.usage |= IV_TEXTURE_SHADER;
     if (target) params.usage |= IV_TEXTURE_TARGET;
     if (write) params.usage |= IV_TEXTURE_WRITE;
     return S_OK;
@@ -143,12 +151,19 @@ HRESULT Resource::Measure(Device& device, const D3D12_RESOURCE_DESC& wish, UINT6
         size = AlignUp(wish.Width, kNormal);
         return S_OK;
     }
-    if (wish.Alignment && wish.Alignment != kNormal && wish.Alignment != kSmall) return E_INVALIDARG;
+    constexpr UINT64 kSamples = D3D12_DEFAULT_MSAA_RESOURCE_PLACEMENT_ALIGNMENT;
+    const bool samples = wish.SampleDesc.Count > 1;
+    if (wish.Alignment && wish.Alignment != kNormal && wish.Alignment != (samples ? kSamples : kSmall)) return E_INVALIDARG;
     iv_texture_size_params params = {};
     D3D12_RESOURCE_DESC desc = wish;
     if (const HRESULT hr = Translate(device, desc, params.texture); FAILED(hr)) return hr;
     if (const iv_status status = iv_call(IV_TEXTURE_SIZE, &params); status != IV_OK) return ToHresult(status);
     if (params.alignment > kNormal) return E_FAIL;  // Direct3D has nothing between 64 KB and 4 MB
+    if (samples) {  // Direct3D wants 4 MB, or 64 KB for a small one when the program asks for that
+        alignment = wish.Alignment == kNormal && params.size <= kSamples ? kNormal : kSamples;
+        size = AlignUp(params.size, alignment);
+        return S_OK;
+    }
     // Direct3D's rule for small textures: up to 64 KB, and nothing may draw into them. Metal has a say in it, too.
     const bool target = desc.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
     const bool small = wish.Alignment == kSmall && params.alignment <= kSmall && params.size <= kNormal && !target;
@@ -202,27 +217,33 @@ BufferMap::Place BufferMap::Find(uint64_t address, uint64_t size) const {
 
 // ---- Copies ----
 
-UINT64 GetFootprints(const D3D12_RESOURCE_DESC& desc, UINT first, UINT count, UINT64 base, D3D12_PLACED_SUBRESOURCE_FOOTPRINT* places, UINT* rows, UINT64* row_sizes) {
-    const bool buffer = desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
-    const Format format = FormatOf(desc.Format);
-    if ((!buffer && !format.Can(kTexture) && !format.Can(kDepth)) || (!buffer && (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.DepthOrArraySize != 1 || desc.SampleDesc.Count != 1))) {
+UINT64 GetFootprints(const D3D12_RESOURCE_DESC& wish, UINT first, UINT count, UINT64 base, D3D12_PLACED_SUBRESOURCE_FOOTPRINT* places, UINT* rows, UINT64* row_sizes) {
+    D3D12_RESOURCE_DESC desc = wish;
+    const bool buffer = desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER, volume = desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+    const bool is_depth = !buffer && (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL || !FormatOf(desc.Format).Can(kTexture));
+    if (!buffer && ((!FormatOf(desc.Format).Can(kTexture) && !FormatOf(desc.Format).Can(kDepth)) || desc.SampleDesc.Count != 1)) {
         NotImplemented("ID3D12Device::GetCopyableFootprints for this kind of texture");
         return UINT64_MAX;
     }
-    const UINT levels = buffer ? 1 : desc.MipLevels ? desc.MipLevels : FullChain(desc);
-    if (!desc.Width || !desc.Height || first >= levels || count > levels - first) return UINT64_MAX;
+    if (!desc.Width || !desc.Height || !desc.DepthOrArraySize) return UINT64_MAX;
+    if (!desc.MipLevels) desc.MipLevels = FullChain(desc);
+    if (is_depth) desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+    const Subresources parts = buffer ? Subresources{1, 1, 1} : PartsOf(desc);
+    if (first >= parts.Count() || count > parts.Count() - first) return UINT64_MAX;
     UINT64 end = 0;
     for (UINT i = 0; i < count; ++i) {
-        const UINT level = first + i;
+        const UINT level = parts.Level(first + i);
+        const DXGI_FORMAT stored = is_depth ? PlaneFormat(desc.Format, parts.Plane(first + i)) : desc.Format;
+        const Format format = FormatOf(stored);
         // A small level of a compressed texture still has whole blocks. A buffer is one long row of bytes.
         const UINT64 width = buffer ? desc.Width : format.Whole(std::max(static_cast<UINT>(desc.Width) >> level, 1u)), row = buffer ? width : width / format.block * format.size;
-        const UINT height = format.Whole(std::max(desc.Height >> level, 1u)), row_count = height / format.block;
+        const UINT height = format.Whole(std::max(desc.Height >> level, 1u)), row_count = height / format.block, slices = volume ? std::max(UINT{desc.DepthOrArraySize} >> level, 1u) : 1;
         const UINT64 pitch = AlignUp(row, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
         const UINT64 offset = AlignUp(end, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
-        if (places) places[i] = {base + offset, {desc.Format, static_cast<UINT>(width), height, 1, static_cast<UINT>(pitch)}};
+        if (places) places[i] = {base + offset, {stored, static_cast<UINT>(width), height, slices, static_cast<UINT>(pitch)}};
         if (rows) rows[i] = row_count;
         if (row_sizes) row_sizes[i] = row;
-        end = offset + pitch * (row_count - 1) + row;
+        end = offset + pitch * row_count * (slices - 1) + pitch * (row_count - 1) + row;
     }
     return end;
 }

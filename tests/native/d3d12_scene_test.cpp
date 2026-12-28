@@ -336,8 +336,8 @@ void TestRootSignatures(Setup& setup) {
         ComPtr<ID3D12RootSignature> root;
         Expect(desc.Create(device, root) == want && !root, std::string("a root signature with ") + what + " is refused");
     };
-    refuse("a static sampler with a single mirror", E_NOTIMPL, [](auto& d) { d.statics[0].AddressV = D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE; });
-    refuse("a static sampler for comparisons", E_NOTIMPL, [](auto& d) { d.statics[0].Filter = D3D12_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR; });
+    refuse("a static sampler with an unknown way to go on", E_INVALIDARG, [](auto& d) { d.statics[0].AddressV = static_cast<D3D12_TEXTURE_ADDRESS_MODE>(6); });
+    refuse("a static sampler for the largest value", E_NOTIMPL, [](auto& d) { d.statics[0].Filter = D3D12_FILTER_MAXIMUM_MIN_MAG_MIP_LINEAR; });
     refuse("direct use of descriptor heaps", E_NOTIMPL, [](auto& d) { d.flags = D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED; });
     refuse("more than 64 numbers", E_INVALIDARG, [](auto& d) { d.parameters[0].Constants.Num32BitValues = 61; });
 }
@@ -746,8 +746,8 @@ void TestMeshes(Scene& scene) {
         Expect(scene.device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&none)) == want && !none, std::string("a pipeline with ") + what + " is refused");
     };
     refuse("an input that the layout lacks", E_INVALIDARG, [](auto& l) { l[1].SemanticName = "TANGENT"; });
-    refuse("data for each instance", E_NOTIMPL, [](auto& l) { l[1].InputSlotClass = D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA; });
-    refuse("an untested vertex format", E_NOTIMPL, [](auto& l) { l[1].Format = DXGI_FORMAT_R16G16B16A16_FLOAT; });
+    refuse("a step for data of each vertex", E_INVALIDARG, [](auto& l) { l[1].InstanceDataStepRate = 1; });
+    refuse("an untested vertex format", E_NOTIMPL, [](auto& l) { l[1].Format = DXGI_FORMAT_R9G9B9E5_SHAREDEXP; });
 }
 
 // SV_VertexID does not include the base vertex in Direct3D. In Metal it does.
@@ -1023,9 +1023,9 @@ void TestMistakes(Scene& scene) {
     texture.MipLevels = 10;
     refuse("a texture with too many levels", E_INVALIDARG, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST, texture);
     texture.MipLevels = 1;
-    texture.Format = DXGI_FORMAT_BC7_UNORM;
+    texture.Format = DXGI_FORMAT_R8G8_B8G8_UNORM;
     refuse("an untested texture format", E_NOTIMPL, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST, texture);
-    texture.Format = DXGI_FORMAT_R32_FLOAT;
+    texture.Format = DXGI_FORMAT_R9G9B9E5_SHAREDEXP;
     texture.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
     refuse("a render target in an untested format", E_NOTIMPL, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST, texture);
     ComPtr<ID3D12DescriptorHeap> heap;

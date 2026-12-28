@@ -421,3 +421,135 @@ void many_cs(uint3 thread : SV_DispatchThreadID) {
     const float outside = many_picture.SampleLevel(many_samplers[NonUniformResourceIndex(i * 32 + i % 31)], float2(5, 5), 0).x;
     many_writes[NonUniformResourceIndex(i)].Store2(0, uint2(number, outside * 2));
 }
+
+// ---- For d3d12_basics_test: textures of every kind and format, several targets, and data for each instance ----
+Texture2D<float4> any_float : register(t0);
+Texture2D<uint4> any_uint : register(t0);
+Texture2D<int4> any_int : register(t0);
+RWStructuredBuffer<uint4> any_bits : register(u0);  // the bits of what a shader sees
+RWTexture2D<float4> out_float : register(u1);
+RWTexture2D<uint4> out_uint : register(u1);
+RWTexture2D<int4> out_int : register(u1);
+// Every pixel of a level. a.xy: its size, a.z: the level. Notes what it sees, and writes the same into another texture.
+[numthreads(8, 8, 1)]
+void see_float_cs(uint3 thread : SV_DispatchThreadID) { if (all(thread.xy < a.xy)) any_bits[thread.y * a.x + thread.x] = asuint(any_float.Load(int3(thread.xy, a.z))); }
+[numthreads(8, 8, 1)]
+void see_uint_cs(uint3 thread : SV_DispatchThreadID) { if (all(thread.xy < a.xy)) any_bits[thread.y * a.x + thread.x] = any_uint.Load(int3(thread.xy, a.z)); }
+[numthreads(8, 8, 1)]
+void see_int_cs(uint3 thread : SV_DispatchThreadID) { if (all(thread.xy < a.xy)) any_bits[thread.y * a.x + thread.x] = asuint(any_int.Load(int3(thread.xy, a.z))); }
+[numthreads(8, 8, 1)]
+void keep_float_cs(uint3 thread : SV_DispatchThreadID) { out_float[thread.xy] = any_float.Load(int3(thread.xy, 0)); }
+[numthreads(8, 8, 1)]
+void keep_uint_cs(uint3 thread : SV_DispatchThreadID) { out_uint[thread.xy] = any_uint.Load(int3(thread.xy, 0)); }
+[numthreads(8, 8, 1)]
+void keep_int_cs(uint3 thread : SV_DispatchThreadID) { out_int[thread.xy] = any_int.Load(int3(thread.xy, 0)); }
+float4 keep_float_ps(Corner corner) : SV_Target { return any_float.Load(int3(corner.position.xy, 0)); }
+uint4 keep_uint_ps(Corner corner) : SV_Target { return any_uint.Load(int3(corner.position.xy, 0)); }
+int4 keep_int_ps(Corner corner) : SV_Target { return any_int.Load(int3(corner.position.xy, 0)); }
+
+Buffer<float4> values_float : register(t0);
+Buffer<uint4> values_uint : register(t0);
+Buffer<int4> values_int : register(t0);
+[numthreads(8, 1, 1)]
+void see_values_float_cs(uint3 thread : SV_DispatchThreadID) { any_bits[thread.x] = asuint(values_float[thread.x]); }
+[numthreads(8, 1, 1)]
+void see_values_uint_cs(uint3 thread : SV_DispatchThreadID) { any_bits[thread.x] = values_uint[thread.x]; }
+[numthreads(8, 1, 1)]
+void see_values_int_cs(uint3 thread : SV_DispatchThreadID) { any_bits[thread.x] = asuint(values_int[thread.x]); }
+
+Texture2DArray<float4> layered : register(t0);
+Texture3D<float4> volume : register(t0);
+Texture1D<float4> row : register(t0);
+Texture1DArray<float4> rows : register(t0);
+TextureCube<float4> cube : register(t0);
+TextureCubeArray<float4> cubes : register(t0);
+Texture2DMS<float4> dotted : register(t0);
+Texture2DMSArray<float4> dotted_layers : register(t0);
+Texture2D<float> shadow_map : register(t0);
+SamplerComparisonState compares : register(s0);
+SamplerState nearest : register(s1);
+SamplerState chosen : register(s0);
+// a.xy: the size, a.z: the level, a.w: how many layers, steps or samples to go through.
+#define EACH(expression) if (all(thread.xyz < a.xyw)) any_bits[(thread.z * a.y + thread.y) * a.x + thread.x] = asuint(expression)
+[numthreads(8, 8, 1)]
+void see_layers_cs(uint3 thread : SV_DispatchThreadID) { EACH(layered.Load(int4(thread, a.z))); }
+[numthreads(8, 8, 1)]
+void see_volume_cs(uint3 thread : SV_DispatchThreadID) { EACH(volume.Load(int4(thread, a.z))); }
+[numthreads(8, 8, 1)]
+void see_row_cs(uint3 thread : SV_DispatchThreadID) { EACH(row.Load(int2(thread.x, 0))); }
+[numthreads(8, 8, 1)]
+void see_rows_cs(uint3 thread : SV_DispatchThreadID) { EACH(rows.Load(int3(thread.x, thread.z, 0))); }
+[numthreads(8, 8, 1)]
+void see_samples_cs(uint3 thread : SV_DispatchThreadID) { EACH(dotted.Load(int2(thread.xy), thread.z)); }
+[numthreads(8, 8, 1)]
+void see_sample_layers_cs(uint3 thread : SV_DispatchThreadID) { EACH(dotted_layers.Load(int3(thread.xy, thread.z), b.x)); }
+static const float3 kSides[6] = {float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0), float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1)};
+[numthreads(6, 1, 1)]
+void see_cube_cs(uint3 thread : SV_DispatchThreadID) { any_bits[thread.x] = asuint(cube.SampleLevel(nearest, kSides[thread.x] + float3(0.1, 0.1, 0.1), a.z)); }
+[numthreads(6, 1, 1)]
+void see_cubes_cs(uint3 thread : SV_DispatchThreadID) { any_bits[thread.y * 6 + thread.x] = asuint(cubes.SampleLevel(nearest, float4(kSides[thread.x] + float3(0.1, 0.1, 0.1), thread.y), a.z)); }
+[numthreads(8, 8, 1)]
+void see_volume_smooth_cs(uint3 thread : SV_DispatchThreadID) { EACH(volume.SampleLevel(chosen, float3(thread) / float3(a.xyw), a.z)); }
+[numthreads(16, 1, 1)]
+void see_shadow_cs(uint3 thread : SV_DispatchThreadID) {  // 16 depths to compare with, for a row of pixels each
+    any_bits[thread.y * 16 + thread.x] = asuint(float4(shadow_map.SampleCmpLevelZero(compares, (float2(thread.y * 20, 0) + 10.5) / float2(b.xy), thread.x / 16.0), 0, 0, 0));
+}
+[numthreads(16, 1, 1)]
+void see_smooth_cs(uint3 thread : SV_DispatchThreadID) { any_bits[thread.x] = asuint(any_float.SampleLevel(chosen, float2((thread.x - 4.0) / 8.0, 0.5), a.z)); }
+
+RWTexture2DArray<float4> out_layers : register(u1);
+RWTexture3D<float4> out_volume : register(u1);
+RWTexture1D<float4> out_row : register(u1);
+float4 Mark(uint3 at) { return float4(at.x * 16 + at.y, at.z * 40, 7, 255) / 255.0; }
+[numthreads(4, 4, 1)]
+void write_layers_cs(uint3 thread : SV_DispatchThreadID) { out_layers[thread] = Mark(thread); }
+[numthreads(4, 4, 1)]
+void write_volume_cs(uint3 thread : SV_DispatchThreadID) { out_volume[thread] = Mark(thread); }
+[numthreads(4, 1, 1)]
+void write_row_cs(uint3 thread : SV_DispatchThreadID) { out_row[thread.x] = Mark(uint3(thread.x, 0, 0)); }
+
+struct Eight {
+    float4 first : SV_Target0;
+    uint4 whole : SV_Target1;
+    int4 negative : SV_Target2;
+    float4 more[5] : SV_Target3;
+};
+Eight eight_ps(Corner corner) {  // eight pictures at once, with other colours in each
+    Eight eight;
+    eight.first = packed_ps(corner);
+    eight.whole = uint4(corner.id + 1000, 2, 3, 4);
+    eight.negative = -int4(corner.id + 5, 6, 7, 8);
+    for (uint i = 0; i < 5; ++i) eight.more[i] = float4((i + 1) * 0.125, corner.id / 256.0, 0.5, 1);
+    return eight;
+}
+
+struct Flat { float4 position : SV_Position; };
+struct AnyFloat { float4 value : VALUE; uint vertex : SV_VertexID; uint instance : SV_InstanceID; };
+struct AnyUint { uint4 value : VALUE; uint vertex : SV_VertexID; uint instance : SV_InstanceID; };
+struct AnyInt { int4 value : VALUE; uint vertex : SV_VertexID; uint instance : SV_InstanceID; };
+Flat Note(uint4 bits, uint place) {  // a.x: vertices of each instance
+    for (uint i = 0; i < 4; ++i) target[place * 4 + i] = bits[i];
+    Flat flat;
+    flat.position = float4(9, 9, 0, 1);  // outside of the picture
+    return flat;
+}
+Flat value_float_vs(AnyFloat input) { return Note(asuint(input.value), input.instance * a.x + input.vertex); }
+Flat value_uint_vs(AnyUint input) { return Note(input.value, input.instance * a.x + input.vertex); }
+Flat value_int_vs(AnyInt input) { return Note(asuint(input.value), input.instance * a.x + input.vertex); }
+
+struct Spread { float4 position : SV_Position; nointerpolation uint id : ID; uint layer : SV_RenderTargetArrayIndex; };
+[maxvertexcount(18)]
+void spread_gs(triangle Corner corners[3], inout TriangleStream<Spread> stream) {  // the same triangle into six layers
+    for (uint layer = 0; layer < 6; ++layer) {
+        for (uint i = 0; i < 3; ++i) {
+            Spread spread;
+            spread.position = corners[i].position;
+            spread.id = corners[i].id;
+            spread.layer = layer;
+            stream.Append(spread);
+        }
+        stream.RestartStrip();
+    }
+}
+float4 spread_ps(Spread spread) : SV_Target { return float4((spread.layer + 1) * 40, spread.id, 7, 255) / 255.0; }
+float4 stretch_ps(Corner corner) : SV_Target { return any_float.Sample(smooth_sampler, corner.position.xy / float2(b.xy)); }  // a small texture over the whole picture
