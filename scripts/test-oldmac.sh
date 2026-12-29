@@ -15,8 +15,8 @@ cli="$(swift build --package-path app --show-bin-path)/ironveil-cli"
 bad=0
 report() { if [ "$1" = 0 ]; then echo "PASS $2"; else echo "FAIL $2, see $work"; bad=1; fi; }
 # The processes of one test home. Each game has a copy of 32Silicon there. ps shows the name of the old game instead, so ask
-# which processes have that copy open.
-running() { lsof -t -- "$work/$1"/games/*/player/*/*"("* 2>/dev/null || true; }
+# which processes run that copy. Others, such as Spotlight, may only read it, so they do not count.
+running() { lsof -a -d txt -t -- "$work/$1"/games/*/player/*/*"("* 2>/dev/null || true; }
 
 for home in triangle assaultcube; do
   mkdir -p "$work/$home/downloads"
@@ -28,8 +28,12 @@ triangle() {
   before="$(find build/mac32/Triangle.app -type f -exec shasum {} +)"
   IRONVEIL_HOME="$work/triangle" "$cli" run build/mac32/Triangle.app 3 >"$log" 2>&1 || status=$?
   after="$(find build/mac32/Triangle.app -type f -exec shasum {} +)"
-  [ "$status" = 0 ] && [ "$(grep -c '^PASS pixels' "$log")" = 2 ] && grep -q '^DONE' "$log" &&
-    [ "$before" = "$after" ] && [ -z "$(running triangle)" ]
+  local left; left="$(running triangle)"
+  [ "$status" = 0 ] || echo "  it ended with status $status"
+  [ "$(grep -c '^PASS pixels' "$log")" = 2 ] && grep -q '^DONE' "$log" || { echo "  wrong pixels, or it did not finish"; status=1; }
+  [ "$before" = "$after" ] || { echo "  the files of the app have changed"; status=1; }
+  [ -z "$left" ] || { echo "  still running: $(ps -o pid=,comm= -p $left | tr '\n' ';')"; status=1; }
+  return "$status"
 }
 
 assaultcube() {
