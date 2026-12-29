@@ -108,6 +108,26 @@ import Testing
         #expect(environment["DYLD_INSERT_LIBRARIES"] == nil)
     }
 
+    @Test func namesTheProgramAfterTheGame() throws {
+        let scratch = try Scratch()
+        let paths = AppPaths(root: scratch.url)
+        let game = Game(name: "Ünïcode 冒険", executable: scratch.url.appending(path: "a.exe"))
+        let library = try scratch.write("app/a.dylib", "one"), copy = scratch.url.appending(path: "app_name.dylib")
+        let expected = ["DYLD_INSERT_LIBRARIES": copy.path, "IRONVEIL_APP_NAME": "Ünïcode 冒険"]
+        #expect(AppName.environment(for: game, in: paths, library: library) == expected)
+        // A new Ironveil brings a new library, and a game that still runs keeps its file when the app is gone.
+        try scratch.write("app/a.dylib", "two")
+        #expect(AppName.environment(for: game, in: paths, library: library) == expected)
+        try FileManager.default.removeItem(at: library)
+        #expect(try String(contentsOf: copy, encoding: .utf8) == "two")
+        #expect(AppName.environment(for: game, in: paths, library: library).isEmpty)
+        #expect(AppName.environment(for: game, in: paths, library: nil).isEmpty)
+        // A colon would make two paths of one, and macOS would end the game for the missing file.
+        let library2 = try scratch.write("app/a.dylib", "three")
+        let colon = AppPaths(root: scratch.url.appending(path: "a:b"))
+        #expect(AppName.environment(for: game, in: colon, library: library2).isEmpty)
+    }
+
     @Test func writesTheFrameCap() {
         let capped = GraphicsConfig(settings: GameSettings(frameCap: 30)).text
         #expect(capped.contains("d3d11.preferredMaxFrameRate = 30\nd3d12.preferredMaxFrameRate = 30\n"))

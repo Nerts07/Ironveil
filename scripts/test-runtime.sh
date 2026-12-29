@@ -12,6 +12,8 @@ runtime="$real/runtimes/$(plutil -extract id raw -o - "$IRONVEIL_MANIFEST")"
 mkdir -p "$work"
 
 scripts/build-windows-tests.sh & tests_job=$!
+export IRONVEIL_APP_NAME_LIBRARY="$work/app_name.dylib"
+scripts/build-app-name.sh "$IRONVEIL_APP_NAME_LIBRARY"
 swift build --package-path app --product ironveil-cli >"$work/build.log" 2>&1 || { cat "$work/build.log"; exit 1; }
 wait "$tests_job"
 cli="$(swift build --package-path app --show-bin-path)/ironveil-cli"
@@ -57,6 +59,20 @@ run d3d11_triangle_32 "${triangle[@]}" & third=$!
 run sample_setup & setup=$!
 run font_list & fonts=$!
 run font_list_32 & fonts_32=$!
+# A program in a folder like Steam's gets the name of that folder.
+steam_game="$work/steamapps/common/Game 冒険 2"
+mkdir -p "$steam_game" "$work/home-steam_name"
+cp build/windows-tests/d3d11_triangle.exe "$steam_game/program.exe"
+ln -sfn "$real/runtimes" "$work/home-steam_name/runtimes"
+ln -sfn "$real/templates" "$work/home-steam_name/templates"
+IRONVEIL_HOME="$work/home-steam_name" "$cli" run --share "$work" "$steam_game/program.exe" --seconds "$seconds" \
+  >"$work/steam_name.log" 2>&1 & steam_name=$!
+# What macOS calls the running programs, as in the Dock.
+: >"$work/names.log"
+while kill -0 "$first" "$second" "$third" 2>/dev/null; do
+  lsappinfo list | sed -nE 's/^ *[0-9]+\) "(.*)" ASN:.*/\1/p' >>"$work/names.log"
+  sleep 0.5
+done
 first_status=0; second_status=0; third_status=0; failed=0
 wait "$first" || first_status=$?
 wait "$second" || second_status=$?
@@ -74,6 +90,13 @@ for name in font_list:$fonts font_list_32:$fonts_32; do
   if wait "${name#*:}" && grep -q '^PASS' "$work/${name%:*}.log"; then echo "PASS ${name%:*}: $(sed -n 's/^PASS //p' "$work/${name%:*}.log")"
   else echo "FAIL ${name%:*}, see $work/${name%:*}.log"; failed=1; fi
 done
+wait "$steam_name" || { echo "FAIL steam_name, see $work/steam_name.log"; failed=1; }
+missing=
+for name in "DX11 Triangle" "DX12 Triangle" "DX11 Triangle 32-bit" "Game 冒険 2"; do
+  grep -qxF "$name" "$work/names.log" || missing="$missing \"$name\""
+done
+if [ -z "$missing" ]; then echo "PASS names: macOS shows each program under its own name"
+else echo "FAIL names: macOS never showed$missing, see $work/names.log"; failed=1; fi
 if pgrep -f "$runtime/wine/bin/wineserver" >/dev/null; then
   echo "note: another game is running, so leftover processes were not checked"
 fi
