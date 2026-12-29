@@ -12,6 +12,7 @@ struct GameSettingsView: View {
     @State private var arguments: String
     @State private var fasterLights: Bool
     @State private var sharpPicture: Bool
+    @State private var lessLag: Bool
     @State private var storage: AppModel.Storage?
 
     init(game: Game, remove: @escaping () -> Void) {
@@ -22,6 +23,7 @@ struct GameSettingsView: View {
         _arguments = State(initialValue: game.settings.arguments.joined(separator: " "))
         _fasterLights = State(initialValue: game.settings.fasterLights)
         _sharpPicture = State(initialValue: game.settings.sharpPicture)
+        _lessLag = State(initialValue: game.settings.lessLag)
     }
 
     var body: some View {
@@ -35,6 +37,10 @@ struct GameSettingsView: View {
                             Text("60, recommended").tag(Int?.some(60))
                             Text("120").tag(Int?.some(120))
                             Text("Match the display").tag(Int?.none)
+                        }
+                        Toggle(isOn: $lessLag) {
+                            Text("Less input lag")
+                            Text(lessLagNote)
                         }
                         Toggle(isOn: $sharpPicture) {
                             Text("Sharp picture")
@@ -80,7 +86,7 @@ struct GameSettingsView: View {
             }
             .padding([.horizontal, .bottom], 20)
         }
-        .frame(width: 480, height: game.kind == .oldMac ? 410 : 540)
+        .frame(width: 480, height: game.kind == .oldMac ? 410 : 600)
         .task { storage = await model.storage(of: game) }
     }
 
@@ -102,6 +108,12 @@ struct GameSettingsView: View {
         case .oldMac:
             "Ironveil cannot limit the frame rate of old Mac games. Turn on VSync in the game to save battery, and do not leave it running behind other windows, where macOS lets it draw faster."
         }
+    }
+
+    private var lessLagNote: String {
+        "Mouse, keyboard and controllers react faster in DirectX 10, 11 and 12. "
+            + (game.kind == .steam ? "Holds for all games in Steam. " : "")
+            + "Turn it off if a game stutters."
     }
 
     private var sharpPictureNote: String {
@@ -127,6 +139,7 @@ struct GameSettingsView: View {
         changed.settings.frameCap = frameCap
         changed.settings.fasterLights = fasterLights
         changed.settings.sharpPicture = sharpPicture
+        changed.settings.lessLag = lessLag
         // Quotes keep a value with spaces together, as they do in a Windows shortcut.
         changed.settings.arguments = arguments.matches(of: /"([^"]*)"|(\S+)/).map { String($0.1 ?? $0.2 ?? "") }
         model.update(changed)

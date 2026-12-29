@@ -14,6 +14,8 @@ mkdir -p "$work"
 scripts/build-windows-tests.sh & tests_job=$!
 export IRONVEIL_APP_NAME_LIBRARY="$work/app_name.dylib"
 scripts/build-app-name.sh "$IRONVEIL_APP_NAME_LIBRARY"
+export IRONVEIL_LESS_LAG_LIBRARY="$work/less_lag.dylib"
+scripts/build-less-lag.sh "$IRONVEIL_LESS_LAG_LIBRARY"
 swift build --package-path app --product ironveil-cli >"$work/build.log" 2>&1 || { cat "$work/build.log"; exit 1; }
 wait "$tests_job"
 cli="$(swift build --package-path app --show-bin-path)/ironveil-cli"
@@ -26,7 +28,7 @@ run() { # <name> [arguments]
   mkdir -p "$home"
   ln -sfn "$real/runtimes" "$home/runtimes"
   ln -sfn "$real/templates" "$home/templates"
-  IRONVEIL_HOME="$home" "$cli" run --env WINEDEBUG=+loaddll --env MTL_DEBUG_LAYER=1 \
+  IRONVEIL_HOME="$home" "$cli" run --env WINEDEBUG=+loaddll --env MTL_DEBUG_LAYER=1 --env IRONVEIL_LOG=info \
     "build/windows-tests/$name.exe" "$@" >"$work/$name.log" 2>&1
 }
 
@@ -43,6 +45,7 @@ check() { # <name> <exit status> <dll> <processor>
   done
   if grep -q '^NEW PROGRAM' "$log"; then echo "  Wine's own programs were taken for installed ones"; bad=1; fi
   if grep -qiE 'failed assertion|validation error' "$log"; then echo "  Metal validation reported an error"; bad=1; fi
+  grep -q 'less lag: ready' "$log" || { echo "  the library against input lag did not find its places in Wine and Mullion"; bad=1; }
   # The game may see its own drive and its own folder, and nothing else on the Mac.
   links=$(find "$work/home-$1/games"/*/prefix -type l | sed 's|.*/||' | sort | tr '\n' ' ')
   [ "$links" = "c: g: " ] || { echo "  unexpected links out of the prefix: $links"; bad=1; }

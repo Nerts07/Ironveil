@@ -12,6 +12,8 @@ using UnityEngine;
 ///   -seconds N        quit after N seconds
 ///   -report FOLDER    write report.txt and screenshots there
 ///   -at X,Y           put the window there, so that several games can be seen at once
+///   -lag FILE         show the number of each picture as a colour in the corner, and write down when each began.
+///                     tests/tools/input_lag.py compares that with the screen
 /// </summary>
 public class Arena : MonoBehaviour
 {
@@ -27,7 +29,7 @@ public class Arena : MonoBehaviour
     AudioClip coinSound, hitSound;
     Texture2D checker;
     Shader shader;
-    StreamWriter report;
+    StreamWriter report, lag;
     string folder;
     bool autoplay;
     float limit, started, nextLine = 10f, lastCoin;
@@ -52,6 +54,12 @@ public class Arena : MonoBehaviour
         folder = Value("-report");
         var at = Value("-at")?.Split(',');
         if (at != null) Screen.MoveMainWindowTo(Screen.mainWindowDisplayInfo, new Vector2Int(int.Parse(at[0]), int.Parse(at[1])));
+        if (Value("-lag") != null)
+        {
+            lag = new StreamWriter(Value("-lag"));
+            QueryPerformanceFrequency(out long frequency);
+            lag.Write($"frequency {frequency}\n");
+        }
         if (folder != null)
         {
             Directory.CreateDirectory(folder);
@@ -75,6 +83,10 @@ public class Arena : MonoBehaviour
               $"gpu=\"{SystemInfo.graphicsDeviceName}\" screen={Screen.width}x{Screen.height} " +
               $"shaderLevel={SystemInfo.graphicsShaderLevel} compute={SystemInfo.supportsComputeShaders}");
     }
+
+    // The clock that all programs share. Unity's own ones begin with the game. Only for -lag, which needs Windows.
+    [System.Runtime.InteropServices.DllImport("kernel32")] static extern bool QueryPerformanceCounter(out long time);
+    [System.Runtime.InteropServices.DllImport("kernel32")] static extern bool QueryPerformanceFrequency(out long frequency);
 
     // MARK: The world
 
@@ -207,6 +219,12 @@ public class Arena : MonoBehaviour
 
     void Update()
     {
+        if (lag != null)
+        {
+            // Unity has just looked for input.
+            QueryPerformanceCounter(out long time);
+            lag.Write($"{Time.frameCount} 0 {time} {time} {time} {time}\n");
+        }
         float now = Time.realtimeSinceStartup - started;
         // Real time between frames. Time.unscaledDeltaTime follows the display's reports, which hid slow frames.
         double clock = Time.realtimeSinceStartupAsDouble;
@@ -243,6 +261,14 @@ public class Arena : MonoBehaviour
 
     void OnGUI()
     {
+        if (lag != null)
+        {
+            // The same colours as in tests/windows/input_lag.cpp.
+            float Step(int value) => ((value & 7) * 32 + 16) / 255f;
+            GUI.color = new Color(Step(0), Step(Time.frameCount), Step(Time.frameCount >> 3));
+            GUI.DrawTexture(new Rect(0, 60, 160, 160), Texture2D.whiteTexture, ScaleMode.StretchToFill, false);
+            GUI.color = Color.white;
+        }
         var style = new GUIStyle(GUI.skin.label) { fontSize = 26, fontStyle = FontStyle.Bold };
         GUI.Label(new Rect(20, 14, 900, 40), $"Coins {score}    Hits {hits}    {SystemInfo.graphicsDeviceType}", style);
     }
@@ -260,6 +286,8 @@ public class Arena : MonoBehaviour
 
     void Finish(float now)
     {
+        lag?.Dispose();
+        lag = null;
         if (report == null) { Application.Quit(); return; }
         var sorted = frameTimes.OrderBy(time => time).ToArray();
         float At(float share) => sorted[Mathf.Min(sorted.Length - 1, (int)(sorted.Length * share))] * 1000;

@@ -9,7 +9,7 @@ import Testing
         #expect(try store.load().isEmpty)
         let game = Game(
             name: "Ünïcode 冒険", executable: scratch.url.appending(path: "My Games/a b.exe"),
-            added: Date(timeIntervalSinceReferenceDate: 1000), settings: GameSettings(frameCap: nil, arguments: ["-w", "a b"], fasterLights: true, sharpPicture: true))
+            added: Date(timeIntervalSinceReferenceDate: 1000), settings: GameSettings(frameCap: nil, arguments: ["-w", "a b"], fasterLights: true, sharpPicture: true, lessLag: false))
         try store.save([game])
         #expect(try store.load() == [game])
     }
@@ -21,8 +21,9 @@ import Testing
         let store = LibraryStore(url: scratch.url.appending(path: "library.json"))
         try store.save([game])
         let text = try String(contentsOf: store.url, encoding: .utf8)
-        let old = text.replacing(/,\s*"(fasterLights|sharpPicture)" : false/, with: "").replacing(/"fasterLights" : false,\s*/, with: "")
-        #expect(old != text && !old.contains("fasterLights") && !old.contains("sharpPicture"))
+        let lines = text.split(separator: "\n").filter { !$0.contains(/"(fasterLights|sharpPicture|lessLag)"/) }
+        let old = lines.joined(separator: "\n").replacing(/,(\s*})/) { $0.1 }
+        #expect(old != text && !old.contains(/fasterLights|sharpPicture|lessLag/))
         try old.write(to: store.url, atomically: true, encoding: .utf8)
         #expect(try store.load() == [game])
     }
@@ -129,6 +130,24 @@ import Testing
         let library2 = try scratch.write("app/a.dylib", "three")
         let colon = AppPaths(root: scratch.url.appending(path: "a:b"))
         #expect(AppName.environment(for: game, in: colon, library: library2).isEmpty)
+    }
+
+    @Test func loadsTheLibraryForLessLagOnlyWhenAsked() throws {
+        let scratch = try Scratch()
+        let paths = AppPaths(root: scratch.url)
+        let library = try scratch.write("app/a.dylib", "one"), copy = scratch.url.appending(path: "less_lag.dylib").path
+        func libraries(_ wanted: Bool, _ before: [String: String], _ library: URL?) -> String? {
+            var environment = before
+            let game = Game(name: "a", executable: scratch.url.appending(path: "a.exe"), settings: GameSettings(lessLag: wanted))
+            LessLag.add(to: &environment, for: game, in: paths, library: library)
+            return environment["DYLD_INSERT_LIBRARIES"]
+        }
+        let name = ["DYLD_INSERT_LIBRARIES": "/n.dylib"]
+        #expect(libraries(false, name, library) == "/n.dylib")
+        #expect(!FileManager.default.fileExists(atPath: copy))
+        #expect(libraries(true, name, library) == "/n.dylib:\(copy)")
+        #expect(libraries(true, [:], library) == copy)
+        #expect(libraries(true, name, nil) == "/n.dylib")
     }
 
     @Test func turnsRetinaModeOnAndOff() throws {

@@ -11,12 +11,17 @@ public struct GameSettings: Codable, Equatable, Sendable {
     /// Draws every pixel of a Retina display, see `RetinaMode`. Off by default: a game that fills the display then draws
     /// four times as many pixels, which costs speed, heat and battery.
     public var sharpPicture = false
+    /// Lets the game wait before it looks for input instead of letting its pictures queue, see `LessLag`. On by default.
+    public var lessLag = true
 
-    public init(frameCap: Int? = 60, arguments: [String] = [], fasterLights: Bool = false, sharpPicture: Bool = false) {
+    public init(
+        frameCap: Int? = 60, arguments: [String] = [], fasterLights: Bool = false, sharpPicture: Bool = false, lessLag: Bool = true
+    ) {
         self.frameCap = frameCap
         self.arguments = arguments
         self.fasterLights = fasterLights
         self.sharpPicture = sharpPicture
+        self.lessLag = lessLag
     }
 
     public init(from decoder: any Decoder) throws {
@@ -26,6 +31,7 @@ public struct GameSettings: Codable, Equatable, Sendable {
         // Libraries from before these settings do not name them.
         fasterLights = try values.decodeIfPresent(Bool.self, forKey: .fasterLights) ?? false
         sharpPicture = try values.decodeIfPresent(Bool.self, forKey: .sharpPicture) ?? false
+        lessLag = try values.decodeIfPresent(Bool.self, forKey: .lessLag) ?? true
     }
 }
 

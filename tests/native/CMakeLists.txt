@@ -23,6 +23,11 @@ target_link_libraries(shader_converter_test PRIVATE ironveil_shaders ironveil_co
 add_test(NAME shader_converter COMMAND shader_converter_test ${dxil_folder})
 set_tests_properties(shader_converter PROPERTIES TIMEOUT 60)
 
+# Plays games by calculation only, against the plan that keeps input lag short.
+add_executable(pacer_test pacer_test.cpp)
+target_link_libraries(pacer_test PRIVATE ironveil_common)
+add_test(NAME pacer COMMAND pacer_test)
+
 # The compiled shaders in the repository, in both formats, must match their source. Skipped on a Mac without DXC or Wine.
 add_test(NAME compiled_shaders_are_current COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/check_compiled_shaders.sh)
 set_tests_properties(compiled_shaders_are_current PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 2)

@@ -6,7 +6,7 @@ let usage = """
 usage: ironveil-cli install
        ironveil-cli storage
        ironveil-cli inspect <file.exe>
-       ironveil-cli run [--fps <n|off>] [--sharp <on|off>] [--env NAME=VALUE]... [--share <folder>] <file.exe or Mac app> [arguments]
+       ironveil-cli run [--fps <n|off>] [--sharp <on|off>] [--less-lag <on|off>] [--env NAME=VALUE]... [--share <folder>] <file.exe or Mac app> [arguments]
        ironveil-cli steam [--sharp <on|off>] [--env NAME=VALUE]... [options for Steam]
        ironveil-cli stop <file.exe, Mac app or "steam">
 """
@@ -75,6 +75,7 @@ func run(_ words: [String]) async throws {
         switch word {
         case "--fps": settings.frameCap = Int(value)
         case "--sharp": settings.sharpPicture = value == "on"
+        case "--less-lag": settings.lessLag = value == "on"
         case "--env":
             let pair = value.split(separator: "=", maxSplits: 1)
             guard pair.count == 2 else { fail(usage) }

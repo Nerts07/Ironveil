@@ -64,7 +64,9 @@ public struct GameRunner: Runner {
         environment["MULLION_SHADER_CACHE_PATH"] = folder.shaderCache.path
         environment["MULLION_METAL_CACHE_LIMIT"] = String(Self.metalCacheLimit)
         environment["ROSETTA_ADVERTISE_AVX"] = "1"  // many recent games refuse to start without AVX
-        return environment.merging(AppName.environment(for: game, in: paths)) { own, _ in own }
+        environment.merge(AppName.environment(for: game, in: paths)) { own, _ in own }
+        LessLag.add(to: &environment, for: game, in: paths)
+        return environment
     }
 
     /// The path as the game sees it: C: for files inside its prefix, G: for its folder on the Mac.
