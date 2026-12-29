@@ -324,7 +324,7 @@ private struct AddSteamView: View {
             Text("Add Steam for Windows?").font(.title3.bold())
             Text("Ironveil loads Valve's own Steam and runs it with Wine. You sign in to Steam yourself, and Ironveil never sees your password. Your Windows games then download and start in Steam.")
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
-            Text("Steam loads about 510 MB and takes about 2 GB of disk space, without games. While it runs, it needs about 2.5 GB of memory. On a Mac with 8 GB, large games can get very slow.")
+            Text("Steam loads about 510 MB and takes about 2 GB of disk space, without games. While it runs, it needs about 2.5 GB of memory. On a Mac with 8 GB, that leaves little for large games.")
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
             HStack {
                 Button("Cancel", role: .cancel) { model.asksForSteam = false }.keyboardShortcut(.cancelAction)
