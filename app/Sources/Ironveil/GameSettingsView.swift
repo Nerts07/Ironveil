@@ -90,6 +90,7 @@ struct GameSettingsView: View {
         switch game.kind {
         case .windows:
             "The frame rate limit works for DirectX 10, 11 and 12. Older games follow their own settings, so turn on VSync in them to save battery."
+                + (game.usesUnrealEngine ? " Ironveil leaves out this game's loading picture, because it can freeze there." : "")
         case .steam:
             "The frame rate limit holds for all games in Steam that use DirectX 10, 11 or 12. The start option -silent opens Steam without its large window."
         case .oldMac:

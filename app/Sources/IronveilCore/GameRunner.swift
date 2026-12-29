@@ -43,7 +43,7 @@ public struct GameRunner: Runner {
 
         let environment = environment(for: game).merging(extraEnvironment) { _, extra in extra }
         let status = try await Tool.run(
-            runtime.wine, [try windowsPath(of: game)] + game.settings.arguments, environment: environment,
+            runtime.wine, [try windowsPath(of: game)] + game.startArguments, environment: environment,
             currentDirectory: game.executable.deletingLastPathComponent(), output: log)
         // A launcher may start the real game and close. The server ends only after the last Windows process.
         _ = try await Tool.run(runtime.wineserver, ["-w"], environment: WineEnvironment.base(prefix: folder.prefix))

@@ -55,6 +55,24 @@ import Testing
         #expect(root("Unreal/Project/Binaries/Win64/game.exe") == base + "/Unreal")
         #expect(root("Other/Win64/game.exe") == base + "/Other/Win64")
     }
+
+    @Test func leavesOutTheLoadingPictureOfUnrealGames() throws {
+        let scratch = try Scratch()
+        for file in [
+            "Unreal/Game.exe", "Unreal/Engine/Binaries/a", "Unreal/Project/Binaries/Win64/Game.exe",
+            "NoEngine/Project/Binaries/Win64/Game.exe", "Other/Game.exe", "Other/Engine/a", "Other/Data/a",
+        ] { try scratch.write(file) }
+        func options(_ path: String, kind: Game.Kind = .windows, own: [String] = ["Map", "-w"]) -> [String] {
+            Game(kind: kind, name: "a", executable: scratch.url.appending(path: path), settings: GameSettings(arguments: own))
+                .startArguments
+        }
+        #expect(options("Unreal/Game.exe") == ["Map", "-w", "-nosplash"])
+        #expect(options("Unreal/Project/Binaries/Win64/Game.exe") == ["Map", "-w", "-nosplash"])
+        #expect(options("Unreal/Game.exe", own: ["-NoSplash"]) == ["-NoSplash"])
+        #expect(options("Unreal/Game.exe", kind: .steam) == ["Map", "-w"])
+        #expect(options("NoEngine/Project/Binaries/Win64/Game.exe") == ["Map", "-w"])
+        #expect(options("Other/Game.exe") == ["Map", "-w"])
+    }
 }
 
 @Suite struct RunnerTests {

@@ -94,6 +94,30 @@ public struct Game: Codable, Identifiable, Equatable, Sendable {
         let engine = root.appending(path: "Engine", directoryHint: .isDirectory)
         return FileManager.default.fileExists(atPath: engine.path) ? root : project
     }
+
+    /// Whether this looks like a packaged Unreal Engine game: `Engine` beside `Project/Binaries/Win64`. The program is the
+    /// one in there, or the small one beside `Engine` that starts it and hands on its options.
+    public var usesUnrealEngine: Bool {
+        guard kind == .windows else { return false }
+        let manager = FileManager.default
+        let folder = executable.deletingLastPathComponent(), root = Game.rootFolder(for: executable)
+        guard manager.fileExists(atPath: root.appending(path: "Engine").path) else { return false }
+        if root.path != folder.standardizedFileURL.path { return true }
+        let projects = (try? manager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        return projects.contains { project in
+            project.lastPathComponent.lowercased() != "engine" && ["Win64", "Win32", "WinGDK"].contains {
+                manager.fileExists(atPath: project.appending(path: "Binaries/\($0)").path)
+            }
+        }
+    }
+
+    /// The player's start options, and for Unreal Engine the one that leaves out its loading picture. While that window
+    /// appears, two threads can lock each other out in Wine, and the game freezes. See `docs/STATUS.md`.
+    var startArguments: [String] {
+        let own = settings.arguments
+        guard usesUnrealEngine, !own.contains(where: { $0.lowercased() == "-nosplash" }) else { return own }
+        return own + ["-nosplash"]
+    }
 }
 
 /// Reads and writes the list of games.
