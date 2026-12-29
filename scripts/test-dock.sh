@@ -1,6 +1,6 @@
 #!/bin/bash
-# Checks with a stand-in for Steam that its two programs have one icon in the Dock, and that "Quit" ends both. Needs no Steam
-# account. About half a minute.
+# Checks with a stand-in for Steam that its two programs have one icon in the Dock, that a click shows a hidden window, and
+# that "Quit" ends both. Needs no Steam account. About half a minute.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
@@ -32,7 +32,9 @@ json.dump({"version": 1, "games": [{
 PY
 
 "$cli" run "$folder/steam.exe" >"$work/run.log" 2>&1 & job=$!
-trap '"$cli" stop "$folder/steam.exe" >/dev/null 2>&1 || true' EXIT
+# macOS does not report a covered window that goes away, so that is the harder case.
+"$work/dock" cover 60 & cover=$!
+trap 'kill "$cover" 2>/dev/null || true; "$cli" stop "$folder/steam.exe" >/dev/null 2>&1 || true' EXIT
 steps="" last="?" end=$((SECONDS + 45))
 program() { ps -wwo command= -p "$1" 2>/dev/null | grep -q webhelper && echo browser || echo steam; }
 while [ "$SECONDS" -lt "$end" ]; do
@@ -48,6 +50,13 @@ case "$steps" in
   *"[steam]"*"[browser]"*steam*"[browser]") echo "PASS one icon: $steps" ;;
   *) echo "FAIL one icon: $steps"; bad=1 ;;
 esac
+windows() { # <number>: waits until so many windows are on the screen
+  local i
+  for i in $(seq 40); do [ "$("$work/dock" windows "$name")" = "$1" ] && return 0; sleep 0.25; done
+  return 1
+}
+if windows 0 && "$work/dock" click "$name" && windows 1; then echo "PASS click: the hidden window came back"
+else echo "FAIL click: $("$work/dock" windows "$name") windows on the screen"; bad=1; fi
 "$work/dock" quit "$name" || true
 begin=$SECONDS
 while kill -0 "$job" 2>/dev/null && [ $((SECONDS - begin)) -lt 20 ]; do sleep 0.25; done
