@@ -4,6 +4,10 @@
 // into a window of another one, which Wine's Mac driver cannot do, so the windows stay black. The browser has an option to
 // draw inside its main process, but Steam does not pass it on. So this program takes the place of steamwebhelper.exe, and
 // starts Steam's own one, renamed to steamwebhelper_real.exe, with that option. SteamRunner.swift puts it there.
+//
+// The second option turns off the browser's measuring of itself. For that, the browser stops one of its threads for a
+// moment, and looks at its stack. In Wine that crashes at times, and the stopped thread never goes on: Steam hangs while it
+// starts, or later while it starts a game.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <string>
@@ -25,8 +29,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         while (*rest && *rest != L' ') ++rest;
     }
     std::wstring command = L"\"" + real + L"\"" + rest;
-    // The browser starts its helpers with a type. Only the main process needs the option.
-    if (command.find(L"--type=") == std::wstring::npos) command += L" --in-process-gpu";
+    // The browser starts its helpers with a type. Only the main process needs the options.
+    if (command.find(L"--type=") == std::wstring::npos) command += L" --in-process-gpu --disable-stack-profiler";
 
     // Steam ends its browser by ending this process. The job then ends the real one, too.
     const HANDLE job = CreateJobObjectW(nullptr, nullptr);
