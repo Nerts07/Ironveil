@@ -3,7 +3,7 @@
 // Steam draws its windows with a browser, steamwebhelper.exe. The browser draws in a process of its own (its "GPU process")
 // into a window of another one, which Wine's Mac driver cannot do, so the windows stay black. The browser has an option to
 // draw inside its main process, but Steam does not pass it on. So this program takes the place of steamwebhelper.exe, and
-// starts Steam's own one, renamed to steamwebhelper_real.exe, with that option. scripts/windows-steam.sh puts it there.
+// starts Steam's own one, renamed to steamwebhelper_real.exe, with that option. SteamRunner.swift puts it there.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <string>
