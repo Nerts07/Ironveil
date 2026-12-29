@@ -28,6 +28,7 @@ public actor PrefixManager {
         }
         try WindowsFonts.add(to: folder.prefix, fromTemplate: template)
         try WindowsFonts.correctEntries(in: folder.prefix)
+        try RetinaMode.set(game.settings.sharpPicture, in: folder.prefix)
         for url in [folder.shaderCache, folder.logs, folder.driveC.appending(path: "ironveil/logs")] {
             try manager.createDirectory(at: url, withIntermediateDirectories: true)
         }

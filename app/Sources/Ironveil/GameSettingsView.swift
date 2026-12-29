@@ -11,6 +11,7 @@ struct GameSettingsView: View {
     @State private var frameCap: Int?
     @State private var arguments: String
     @State private var fasterLights: Bool
+    @State private var sharpPicture: Bool
     @State private var storage: AppModel.Storage?
 
     init(game: Game, remove: @escaping () -> Void) {
@@ -20,6 +21,7 @@ struct GameSettingsView: View {
         _frameCap = State(initialValue: game.settings.frameCap)
         _arguments = State(initialValue: game.settings.arguments.joined(separator: " "))
         _fasterLights = State(initialValue: game.settings.fasterLights)
+        _sharpPicture = State(initialValue: game.settings.sharpPicture)
     }
 
     var body: some View {
@@ -33,6 +35,10 @@ struct GameSettingsView: View {
                             Text("60, recommended").tag(Int?.some(60))
                             Text("120").tag(Int?.some(120))
                             Text("Match the display").tag(Int?.none)
+                        }
+                        Toggle(isOn: $sharpPicture) {
+                            Text("Sharp picture")
+                            Text(sharpPictureNote)
                         }
                         Toggle(isOn: $fasterLights) {
                             Text("Faster lights")
@@ -74,7 +80,7 @@ struct GameSettingsView: View {
             }
             .padding([.horizontal, .bottom], 20)
         }
-        .frame(width: 480, height: game.kind == .oldMac ? 410 : 480)
+        .frame(width: 480, height: game.kind == .oldMac ? 410 : 540)
         .task { storage = await model.storage(of: game) }
     }
 
@@ -98,6 +104,12 @@ struct GameSettingsView: View {
         }
     }
 
+    private var sharpPictureNote: String {
+        "Uses every pixel of a Retina display. "
+            + (game.kind == .steam ? "Holds for Steam and all of its games. " : "")
+            + "If a game gets slow, choose a lower resolution in the game."
+    }
+
     private var fasterLightsNote: String {
         "Helps some DirectX 12 games in places with many lights. "
             + (game.kind == .steam ? "Holds for all games in Steam. " : "")
@@ -114,6 +126,7 @@ struct GameSettingsView: View {
         if !trimmed.isEmpty { changed.name = trimmed }
         changed.settings.frameCap = frameCap
         changed.settings.fasterLights = fasterLights
+        changed.settings.sharpPicture = sharpPicture
         // Quotes keep a value with spaces together, as they do in a Windows shortcut.
         changed.settings.arguments = arguments.matches(of: /"([^"]*)"|(\S+)/).map { String($0.1 ?? $0.2 ?? "") }
         model.update(changed)

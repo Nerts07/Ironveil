@@ -19,6 +19,8 @@ public struct AppPaths: Sendable {
     public var downloads: URL { root.appending(path: "downloads", directoryHint: .isDirectory) }
     public var runtimes: URL { root.appending(path: "runtimes", directoryHint: .isDirectory) }
     public var templates: URL { root.appending(path: "templates", directoryHint: .isDirectory) }
+    /// Copies of Wine's starter with the names of games, about 10 KB each. See tools/app_name.c.
+    var appNames: URL { root.appending(path: "names", directoryHint: .isDirectory) }
     public var games: URL { root.appending(path: "games", directoryHint: .isDirectory) }
     /// Metal's compiled pipelines for one game. Mullion keeps them in the Mac's cache folder, by the name of the .exe.
     public func pipelineCache(for game: Game) -> URL {

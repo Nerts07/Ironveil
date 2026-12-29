@@ -67,10 +67,10 @@ ln -sfn "$real/runtimes" "$work/home-steam_name/runtimes"
 ln -sfn "$real/templates" "$work/home-steam_name/templates"
 IRONVEIL_HOME="$work/home-steam_name" "$cli" run --share "$work" "$steam_game/program.exe" --seconds "$seconds" \
   >"$work/steam_name.log" 2>&1 & steam_name=$!
-# What macOS calls the running programs, as in the Dock.
+# What macOS calls the running programs. The Dock shows the name of the file, which must be the same.
 : >"$work/names.log"
 while kill -0 "$first" "$second" "$third" 2>/dev/null; do
-  lsappinfo list | sed -nE 's/^ *[0-9]+\) "(.*)" ASN:.*/\1/p' >>"$work/names.log"
+  lsappinfo list | sed -nE 's|^ *bundle path="/.*/([^/]*)"$|\1|p' >>"$work/names.log"
   sleep 0.5
 done
 first_status=0; second_status=0; third_status=0; failed=0

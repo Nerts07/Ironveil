@@ -1,6 +1,6 @@
 import Foundation
 
-/// Lets the Dock and the menu bar show a Windows game's own name. Without this, macOS calls every game "Wine".
+/// Lets the Dock and the menu bar show a Windows game's own name. Without this, macOS calls every game "wine".
 enum AppName {
     /// Built from tools/app_name.c. From the app, or for command-line tools from `IRONVEIL_APP_NAME_LIBRARY`.
     static func bundled(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
@@ -19,6 +19,11 @@ enum AppName {
         if (try? Data(contentsOf: copy)) != wanted {
             guard (try? wanted.write(to: copy, options: .atomic)) != nil else { return [:] }
         }
-        return ["DYLD_INSERT_LIBRARIES": copy.path, "IRONVEIL_APP_NAME": game.name]
+        let folder = paths.appNames
+        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else { return [:] }
+        return [
+            "DYLD_INSERT_LIBRARIES": copy.path, "IRONVEIL_APP_NAME_FOLDER": folder.path,
+            "IRONVEIL_APP_NAME": ShortcutBuilder.fileName(for: game.name),  // it becomes the name of a file
+        ]
     }
 }

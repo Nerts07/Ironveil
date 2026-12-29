@@ -61,7 +61,8 @@ public struct SteamRunner: Runner {
     public static func game(in paths: AppPaths) -> Game {
         let id = UUID()
         return Game(
-            id: id, kind: .steam, name: "Steam", executable: paths.folder(for: id).driveC.appending(path: "\(place)/steam.exe"))
+            id: id, kind: .steam, name: "Steam", executable: paths.folder(for: id).driveC.appending(path: "\(place)/steam.exe"),
+            settings: GameSettings(sharpPicture: true))  // Steam is mostly text, and its games keep their own resolution
     }
 
     public func run(_ game: Game, extraEnvironment: [String: String] = [:]) async throws -> Outcome {

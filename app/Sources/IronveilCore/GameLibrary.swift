@@ -8,19 +8,24 @@ public struct GameSettings: Codable, Equatable, Sendable {
     /// Turns off Mullion's imitation of the depth bounds test, which GPUs before Apple10 lack. It ends the render pass
     /// before every light of an Unreal Engine game. Off by default: a game that needs the test can look wrong without it.
     public var fasterLights = false
+    /// Draws every pixel of a Retina display, see `RetinaMode`. Off by default: a game that fills the display then draws
+    /// four times as many pixels, which costs speed, heat and battery.
+    public var sharpPicture = false
 
-    public init(frameCap: Int? = 60, arguments: [String] = [], fasterLights: Bool = false) {
+    public init(frameCap: Int? = 60, arguments: [String] = [], fasterLights: Bool = false, sharpPicture: Bool = false) {
         self.frameCap = frameCap
         self.arguments = arguments
         self.fasterLights = fasterLights
+        self.sharpPicture = sharpPicture
     }
 
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         frameCap = try values.decodeIfPresent(Int.self, forKey: .frameCap)  // a missing cap means none
         arguments = try values.decode([String].self, forKey: .arguments)
-        // Libraries from before this setting do not name it.
+        // Libraries from before these settings do not name them.
         fasterLights = try values.decodeIfPresent(Bool.self, forKey: .fasterLights) ?? false
+        sharpPicture = try values.decodeIfPresent(Bool.self, forKey: .sharpPicture) ?? false
     }
 }
 

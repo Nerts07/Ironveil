@@ -9,20 +9,20 @@ import Testing
         #expect(try store.load().isEmpty)
         let game = Game(
             name: "Ünïcode 冒険", executable: scratch.url.appending(path: "My Games/a b.exe"),
-            added: Date(timeIntervalSinceReferenceDate: 1000), settings: GameSettings(frameCap: nil, arguments: ["-w", "a b"], fasterLights: true))
+            added: Date(timeIntervalSinceReferenceDate: 1000), settings: GameSettings(frameCap: nil, arguments: ["-w", "a b"], fasterLights: true, sharpPicture: true))
         try store.save([game])
         #expect(try store.load() == [game])
     }
 
-    @Test func readsALibraryFromBeforeFasterLights() throws {
+    @Test func readsALibraryFromBeforeNewSettings() throws {
         let scratch = try Scratch()
         let game = Game(
             name: "a", executable: scratch.url.appending(path: "a.exe"), settings: GameSettings(frameCap: 30, arguments: ["-w"]))
         let store = LibraryStore(url: scratch.url.appending(path: "library.json"))
         try store.save([game])
         let text = try String(contentsOf: store.url, encoding: .utf8)
-        let old = text.replacing(/,\s*"fasterLights" : false/, with: "")
-        #expect(old != text && !old.contains("fasterLights"))
+        let old = text.replacing(/,\s*"(fasterLights|sharpPicture)" : false/, with: "").replacing(/"fasterLights" : false,\s*/, with: "")
+        #expect(old != text && !old.contains("fasterLights") && !old.contains("sharpPicture"))
         try old.write(to: store.url, atomically: true, encoding: .utf8)
         #expect(try store.load() == [game])
     }
@@ -111,9 +111,12 @@ import Testing
     @Test func namesTheProgramAfterTheGame() throws {
         let scratch = try Scratch()
         let paths = AppPaths(root: scratch.url)
-        let game = Game(name: "Ünïcode 冒険", executable: scratch.url.appending(path: "a.exe"))
+        let game = Game(name: "Ünï: 冒険/2", executable: scratch.url.appending(path: "a.exe"))
         let library = try scratch.write("app/a.dylib", "one"), copy = scratch.url.appending(path: "app_name.dylib")
-        let expected = ["DYLD_INSERT_LIBRARIES": copy.path, "IRONVEIL_APP_NAME": "Ünïcode 冒険"]
+        let expected = [
+            "DYLD_INSERT_LIBRARIES": copy.path, "IRONVEIL_APP_NAME_FOLDER": scratch.url.appending(path: "names").path,
+            "IRONVEIL_APP_NAME": "Ünï- 冒険-2",
+        ]
         #expect(AppName.environment(for: game, in: paths, library: library) == expected)
         // A new Ironveil brings a new library, and a game that still runs keeps its file when the app is gone.
         try scratch.write("app/a.dylib", "two")
@@ -126,6 +129,26 @@ import Testing
         let library2 = try scratch.write("app/a.dylib", "three")
         let colon = AppPaths(root: scratch.url.appending(path: "a:b"))
         #expect(AppName.environment(for: game, in: colon, library: library2).isEmpty)
+    }
+
+    @Test func turnsRetinaModeOnAndOff() throws {
+        let scratch = try Scratch()
+        let before = "WINE REGISTRY Version 2\n\n[Control Panel\\\\Desktop] 1\n#time=1\n\"A\"=\"\u{e9}\"\n\n[Software\\\\Wine\\\\Fonts] 2\n\"LogPixels\"=dword:00000060\n"
+        let file = scratch.url.appending(path: "user.reg")
+        func after(_ wanted: Bool, display: Bool = true) throws -> String {
+            try RetinaMode.set(wanted, in: scratch.url, display: display)
+            return try String(contentsOf: file, encoding: .isoLatin1)
+        }
+        try Data(before.data(using: .isoLatin1)!).write(to: file)
+        #expect(try after(false) == before)
+        #expect(try after(true, display: false) == before)
+        let on = try after(true)
+        #expect(on.contains("\"A\"=\"\u{e9}\"\n\"LogPixels\"=dword:000000c0\n\n[Software"))
+        #expect(on.contains(/\n\n\[Software\\\\Wine\\\\Mac Driver\] \d+\n"RetinaMode"="y"\n$/))
+        #expect(on.contains("Fonts] 2\n\"LogPixels\"=dword:00000060"))
+        #expect(try after(true) == on)
+        let off = try after(false)
+        #expect(off.contains("\"LogPixels\"=dword:00000060\n\n[Software") && off.contains("\"RetinaMode\"=\"n\""))
     }
 
     @Test func writesTheFrameCap() {

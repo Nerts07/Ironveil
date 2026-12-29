@@ -6,8 +6,8 @@ let usage = """
 usage: ironveil-cli install
        ironveil-cli storage
        ironveil-cli inspect <file.exe>
-       ironveil-cli run [--fps <n|off>] [--env NAME=VALUE]... [--share <folder>] <file.exe or Mac app> [arguments]
-       ironveil-cli steam [--env NAME=VALUE]... [options for Steam]
+       ironveil-cli run [--fps <n|off>] [--sharp <on|off>] [--env NAME=VALUE]... [--share <folder>] <file.exe or Mac app> [arguments]
+       ironveil-cli steam [--sharp <on|off>] [--env NAME=VALUE]... [options for Steam]
        ironveil-cli stop <file.exe, Mac app or "steam">
 """
 
@@ -33,9 +33,13 @@ func runner(for game: Game, paths: AppPaths) throws -> any Runner {
 
 /// Runs Steam for Windows, and installs it first when the library has none.
 func steam(_ words: [String]) async throws {
-    var words = words[...], environment: [String: String] = [:]
-    while words.first == "--env" {
+    var words = words[...], environment: [String: String] = [:], sharp: Bool?
+    while let word = words.first, word == "--env" || word == "--sharp" {
         words.removeFirst()
+        if word == "--sharp" {
+            sharp = words.popFirst() == "on"  // for this start only
+            continue
+        }
         guard let pair = words.popFirst()?.split(separator: "=", maxSplits: 1), pair.count == 2 else { fail(usage) }
         environment[String(pair[0])] = String(pair[1])
     }
@@ -48,6 +52,7 @@ func steam(_ words: [String]) async throws {
         try store.save(games)
     }
     game.settings.arguments += words
+    if let sharp { game.settings.sharpPicture = sharp }
     exit(try await runner(for: game, paths: paths).run(game, extraEnvironment: environment).status)
 }
 
@@ -69,6 +74,7 @@ func run(_ words: [String]) async throws {
         guard let value = words.popFirst() else { fail(usage) }
         switch word {
         case "--fps": settings.frameCap = Int(value)
+        case "--sharp": settings.sharpPicture = value == "on"
         case "--env":
             let pair = value.split(separator: "=", maxSplits: 1)
             guard pair.count == 2 else { fail(usage) }
