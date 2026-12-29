@@ -10,6 +10,7 @@ struct GameSettingsView: View {
     @State private var name: String
     @State private var frameCap: Int?
     @State private var arguments: String
+    @State private var fasterLights: Bool
     @State private var storage: AppModel.Storage?
 
     init(game: Game, remove: @escaping () -> Void) {
@@ -18,6 +19,7 @@ struct GameSettingsView: View {
         _name = State(initialValue: game.name)
         _frameCap = State(initialValue: game.settings.frameCap)
         _arguments = State(initialValue: game.settings.arguments.joined(separator: " "))
+        _fasterLights = State(initialValue: game.settings.fasterLights)
     }
 
     var body: some View {
@@ -31,6 +33,10 @@ struct GameSettingsView: View {
                             Text("60, recommended").tag(Int?.some(60))
                             Text("120").tag(Int?.some(120))
                             Text("Match the display").tag(Int?.none)
+                        }
+                        Toggle(isOn: $fasterLights) {
+                            Text("Faster lights")
+                            Text(fasterLightsNote)
                         }
                     }
                     TextField("Start options", text: $arguments, prompt: Text(game.kind == .steam ? "-silent" : "-windowed"))
@@ -68,7 +74,7 @@ struct GameSettingsView: View {
             }
             .padding([.horizontal, .bottom], 20)
         }
-        .frame(width: 480, height: 410)
+        .frame(width: 480, height: game.kind == .oldMac ? 410 : 480)
         .task { storage = await model.storage(of: game) }
     }
 
@@ -91,6 +97,12 @@ struct GameSettingsView: View {
         }
     }
 
+    private var fasterLightsNote: String {
+        "Helps some DirectX 12 games in places with many lights. "
+            + (game.kind == .steam ? "Holds for all games in Steam. " : "")
+            + "Turn it off if light or shadows look wrong."
+    }
+
     private func text(_ bytes: Int64?) -> String {
         bytes.map { $0.formatted(.byteCount(style: .file)) } ?? "Measuring"
     }
@@ -100,6 +112,7 @@ struct GameSettingsView: View {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { changed.name = trimmed }
         changed.settings.frameCap = frameCap
+        changed.settings.fasterLights = fasterLights
         // Quotes keep a value with spaces together, as they do in a Windows shortcut.
         changed.settings.arguments = arguments.matches(of: /"([^"]*)"|(\S+)/).map { String($0.1 ?? $0.2 ?? "") }
         model.update(changed)

@@ -9,8 +9,21 @@ import Testing
         #expect(try store.load().isEmpty)
         let game = Game(
             name: "Ünïcode 冒険", executable: scratch.url.appending(path: "My Games/a b.exe"),
-            added: Date(timeIntervalSinceReferenceDate: 1000), settings: GameSettings(frameCap: nil, arguments: ["-w", "a b"]))
+            added: Date(timeIntervalSinceReferenceDate: 1000), settings: GameSettings(frameCap: nil, arguments: ["-w", "a b"], fasterLights: true))
         try store.save([game])
+        #expect(try store.load() == [game])
+    }
+
+    @Test func readsALibraryFromBeforeFasterLights() throws {
+        let scratch = try Scratch()
+        let game = Game(
+            name: "a", executable: scratch.url.appending(path: "a.exe"), settings: GameSettings(frameCap: 30, arguments: ["-w"]))
+        let store = LibraryStore(url: scratch.url.appending(path: "library.json"))
+        try store.save([game])
+        let text = try String(contentsOf: store.url, encoding: .utf8)
+        let old = text.replacing(/,\s*"fasterLights" : false/, with: "")
+        #expect(old != text && !old.contains("fasterLights"))
+        try old.write(to: store.url, atomically: true, encoding: .utf8)
         #expect(try store.load() == [game])
     }
 
@@ -81,6 +94,11 @@ import Testing
         let capped = GraphicsConfig(settings: GameSettings(frameCap: 30)).text
         #expect(capped.contains("d3d11.preferredMaxFrameRate = 30\nd3d12.preferredMaxFrameRate = 30\n"))
         #expect(!GraphicsConfig(settings: GameSettings(frameCap: nil)).text.contains("preferredMaxFrameRate"))
+    }
+
+    @Test func turnsOffTheDepthBoundsTestOnlyWhenAsked() {
+        #expect(!GraphicsConfig(settings: GameSettings()).text.contains("emulateDepthBounds"))
+        #expect(GraphicsConfig(settings: GameSettings(fasterLights: true)).text.hasSuffix("\nd3d12.emulateDepthBounds = False\n"))
     }
 
     @Test func addsWindowsFontsOnce() throws {

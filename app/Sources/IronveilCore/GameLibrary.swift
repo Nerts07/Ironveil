@@ -5,10 +5,22 @@ public struct GameSettings: Codable, Equatable, Sendable {
     public var frameCap: Int? = 60
     /// Extra words after the program's name, as in a Windows shortcut.
     public var arguments: [String] = []
+    /// Turns off Mullion's imitation of the depth bounds test, which GPUs before Apple10 lack. It ends the render pass
+    /// before every light of an Unreal Engine game. Off by default: a game that needs the test can look wrong without it.
+    public var fasterLights = false
 
-    public init(frameCap: Int? = 60, arguments: [String] = []) {
+    public init(frameCap: Int? = 60, arguments: [String] = [], fasterLights: Bool = false) {
         self.frameCap = frameCap
         self.arguments = arguments
+        self.fasterLights = fasterLights
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        frameCap = try values.decodeIfPresent(Int.self, forKey: .frameCap)  // a missing cap means none
+        arguments = try values.decode([String].self, forKey: .arguments)
+        // Libraries from before this setting do not name it.
+        fasterLights = try values.decodeIfPresent(Bool.self, forKey: .fasterLights) ?? false
     }
 }
 

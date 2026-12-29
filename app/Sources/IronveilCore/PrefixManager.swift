@@ -128,6 +128,7 @@ struct GraphicsConfig {
         if let cap = settings.frameCap {
             lines += ["d3d11.preferredMaxFrameRate = \(cap)", "d3d12.preferredMaxFrameRate = \(cap)"]
         }
+        if settings.fasterLights { lines.append("d3d12.emulateDepthBounds = False") }
         return lines.joined(separator: "\n") + "\n"
     }
 }
