@@ -9,6 +9,7 @@
 // its own name: the one of its folder below steamapps\common.
 //
 // When something here fails, the program goes on as "wine". A name is not worth a game that does not start.
+#include "steam_dock.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <copyfile.h>
 #include <errno.h>
@@ -89,6 +90,7 @@ __attribute__((constructor)) static void start(int count, char** words) {
         const CFStringRef text = CFStringCreateWithCString(NULL, name, kCFStringEncodingUTF8);
         if (info && text) CFDictionarySetValue(info, CFSTR("CFBundleName"), text);
         if (text) CFRelease(text);
+        if (count > 1) steam_dock_start(words[1]);
         return;
     }
 
