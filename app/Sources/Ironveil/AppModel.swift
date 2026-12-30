@@ -19,6 +19,8 @@ final class AppModel {
         var log: URL?
         /// What may help, as a button.
         var fix: Fix?
+        /// The picture above it, one of Apple's symbols.
+        var sign = "exclamationmark"
     }
 
     struct Fix {
@@ -88,6 +90,11 @@ final class AppModel {
     private(set) var isCleaning = false
     /// The question before Steam for Windows is added.
     var asksForSteam = false
+    /// A newer Ironveil, and how far its installation is, once the player wants it.
+    private(set) var newVersion: Release?
+    private(set) var updating: RuntimeManager.Progress?
+    /// The player wants to decide later. A button at the top stays.
+    var hidesUpdate = false
 
     /// Called when the last game has ended.
     @ObservationIgnored var onIdle: () -> Void = {}
@@ -105,12 +112,15 @@ final class AppModel {
     @ObservationIgnored private var otherWine: Task<Void, Error>?
     @ObservationIgnored private var stopped: Set<UUID> = []
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private let updater: Updater?
+    @ObservationIgnored private var lastLookForUpdate = Date.distantPast
 
     init(paths: AppPaths = .standard(), shortcuts: ShortcutBuilder = ShortcutBuilder()) {
         self.paths = paths
         self.shortcuts = shortcuts
         store = LibraryStore(url: paths.library)
         prefixes = PrefixManager(paths: paths)
+        updater = Updater(paths: paths)
         do {
             games = try store.load()
             refreshSteamGames()
@@ -132,7 +142,7 @@ final class AppModel {
     let usualWine = Wine.native.usable
 
     func installRuntime() {
-        guard setup == .needed, let manager = managers[usualWine] else { return }
+        guard setup == .needed, updating == nil, let manager = managers[usualWine] else { return }
         setup = manager.installed == nil ? .downloading(0) : .installing
         Task {
             do {
@@ -389,6 +399,10 @@ final class AppModel {
         }
         guard !isCleaning else {
             problem = Problem(title: "Still cleaning up", message: "Try again in a moment.")
+            return
+        }
+        guard updating == nil else {
+            problem = Problem(title: "Ironveil is updating", message: "It opens again in a moment. Then you can play.")
             return
         }
         guard running.insert(game.id).inserted else { return }
@@ -653,10 +667,11 @@ final class AppModel {
         let free: Int64?
     }
 
-    /// A game could be using what is removed, and a download could be writing it.
+    /// A game could be using what is removed, and a download could be writing it. An update waits for the same: games use files
+    /// inside the app, and the new start would end a download.
     var canClean: Bool {
         if case .downloading = setup { return false }
-        return running.isEmpty && !isCleaning && setup != .installing && otherWine == nil
+        return running.isEmpty && !isCleaning && setup != .installing && otherWine == nil && updating == nil
     }
 
     private var cleanup: DiskCleanup {
@@ -683,6 +698,59 @@ final class AppModel {
         } catch {
             report("Not everything was removed", error)
             return false
+        }
+    }
+
+    // MARK: Updates of Ironveil
+
+    /// Asks GitHub for a newer version, at most every six hours. Only when the player asked, it also says that there is none.
+    func lookForUpdate(asked: Bool = false) {
+        guard let updater, updating == nil, asked || Date.now.timeIntervalSince(lastLookForUpdate) > 6 * 3600 else { return }
+        lastLookForUpdate = .now
+        Task {
+            do {
+                let found = try await updater.newest()
+                guard updating == nil else { return }  // the player was faster
+                if asked || found?.version != newVersion?.version { hidesUpdate = false }
+                newVersion = found
+                if asked, found == nil {
+                    problem = Problem(title: "Ironveil is up to date", message: "You have the latest version.", sign: "checkmark")
+                }
+            } catch {
+                lastLookForUpdate = .distantPast  // probably offline, so the next time counts
+                if asked { report("No answer from GitHub", error) }
+            }
+        }
+    }
+
+    /// Installs the new version and opens it.
+    func installUpdate() {
+        guard let updater, let newVersion, canClean else { return }
+        updating = .downloading(0)
+        Task {
+            do {
+                try await updater.install(newVersion) { progress in
+                    Task { @MainActor in self.showUpdate(progress) }
+                }
+                try updater.restart()
+                // A card that is still open would keep the app from quitting.
+                for window in NSApp.windows { window.preventsApplicationTerminationWhenModal = false }
+                NSApp.terminate(nil)
+            } catch {
+                updating = nil
+                problem = Problem(
+                    title: "Ironveil was not updated", message: error.localizedDescription,
+                    fix: Fix(title: "Open Download Page") { NSWorkspace.shared.open(Release.page) })
+            }
+        }
+    }
+
+    private func showUpdate(_ progress: RuntimeManager.Progress) {
+        // Reports arrive late and out of order, so never move backwards.
+        switch (updating, progress) {
+        case (.downloading(let old), .downloading(let new)): updating = .downloading(max(old, new))
+        case (.downloading, .installing): updating = .installing
+        default: break
         }
     }
 

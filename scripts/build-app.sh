@@ -1,6 +1,7 @@
 #!/bin/bash
 # Builds build/Ironveil.app. It is signed for this Mac only, not for sharing.
 # While Ironveil runs, the new one stays in build/next, because its games still use the old one. Run this again later.
+# "scripts/build-app.sh next" always leaves it there, for scripts/release.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
@@ -26,7 +27,9 @@ scripts/build-bundle-gl.sh "$app/Contents/Resources/bundle_gl.dylib"
 scripts/build-gl-display.sh "$app/Contents/Resources/gl_display.dylib"
 scripts/build-driver.sh "$app/Contents/Resources/driver"  # for Wine for ARM64
 codesign --force --sign - "$app"
-if pgrep -qf "$PWD/build/Ironveil.app/Contents/MacOS/Ironveil"; then
+if [ "${1:-}" = next ]; then
+  echo "built $app"
+elif pgrep -qf "$PWD/build/Ironveil.app/Contents/MacOS/Ironveil"; then
   echo "built $app. Ironveil is running, so build/Ironveil.app is still the old one"
 else
   rm -rf build/Ironveil.app

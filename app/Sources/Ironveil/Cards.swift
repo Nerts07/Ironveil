@@ -187,7 +187,7 @@ struct ProblemView: View {
 
     var body: some View {
         Card(title: problem.title, text: problem.message) {
-            Sign(name: "exclamationmark")
+            Sign(name: problem.sign)
         } buttons: {
             if let log = problem.log {
                 Button("Details") {

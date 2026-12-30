@@ -31,6 +31,7 @@ struct LibraryView: View {
             } else {
                 WelcomeView(chooseProgram: chooseProgram)
             }
+            update
             if dropping { DropHint() }
         }
         .ignoresSafeArea()
@@ -76,6 +77,19 @@ struct LibraryView: View {
             }
         }
         .animation(.smooth(duration: 0.32), value: options?.id)
+    }
+
+    /// Below the buttons at the top. It makes room for the options and the controller, unless it is already at work.
+    @ViewBuilder private var update: some View {
+        ZStack {
+            if let release = model.newVersion, model.updating != nil || (!model.hidesUpdate && options == nil && !model.showsController) {
+                UpdateNotice(release: release).transition(.opacity.combined(with: .offset(y: -10)))
+            }
+        }
+        .padding(.top, 56).padding(.trailing, 20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        .animation(.smooth(duration: 0.3), value: model.newVersion)
+        .animation(.smooth(duration: 0.3), value: model.hidesUpdate)
     }
 
     private func toggleOptions(_ item: LibraryItem) { options = options == nil ? item : nil }
@@ -147,6 +161,10 @@ private struct TopBar: View {
             Text("IRONVEIL").font(.title(12)).tracking(3).foregroundStyle(.white.opacity(0.7))
                 .accessibilityAddTraits(.isHeader)
             Spacer()
+            if model.newVersion != nil, model.hidesUpdate {
+                Button { model.hidesUpdate = false } label: { Label("Update", systemImage: "arrow.down.circle") }
+                    .buttonStyle(QuietButton())
+            }
             Button { model.showsController = true } label: { Label("Controller", systemImage: "gamecontroller") }
                 .buttonStyle(QuietButton())
             Button { model.showsDiskSpace = true } label: { Label("Storage", systemImage: "internaldrive") }

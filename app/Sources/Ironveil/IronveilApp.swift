@@ -10,6 +10,9 @@ struct IronveilApp: App {
         // The delegate owns the only window, because a game started from its own icon should not show it.
         Settings { EmptyView() }
             .commands {
+                CommandGroup(after: .appInfo) {
+                    Button("Check for Updates…") { delegate.lookForUpdate() }
+                }
                 CommandGroup(replacing: .appSettings) {}
                 CommandGroup(replacing: .newItem) {
                     Button("Add Game…") { delegate.chooseProgram() }.keyboardShortcut("o")
@@ -61,7 +64,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// The player may come back from Steam, where they installed or removed a game.
-    func applicationDidBecomeActive(_ notification: Notification) { model.refreshSteamGames() }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        model.refreshSteamGames()
+        if window != nil { model.lookForUpdate() }  // it may have been open for days
+    }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         showWindow()
@@ -123,6 +129,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate()
+        model.lookForUpdate()
+    }
+
+    func lookForUpdate() {
+        showWindow()
+        model.lookForUpdate(asked: true)
     }
 
     func openSteam() {
