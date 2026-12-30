@@ -7,7 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 
-#include "../gl_display_load.h"
+#include "../late_load.h"
 #include "gl_calls.h"
 
 void Say(const char* text, ...) {
@@ -31,5 +31,5 @@ __attribute__((visibility("default"))) extern const Function __wine_unix_call_fu
 __attribute__((constructor)) static void Start() {
     Say("driver: ready");
     NamesStart();
-    gl_display_start();
+    late_load_start();
 }

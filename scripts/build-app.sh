@@ -25,6 +25,7 @@ scripts/build-less-lag.sh "$app/Contents/Resources/less_lag.dylib"
 scripts/build-keep-mode.sh "$app/Contents/Resources/keep_mode.dylib"
 scripts/build-bundle-gl.sh "$app/Contents/Resources/bundle_gl.dylib"
 scripts/build-gl-display.sh "$app/Contents/Resources/gl_display.dylib"
+scripts/build-game-keys.sh "$app/Contents/Resources/game_keys.dylib"
 scripts/build-driver.sh "$app/Contents/Resources/driver"  # for Wine for ARM64
 # Without this, the program would tell everybody the folders and the user name of the Mac that built it.
 strip -S -x "$app/Contents/MacOS/Ironveil"

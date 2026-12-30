@@ -9,8 +9,10 @@ struct InsertedLibrary {
     static let lessLag = InsertedLibrary(name: "less_lag")
     static let keepMode = InsertedLibrary(name: "keep_mode")
     static let bundleGL = InsertedLibrary(name: "bundle_gl")
-    /// Only loaded by our other parts, and only when it is needed. See tools/gl_display_load.h.
+    /// Only loaded by our other parts, and only when it is needed. See tools/late_load.h.
     static let glDisplay = InsertedLibrary(name: "gl_display")
+    /// Loaded in the same way, by every Windows game. See tools/game_keys.mm.
+    static let gameKeys = InsertedLibrary(name: "game_keys")
 
     /// From the app, or for command-line tools from a variable such as `IRONVEIL_APP_NAME_LIBRARY`.
     func bundled(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {

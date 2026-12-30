@@ -9,7 +9,7 @@
 // its own name: the one of its folder below steamapps\common.
 //
 // When something here fails, the program goes on as "wine". A name is not worth a game that does not start.
-#include "gl_display_load.h"
+#include "late_load.h"
 #include "steam_dock.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <copyfile.h>
@@ -115,7 +115,7 @@ __attribute__((constructor)) static void start(int count, char** words) {
         if (info && text) CFDictionarySetValue(info, CFSTR("CFBundleName"), text);
         if (text) CFRelease(text);
         if (count > 1) steam_dock_start(words[1]);
-        gl_display_start();
+        late_load_start();
         return;
     }
 

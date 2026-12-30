@@ -1,7 +1,7 @@
 // Shows the frame rate and the frame times in old OpenGL games from Windows, in the upper right corner of their picture.
 //
 // Apple's own display, the Metal Performance HUD, only knows programs that draw with Metal. Wine gives old games Apple's OpenGL,
-// so this draws the same three things there. It is loaded only for a game whose display is on, see gl_display_load.h.
+// so this draws the same three things there. It is loaded only for a game whose display is on, see late_load.h.
 //
 // Wine shows each finished picture with -[NSOpenGLContext flushBuffer]. This steps in there and copies a small picture of ours
 // into the game's one before it is shown. The small picture is painted without OpenGL, four times a second.

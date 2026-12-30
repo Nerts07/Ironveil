@@ -34,6 +34,7 @@ public struct GameRunner: Runner {
             throw IronveilError.fileMissing(path: game.executable.path)
         }
         try await prefixes.prepare(game, runtime: runtime)
+        runtime.showFunctionKeysOnTouchBar()
         let folder = paths.folder(for: game.id)
         // Looked up after the prefix exists, because Wine's own programs are not new.
         let before = InstalledPrograms.find(in: folder)
@@ -67,6 +68,7 @@ public struct GameRunner: Runner {
         environment["MULLION_METAL_CACHE_LIMIT"] = String(Self.metalCacheLimit)
         environment["ROSETTA_ADVERTISE_AVX"] = "1"  // many recent games refuse to start without AVX
         environment.merge(PerformanceDisplay.environment(for: game, in: paths)) { own, _ in own }
+        environment["IRONVEIL_GAME_KEYS"] = InsertedLibrary.gameKeys.install(from: InsertedLibrary.gameKeys.bundled(), in: paths)
         if runtime.isARM {
             // Two programs draw here, one for DirectX 10 and 11 and one for 12. Both understand the same settings.
             for (name, value) in [

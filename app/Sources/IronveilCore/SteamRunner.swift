@@ -82,6 +82,7 @@ public struct SteamRunner: Runner {
 
     public func run(_ game: Game, extraEnvironment: [String: String] = [:]) async throws -> Outcome {
         try await prefixes.prepare(game, runtime: runtime)
+        runtime.showFunctionKeysOnTouchBar()
         try SteamGames.write(for: game, in: paths)
         let folder = paths.folder(for: game.id)
         let steam = folder.driveC.appending(path: Self.place, directoryHint: .isDirectory)

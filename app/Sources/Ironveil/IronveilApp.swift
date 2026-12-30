@@ -31,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
     private var window: NSWindow?
     private var startedByShortcut = false
+    private var frontGame: FrontGame?
 
     // Files and links arrive before applicationDidFinishLaunching.
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -56,6 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         model.onIdle = { [weak self] in self?.gamesEnded() }
         model.onProblem = { [weak self] in self?.showWindow() }
+        frontGame = FrontGame(isGame: { [model] in model.isWindowsGame($0) })
         if startedByShortcut && window == nil {
             NSApp.setActivationPolicy(.accessory)  // the game has its own Dock icon
         } else {
@@ -92,6 +94,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        frontGame?.stop()
     }
 
     /// Without a window there is nothing left to do, so leave instead of staying in memory.

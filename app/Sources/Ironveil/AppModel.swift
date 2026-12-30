@@ -554,6 +554,11 @@ final class AppModel {
         while !running.isEmpty, Date.now < latest { try? await Task.sleep(for: .milliseconds(50)) }
     }
 
+    /// Whether this Mac program is a Windows game that runs. Steam's own windows are none, but its games are.
+    func isWindowsGame(_ program: URL) -> Bool {
+        !running.isEmpty && FnKey.isWindowsGame(program, besides: games.filter { $0.kind == .steam }, in: paths)
+    }
+
     // MARK: Saves
 
     private func backUpSaves(of game: Game) async {
