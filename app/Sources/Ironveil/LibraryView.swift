@@ -19,12 +19,9 @@ struct LibraryView: View {
         ZStack {
             Color.night
             if let item = shown { Backdrop(item: item, projector: projector) }
-            Group {
-                if shown != nil, model.showsAll {
-                    AllGames(close: close, showOptions: { options = $0 }, remove: { removing = $0 }).transition(.opacity)
-                } else if model.showsController {
-                    ControllerPage(close: close).transition(.opacity.combined(with: .scale(scale: 1.02)))
-                } else if let item = shown {
+            // Each page is in a box of its own, so that one that fades out no longer takes the clicks of the next, see `panel`.
+            ZStack {
+                if place == .library, let item = shown {
                     VStack(alignment: .leading, spacing: 0) {
                         TopBar(chooseProgram: chooseProgram).modifier(Arrival(step: 5, from: -26, isHere: projector.hasArrived))
                         Spacer(minLength: 0)
@@ -41,11 +38,23 @@ struct LibraryView: View {
                     }
                     .accessibilityHidden(options != nil)
                     .transition(.opacity)
-                    panel
-                } else {
-                    WelcomeView(chooseProgram: chooseProgram).opacity(projector.hasArrived ? 1 : 0).animation(.easeOut(duration: 0.8), value: projector.hasArrived)
                 }
             }
+            .allowsHitTesting(place == .library)
+            ZStack {
+                if place == .allGames {
+                    AllGames(close: close, showOptions: { options = $0 }, remove: { removing = $0 }).transition(.opacity)
+                }
+            }
+            .allowsHitTesting(place == .allGames)
+            ZStack {
+                if place == .controller { ControllerPage(close: close).transition(.opacity.combined(with: .scale(scale: 1.02))) }
+            }
+            .allowsHitTesting(place == .controller)
+            if place == .welcome {
+                WelcomeView(chooseProgram: chooseProgram).opacity(projector.hasArrived ? 1 : 0).animation(.easeOut(duration: 0.8), value: projector.hasArrived)
+            }
+            panel
             if !projector.hasArrived { IntroSkip(projector: projector) }
             update
             notice
@@ -100,6 +109,14 @@ struct LibraryView: View {
         }
     }
 
+    private enum Place { case library, allGames, controller, welcome }
+
+    private var place: Place {
+        if shown != nil, model.showsAll { return .allGames }
+        if model.showsController { return .controller }
+        return shown == nil ? .welcome : .library
+    }
+
     /// The game in the window. Nil before there is one, or while Windows games still need their download.
     private var shown: LibraryItem? {
         model.setup == .ready || model.games.contains { $0.kind == .oldMac } ? model.selected : nil
@@ -115,6 +132,8 @@ struct LibraryView: View {
             }
         }
         .animation(.smooth(duration: 0.32), value: options?.id)
+        // What fades out still catches clicks until SwiftUI takes it away, which can be much later than it looks.
+        .allowsHitTesting(options != nil)
     }
 
     /// Below the buttons at the top. It makes room for the options and the controller, unless it is already at work.
@@ -128,6 +147,7 @@ struct LibraryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
         .animation(.smooth(duration: 0.3), value: model.newVersion)
         .animation(.smooth(duration: 0.3), value: model.hidesUpdate)
+        .allowsHitTesting(model.newVersion != nil && (model.updating != nil || !model.hidesUpdate))
     }
 
     @ViewBuilder private var notice: some View {
@@ -137,6 +157,7 @@ struct LibraryView: View {
         .padding(.top, 60)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(.smooth(duration: 0.3), value: model.notice?.id)
+        .allowsHitTesting(model.notice != nil)
     }
 
     private func toggleOptions(_ item: LibraryItem) { options = options == nil ? item : nil }
