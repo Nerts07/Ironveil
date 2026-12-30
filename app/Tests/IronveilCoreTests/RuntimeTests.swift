@@ -51,6 +51,14 @@ import Testing
         #expect(try FileManager.default.contentsOfDirectory(atPath: manager.paths.downloads.path).isEmpty)
     }
 
+    @Test func asksForRosettaBeforeTheDownload() async throws {
+        let scratch = try Scratch()
+        var manager = try await makeManager(scratch)
+        manager.rosetta = scratch.url.path + "/missing"
+        await #expect(throws: IronveilError.rosettaMissing) { try await manager.install() }
+        #expect(!FileManager.default.fileExists(atPath: manager.paths.downloads.path))
+    }
+
     @Test func refusesAFileWithTheWrongHash() async throws {
         let scratch = try Scratch()
         let manager = try await makeManager(scratch, breakHash: true)

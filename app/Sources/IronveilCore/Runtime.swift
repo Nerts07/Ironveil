@@ -74,6 +74,8 @@ public struct RuntimeManager: Sendable {
     public let paths: AppPaths
     public let manifest: RuntimeManifest
     private let download: Downloader
+    /// Here only once Rosetta is installed.
+    var rosetta = "/Library/Apple/usr/libexec/oah/libRosettaRuntime"
 
     public init(paths: AppPaths, manifest: RuntimeManifest, download: @escaping Downloader = RuntimeManager.urlSession) {
         self.paths = paths
@@ -92,6 +94,8 @@ public struct RuntimeManager: Sendable {
 
     public func install(progress: @escaping @Sendable (Progress) -> Void = { _ in }) async throws -> Runtime {
         if let installed { return installed }
+        // Asked before the download, because a new Mac has no Rosetta, and Wine would only fail after it.
+        guard manifest.arch != "x86_64" || FileManager.default.fileExists(atPath: rosetta) else { throw IronveilError.rosettaMissing }
         let manager = FileManager.default
         try manager.createDirectory(at: paths.downloads, withIntermediateDirectories: true)
         try manager.createDirectory(at: paths.runtimes, withIntermediateDirectories: true)
