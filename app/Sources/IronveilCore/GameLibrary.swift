@@ -177,8 +177,20 @@ public struct Game: Codable, Identifiable, Equatable, Sendable {
 /// Reads and writes the list of games.
 public struct LibraryStore: Sendable {
     private struct File: Codable {
-        var version = 1
+        /// 2: "Sharp picture" is off for Steam, too. Before, Ironveil turned it on there, and it holds for all games in Steam.
+        /// One of them was then twice as large as the display.
+        var version = 2
         var games: [Game]
+
+        /// Nobody chose the old default, so it goes once. Whoever turns it on again keeps it.
+        var current: [Game] {
+            guard version < 2 else { return games }
+            return games.map { game in
+                var game = game
+                if game.kind == .steam { game.settings.sharpPicture = false }
+                return game
+            }
+        }
     }
 
     public let url: URL
@@ -189,7 +201,7 @@ public struct LibraryStore: Sendable {
         guard FileManager.default.fileExists(atPath: url.path) else { return [] }
         let data = try Data(contentsOf: url)
         do {
-            return try JSONDecoder().decode(File.self, from: data).games
+            return try JSONDecoder().decode(File.self, from: data).current
         } catch {
             let stamp = Int(Date.now.timeIntervalSince1970)
             let copy = url.deletingLastPathComponent().appending(path: "library-damaged-\(stamp).json")

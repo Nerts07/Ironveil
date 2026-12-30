@@ -28,6 +28,22 @@ import Testing
         #expect(try store.load() == [game])
     }
 
+    @Test func turnsSharpPictureOffForSteamOnce() throws {
+        let scratch = try Scratch()
+        let store = LibraryStore(url: scratch.url.appending(path: "library.json"))
+        var steam = SteamRunner.game(in: AppPaths(root: scratch.url))
+        #expect(!steam.settings.sharpPicture)
+        steam.settings.sharpPicture = true
+        let game = Game(name: "a", executable: scratch.url.appending(path: "a.exe"), settings: GameSettings(sharpPicture: true))
+        try store.save([steam, game])
+        #expect(try store.load() == [steam, game])  // the player's own choice
+
+        let old = try String(contentsOf: store.url, encoding: .utf8).replacing("\"version\" : 2", with: "\"version\" : 1")
+        #expect(old.contains("\"version\" : 1"))
+        try old.write(to: store.url, atomically: true, encoding: .utf8)
+        #expect(try store.load().map(\.settings.sharpPicture) == [false, true])
+    }
+
     @Test func keepsADamagedLibrary() throws {
         let scratch = try Scratch()
         let file = try scratch.write("library.json", "{ not json")

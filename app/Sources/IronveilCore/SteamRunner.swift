@@ -75,9 +75,7 @@ public struct SteamRunner: Runner {
     /// The library entry. Steam lives on a Windows drive of its own, so its place is known before it is installed.
     public static func game(in paths: AppPaths) -> Game {
         let id = UUID()
-        return Game(
-            id: id, kind: .steam, name: "Steam", executable: paths.folder(for: id).driveC.appending(path: "\(place)/steam.exe"),
-            settings: GameSettings(sharpPicture: true))  // Steam is mostly text, and its games keep their own resolution
+        return Game(id: id, kind: .steam, name: "Steam", executable: paths.folder(for: id).driveC.appending(path: "\(place)/steam.exe"))
     }
 
     public func run(_ game: Game, extraEnvironment: [String: String] = [:]) async throws -> Outcome {
