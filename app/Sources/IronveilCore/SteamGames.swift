@@ -10,6 +10,8 @@ public struct SteamGame: Identifiable, Equatable, Sendable {
     public let folder: URL
     public let artwork: SteamArtwork
     public let lastPlayed: Date?
+    /// When Steam made its folder.
+    public let added: Date?
 
     public var usesUnrealEngine: Bool { Game.holdsUnrealEngine(folder) }
 
@@ -78,6 +80,23 @@ extension Game {
         shared.arguments = []
         return shared
     }
+
+    /// Steam as it has to start for this game. Wine reads both only once for all of Steam, so this is for one start.
+    public func ready(for game: SteamGame) -> Game {
+        var steam = self
+        let wanted = settings(for: game)
+        steam.settings.wine = wanted.wine
+        steam.settings.picture = wanted.picture
+        return steam
+    }
+
+    /// The player chose how to play a game in Steam. Only a change gives it settings of its own.
+    public mutating func set(_ picture: PictureSize, for game: SteamGame) {
+        var own = settings(for: game)
+        guard own.picture != picture else { return }
+        own.picture = picture
+        steamGames[game.id] = own
+    }
 }
 
 /// Gives each game in Steam its own settings, although all of them run on Steam's Windows drive. See docs/DECISIONS.md, 68.
@@ -102,7 +121,8 @@ public enum SteamGames {
             return SteamGame(
                 id: String(id.1), name: String(name.1), folder: folder,
                 artwork: SteamArtwork(in: steam.appending(path: "appcache/librarycache/\(id.1)", directoryHint: .isDirectory)),
-                lastPlayed: text.firstMatch(of: /"LastPlayed"\s+"(\d{9,})"/).flatMap { Double($0.1) }.map(Date.init(timeIntervalSince1970:)))
+                lastPlayed: text.firstMatch(of: /"LastPlayed"\s+"(\d{9,})"/).flatMap { Double($0.1) }.map(Date.init(timeIntervalSince1970:)),
+                added: try? folder.resourceValues(forKeys: [.creationDateKey]).creationDate)
         }
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }

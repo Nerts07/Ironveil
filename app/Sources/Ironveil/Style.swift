@@ -28,6 +28,25 @@ struct EmberButton: ButtonStyle {
     }
 }
 
+/// One half of a button like `EmberButton` that has two.
+struct EmberHalf: ButtonStyle {
+    let edge: HorizontalEdge
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let outer = 15.0, left = edge == .leading ? outer : 0, right = edge == .trailing ? outer : 0
+        let shape = UnevenRoundedRectangle(topLeadingRadius: left, bottomLeadingRadius: left, bottomTrailingRadius: right, topTrailingRadius: right)
+        configuration.label
+            .foregroundStyle(Color(red: 0.12, green: 0.04, blue: 0))
+            .frame(height: 54)
+            .background(Color.ember, in: shape)
+            .brightness(configuration.isPressed ? -0.08 : hovering ? 0.07 : 0)
+            .animation(.snappy(duration: 0.15), value: hovering)
+            .onHover { hovering = $0 }
+            .contentShape(.rect)
+    }
+}
+
 /// Everything else. Lets the picture behind it shine through.
 struct QuietButton: ButtonStyle {
     var large = false
@@ -59,6 +78,37 @@ private struct Press: ViewModifier {
             .animation(.snappy(duration: 0.12), value: pressed)
             .onHover { hovering = $0 }
             .contentShape(.rect)
+    }
+}
+
+/// A part of the window comes in: it rises out of a blur, each step a little later than the one before.
+struct Arrival: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var still
+    let step: Int
+    var from: CGFloat = 24
+    let isHere: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(isHere ? 1 : 0).blur(radius: isHere || still ? 0 : 9).offset(y: isHere || still ? 0 : from)
+            .animation(.smooth(duration: 0.65).delay(Double(step) * 0.07), value: isHere)
+    }
+}
+
+/// Boxes come in as a wave: they rise and stand up, one shortly after the other. The later ones come together, so nobody waits.
+struct Wave: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var still
+    let index: Int
+    let isHere: Bool
+
+    func body(content: Content) -> some View {
+        let away = !isHere && !still
+        content
+            .rotation3DEffect(.degrees(away ? -38 : 0), axis: (1, 0, 0), anchor: .bottom, perspective: 0.6)
+            .scaleEffect(away ? 0.86 : 1, anchor: .bottom)
+            .offset(y: away ? 90 : 0)
+            .opacity(isHere ? 1 : 0)
+            .animation(.spring(duration: 0.6, bounce: 0.24).delay(Double(min(index, 22)) * 0.022), value: isHere)
     }
 }
 
@@ -127,6 +177,16 @@ struct Sign: View {
     var body: some View {
         Image(systemName: name).font(.system(size: 26, weight: .semibold)).foregroundStyle(Color.ember)
             .frame(width: 60, height: 60).background(.white.opacity(0.07), in: .rect(cornerRadius: 16))
+    }
+}
+
+/// Lies over the intro, which the projector shows. Any key or click goes straight to the library.
+struct IntroSkip: View {
+    let projector: Projector
+
+    var body: some View {
+        Color.clear.contentShape(.rect).onTapGesture { projector.skip() }
+            .accessibilityElement().accessibilityLabel("Ironveil").accessibilityAddTraits(.isButton).accessibilityAction { projector.skip() }
     }
 }
 

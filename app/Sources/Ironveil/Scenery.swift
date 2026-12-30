@@ -33,7 +33,9 @@ struct Scenery: @unchecked Sendable {  // Metal's queue and pipeline can be used
         let hue: Double?
     }
 
+    /// Those that chance chooses from. Steam has two more for itself.
     static let scenes = 10
+    private static let allScenes = 12
     static let moods = [
         Mood(light: [1.00, 0.23, 0.03, 0], hot: [1.20, 0.62, 0.16, 0], lamp: [0.30, 0.33, 0.40, 0], hue: 0.06),  // ember
         Mood(light: [0.04, 0.36, 0.95, 0], hot: [0.45, 1.00, 1.30, 0], lamp: [0.33, 0.35, 0.40, 0], hue: 0.57),  // ice
@@ -59,18 +61,24 @@ struct Scenery: @unchecked Sendable {  // Metal's queue and pipeline can be used
         var aspect: Float
         var scene: Int32
         var seed: Float
+        var turn: Float = 0
+        var fine: Int32 = 4
     }
 
     private let queue: any MTLCommandQueue
     private let pipeline: any MTLComputePipelineState
+    /// The same with quick arithmetic, for films. Nobody sees its small faults in something that moves.
+    private let quick: any MTLComputePipelineState
 
     /// Nil when the scenes are missing. The window is plain black then.
     init?(scenes: URL?) {
         guard let scenes, let text = try? String(contentsOf: scenes, encoding: .utf8), let device = MTLCreateSystemDefaultDevice(),
               let queue = device.makeCommandQueue(), let draw = try? device.makeLibrary(source: text, options: Self.exact).makeFunction(name: "draw"),
-              let pipeline = try? device.makeComputePipelineState(function: draw)
+              let pipeline = try? device.makeComputePipelineState(function: draw),
+              let quickly = try? device.makeLibrary(source: text, options: nil).makeFunction(name: "draw"),
+              let quick = try? device.makeComputePipelineState(function: quickly)
         else { return nil }
-        (self.queue, self.pipeline) = (queue, pipeline)
+        (self.queue, self.pipeline, self.quick) = (queue, pipeline, quick)
     }
 
     /// Slopes come from tiny differences, so no digit may be lost for speed.
@@ -82,10 +90,36 @@ struct Scenery: @unchecked Sendable {  // Metal's queue and pipeline can be used
 
     /// The veil of the first start.
     static let first = Look(scene: 0, mood: 0, seed: 4)
+    /// Steam's own: the wheels of a great engine. The other one is steam on black, to lay over it.
+    static let steam = Look(scene: 10, mood: 0, seed: 1)
+    static func mist(_ number: Int) -> Look { Look(scene: 11, mood: 0, seed: 40 + number * 37) }
     /// The part of a picture that a box on the shelf shows, with the light in it.
     static let box = CGRect(x: 0.54, y: 0.02, width: 0.40, height: 0.96)
 
     static let shared = Scenery(scenes: Bundle.main.url(forResource: "Scenes", withExtension: "metal"))
+
+    /// Draws the engine as it stands when its wheels have turned so far. It does so for every picture of a film, so it looks less
+    /// closely than for one that stays.
+    func drawEngine(turned: Float, into texture: any MTLTexture, with commands: any MTLCommandBuffer) {
+        encode(Self.steam, into: texture, with: commands, part: CGRect(x: 0, y: 0, width: 1, height: 1), aspect: 1.6, turned: turned, fine: 1)
+    }
+
+    private func encode(
+        _ look: Look, into texture: any MTLTexture, with commands: any MTLCommandBuffer, part: CGRect, aspect: Double, turned: Float = 0, fine: Int32 = 4
+    ) {
+        let mood = Self.moods[look.mood % Self.moods.count]
+        var wish = Wish(
+            view: [Float(part.minX), Float(part.minY), Float(part.width), Float(part.height)], light: mood.light, hot: mood.hot, lamp: mood.lamp,
+            aspect: Float(aspect), scene: Int32(look.scene % Self.allScenes), seed: Float(look.seed) * 0.173, turn: turned, fine: fine)
+        guard let encoder = commands.makeComputeCommandEncoder() else { return }
+        let pipeline = fine == 4 ? pipeline : quick
+        encoder.setComputePipelineState(pipeline)
+        encoder.setTexture(texture, index: 0)
+        encoder.setBytes(&wish, length: MemoryLayout<Wish>.stride, index: 0)
+        let group = MTLSize(width: pipeline.threadExecutionWidth, height: pipeline.maxTotalThreadsPerThreadgroup / pipeline.threadExecutionWidth, depth: 1)
+        encoder.dispatchThreads(MTLSize(width: texture.width, height: texture.height, depth: 1), threadsPerThreadgroup: group)
+        encoder.endEncoding()
+    }
 
     /// Draws all of it, or only a part, given from 0 to 1. Takes some milliseconds, so not for the main thread.
     func picture(of look: Look, width: Int, height: Int, part: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1), aspect: Double = 1.6) -> CGImage? {
@@ -93,18 +127,8 @@ struct Scenery: @unchecked Sendable {  // Metal's queue and pipeline can be used
         let kind = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: width, height: height, mipmapped: false)
         kind.usage = .shaderWrite
         kind.storageMode = .shared
-        let mood = Self.moods[look.mood % Self.moods.count]
-        var wish = Wish(
-            view: [Float(part.minX), Float(part.minY), Float(part.width), Float(part.height)], light: mood.light, hot: mood.hot, lamp: mood.lamp,
-            aspect: Float(aspect), scene: Int32(look.scene % Self.scenes), seed: Float(look.seed) * 0.173)
-        guard let texture = device.makeTexture(descriptor: kind), let commands = queue.makeCommandBuffer(), let encoder = commands.makeComputeCommandEncoder()
-        else { return nil }
-        encoder.setComputePipelineState(pipeline)
-        encoder.setTexture(texture, index: 0)
-        encoder.setBytes(&wish, length: MemoryLayout<Wish>.stride, index: 0)
-        let group = MTLSize(width: pipeline.threadExecutionWidth, height: pipeline.maxTotalThreadsPerThreadgroup / pipeline.threadExecutionWidth, depth: 1)
-        encoder.dispatchThreads(MTLSize(width: width, height: height, depth: 1), threadsPerThreadgroup: group)
-        encoder.endEncoding()
+        guard let texture = device.makeTexture(descriptor: kind), let commands = queue.makeCommandBuffer() else { return nil }
+        encode(look, into: texture, with: commands, part: part, aspect: aspect)
         commands.commit()
         commands.waitUntilCompleted()
         guard commands.status == .completed else { return nil }

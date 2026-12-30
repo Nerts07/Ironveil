@@ -75,7 +75,9 @@ public struct SteamRunner: Runner {
     /// The library entry. Steam lives on a Windows drive of its own, so its place is known before it is installed.
     public static func game(in paths: AppPaths) -> Game {
         let id = UUID()
-        return Game(id: id, kind: .steam, name: "Steam", executable: paths.folder(for: id).driveC.appending(path: "\(place)/steam.exe"))
+        return Game(
+            id: id, kind: .steam, name: "Steam", executable: paths.folder(for: id).driveC.appending(path: "\(place)/steam.exe"),
+            settings: GameSettings(sharpPicture: true))  // Steam is mostly text, and its games keep their own resolution
     }
 
     public func run(_ game: Game, extraEnvironment: [String: String] = [:]) async throws -> Outcome {
@@ -132,6 +134,25 @@ public struct SteamRunner: Runner {
     private func launch(_ game: SteamGame, of steam: Game) -> [String] {
         // Wine for ARM64 adds the start options by its own rules, also when the player starts the game in Steam.
         ["-applaunch", game.id] + (runtime.isARM ? [] : SteamGames.arguments(for: game, of: steam))
+    }
+
+    /// Ends one game and leaves Steam open. First it is asked to close, as with the button of its window, and after four seconds
+    /// it is forced to. Returns false when Steam has not started a program of it yet.
+    public func stop(_ game: SteamGame, of steam: Game) async throws -> Bool {
+        let folder = paths.folder(for: steam.id), base = WineEnvironment.base(prefix: folder.prefix)
+        let log = SteamLog(folder.driveC.appending(path: Self.place, directoryHint: .isDirectory), "gameprocess_log.txt")
+        guard !log.programs(of: game.id).isEmpty else { return false }
+        for force in [false, true] {
+            // Read anew each time, because Windows gives the number of a program that has ended to another one.
+            let programs = log.programs(of: game.id).sorted().flatMap { ["/PID", $0] }
+            guard !programs.isEmpty else { return true }
+            _ = try await Tool.run(runtime.wine, ["taskkill"] + (force ? ["/F"] : []) + ["/T"] + programs, environment: base)
+            for _ in 0..<8 {
+                try await Task.sleep(for: .milliseconds(500))
+                if log.programs(of: game.id).isEmpty { return true }
+            }
+        }
+        return true
     }
 
     /// Asks Steam to end, so that it can finish what it writes, and ends what is left after a quarter of a minute.
@@ -208,7 +229,7 @@ public struct SteamRunner: Runner {
             try await Task.sleep(for: .seconds(3))
             guard log.length != length else { continue }
             length = log.length
-            let (ends, now) = SteamGameEnd.read(log.text(since: begin))
+            let (ends, now, _) = SteamGameEnd.read(log.text(since: begin))
             if now != running { gamesRunning(now) }
             running = now
             for end in ends.dropFirst(reported) { gameEnded(end) }
@@ -262,6 +283,13 @@ struct SteamLog {
         // Steam begins a new file when the old one gets long.
         try? file.seek(toOffset: UInt64(length < begin ? 0 : begin))
         return String(decoding: (try? file.readToEnd()) ?? Data(), as: UTF8.self)
+    }
+
+    /// Windows' numbers of the programs that run of a game. Only what this Steam has started counts: after a crash, the log still
+    /// names programs of the one before, and their numbers may belong to others now.
+    func programs(of game: String) -> Set<String> {
+        let text = text(since: 0), start = text.range(of: "] Client version:", options: .backwards)?.upperBound ?? text.startIndex
+        return SteamGameEnd.read(String(text[start...])).programs[game] ?? []
     }
 
     private static let finished = "Update complete, launching Steam", started = "Startup - Steam Client launched"

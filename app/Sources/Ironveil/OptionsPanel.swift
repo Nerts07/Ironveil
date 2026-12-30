@@ -35,6 +35,14 @@ struct OptionsPanel: View {
                 .font(.system(size: 12)).foregroundStyle(.secondary).padding(.horizontal, 26).padding(.bottom, 10)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
+                    if model.picture(of: item) != nil {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label2("Screen mode", settings.picture.note(forSteam: item.isSteamItself))
+                            Choices(options: PictureSize.allCases.map { ($0, $0.name) }, value: $settings.picture)
+                        }
+                        .padding(.vertical, 13)
+                        Line()
+                    }
                     if !isOldMac {
                         VStack(alignment: .leading, spacing: 10) {
                             Label2("Frame rate", "60 suits most games. 30 saves battery.")
@@ -45,10 +53,7 @@ struct OptionsPanel: View {
                     }
                     Row("Less lag", "Mouse and keys react faster.", $settings.lessLag)
                     Row("Show FPS", "A small counter in the corner.", $settings.performance)
-                    if case .game = item, !isOldMac {
-                        Row("Sharp picture", "Every pixel of your display. Can be slower.", $settings.sharpPicture)
-                    }
-                    if model.art[item.id]?.hero == nil {
+                    if model.art[item.id]?.hero == nil, !item.isSteamItself {
                         HStack {
                             Label2("Background", "Drawn just for this game.")
                             Spacer()
@@ -151,7 +156,10 @@ struct OptionsPanel: View {
     }
 
     private var engineNote: String {
-        if Wine.native.usable != .native { return "The new one needs macOS 27." }
+        if Wine.native.usable != .native {
+            let mac = ProcessInfo.processInfo.operatingSystemVersion
+            return "New needs macOS 27. This Mac has macOS \(mac.majorVersion).\(mac.minorVersion), so it uses Classic."
+        }
         return settings.wine == .rosetta ? "Classic stops working with macOS 28." : "Try Classic if the game acts up. Your saves stay."
     }
 

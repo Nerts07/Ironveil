@@ -14,6 +14,8 @@ struct Wish {
     float aspect;   // width through height of the whole picture
     int scene;
     float seed;
+    float turn;     // how far the wheels of the engine have turned
+    int fine;       // 4 looks at each point 16 times, 1 only once
 };
 
 // ---- Chance ----
@@ -36,10 +38,89 @@ static float layers(float2 p, int count) {
     return sum;
 }
 
+// ---- Steam's own scene: the wheels of a great engine, with fire behind the spokes ----
+
+constant float2 kWheel = float2(0.80f, -0.16f);
+constant float kPin = 0.7f;  // the angle of the crank
+
+// Rises from an edge over a short way. `inside` is how far the place is within it.
+static float rise(float inside, float way) { const float t = saturate(inside / way); return t * (2 - t); }
+
+static float along(float2 p, float2 a, float2 b) {
+    const float2 d = b - a;
+    return length(p - a - d * saturate(dot(p - a, d) / dot(d, d)));
+}
+
+static float bolts(float2 d, float r, float count, float size) {
+    const float step = 6.2832f / count, turn = round(atan2(d.y, d.x) / step) * step;
+    const float away = length(d - r * float2(cos(turn), sin(turn))) / size;
+    return away < 1 ? size * 0.75f * sqrt(1 - away * away) : 0;
+}
+
+// Only the place itself needs its fire. Its neighbours tell the slope, so they leave out what costs the most.
+static float2 wheel(float2 p, float turned, bool burns) {
+    const float pin_angle = kPin + turned;
+    const float2 crank = 0.36f * float2(cos(pin_angle), sin(pin_angle));
+    // Both wheels turn together, because the rod joins their cranks.
+    const float2 d = p - float2(p.x < kWheel.x - 1.02f ? kWheel.x - 2.04f : kWheel.x, kWheel.y);
+    const float r = length(d), turn = atan2(d.y, d.x);
+    const float2 own = float2(d.x * cos(turned) + d.y * sin(turned), d.y * cos(turned) - d.x * sin(turned));  // turns with the wheel
+
+    // Behind everything: the frame, plates with rivets.
+    float height = -0.06f + 0.012f * rise(abs(fract(p.x * 1.1f + 0.3f) - 0.5f), 0.02f), open = 0;
+    const float2 rivet = float2((fract(p.x * 9) - 0.5f) / 9, abs(p.y + 0.86f) - 0.045f);
+    height += 0.010f * sqrt(max(0.0f, 1 - dot(rivet, rivet) / 0.00020f));
+
+    if (r < 0.95f) {
+        height = -0.10f;
+        open = 1;
+        float gap = 1;
+        // Spokes, thinner towards the rim.
+        const float share = 6.2832f / 16, side = turn - pin_angle - share / 2, middle = (round(side / share)) * share;
+        const float across = abs(r * sin(side - middle)), wide = mix(0.050f, 0.031f, saturate(r / 0.75f));
+        if (across < wide) { height = 0.055f * sqrt(1 - pow(across / wide, 2)) + 0.012f; open = 0; }
+        gap = min(gap, across - wide);
+        // The weight opposite the crank.
+        const float opposite = abs(atan2(sin(turn - pin_angle - 3.14159f), cos(turn - pin_angle - 3.14159f)));
+        const float weight = min(min(r - 0.50f, 0.80f - r), (0.62f - opposite) * r);
+        if (weight > 0) { height = max(height, 0.075f * rise(weight, 0.03f)); open = 0; }
+        gap = min(gap, -weight);
+        // The rim with its bolts, and the tyre around it.
+        if (r > 0.73f) { height = 0.055f * rise(r - 0.73f, 0.025f) + bolts(own, 0.785f, 40, 0.0125f); open = 0; }
+        if (r > 0.835f) height = 0.10f * rise(min(r - 0.835f, 0.95f - r), 0.022f) - 0.02f * bell(r - 0.905f, 0.008f);
+        gap = min(gap, 0.73f - r);
+        // The hub.
+        if (r < 0.215f) {
+            height = max(height, 0.085f * rise(0.215f - r, 0.03f) + 0.03f * rise(0.125f - r, 0.02f) + bolts(own, 0.165f, 10, 0.013f) - 0.02f * bell(r - 0.055f, 0.006f));
+            open = 0;
+        }
+        gap = min(gap, r - 0.215f);
+        // Fire is never even: tongues that rise, brighter below.
+open *= smoothstep(0.0f, 0.060f, gap);
+        if (burns && open > 0) {
+            const float2 flame = float2(p.x * 3.2f + 0.5f * layers(p * 4 + float2(0, turned * 2), 3), p.y * 1.5f + turned * 2.2f);
+            open *= (0.42f + 0.95f * smoothstep(0.22f, 0.72f, layers(flame + 7.7f, 5)) + 0.12f * d.y);
+        }
+    }
+    // The crank, and the rod that runs through the whole picture.
+    const float arm = 0.105f - along(d, float2(0), crank);
+    if (arm > 0) { height = max(height, 0.125f * rise(arm, 0.025f)); open = 0; }
+    const float2 pin = d - crank;
+    const float beam = 0.068f - abs(pin.y), eye = 0.135f - length(pin);
+    if (beam > 0) { height = 0.165f * rise(beam, 0.012f) - 0.022f * rise(0.036f - abs(pin.y), 0.012f) * smoothstep(0.17f, 0.22f, abs(pin.x)); open = 0; }
+    if (eye > 0) {
+        const float q = length(pin);
+        height = max(height, 0.19f * rise(eye, 0.022f) + 0.028f * rise(0.070f - q, 0.014f) - 0.012f * bell(q - 0.098f, 0.006f));
+        open = 0;
+    }
+    if (beam < 0 && eye < 0) open *= smoothstep(0.0f, 0.09f, min(-beam, 9.0f)) * 0.6f + 0.4f;
+    return float2(height, open);
+}
+
 // ---- Scenes made of metal ----
 
 // x: height. y: how far a place is open to the light behind, from 0 to 1.
-static float2 form(constant Wish& w, float2 p) {
+static float2 form(constant Wish& w, float2 p, bool burns = true) {
     switch (w.scene) {
     case 0: {  // a veil in pleats
         const float s = pick(w, 1, 0, 6), count = pick(w, 2, 6.5f, 10);
@@ -123,6 +204,7 @@ static float2 form(constant Wish& w, float2 p) {
                 }
         return float2(height * size, height < -0.4f ? 0.85f : 0);
     }
+    case 10: return wheel(p, w.turn, burns);
     default: {  // blades around a core
         const float2 d = p - float2(pick(w, 1, 0.85f, 1.35f), pick(w, 2, -0.20f, 0.20f));
         const float r = length(d), count = floor(pick(w, 3, 17, 30)), twist = pick(w, 4, 0.7f, 1.5f) * (chance(w.seed) > 0.5f ? 1 : -1);
@@ -139,7 +221,7 @@ static float reach_of(int scene) { return scene == 4 ? 0.006f : 0.002f; }
 static float3 metal_scene(constant Wish& w, float2 p, float2 fire) {
     const float e = reach_of(w.scene);
     const float2 here = form(w, p);
-    const float dx = (form(w, p + float2(e, 0)).x - form(w, p - float2(e, 0)).x) / (2 * e), dy = (form(w, p + float2(0, e)).x - form(w, p - float2(0, e)).x) / (2 * e);
+    const float dx = (form(w, p + float2(e, 0), false).x - form(w, p - float2(e, 0), false).x) / (2 * e), dy = (form(w, p + float2(0, e), false).x - form(w, p - float2(0, e), false).x) / (2 * e);
     const float3 n = normalize(float3(-dx, dy, 1));
     const float2 m = 2 * n.z * n.xy;  // where the metal mirrors to, y upwards
 
@@ -193,18 +275,31 @@ static float3 smoke(constant Wish& w, float2 p, float2 fire) {
     return max(c, 0);
 }
 
+// Steam on black, to be laid over the wheel as light. The fire below colours it.
+static float3 mist(constant Wish& w, float2 p) {
+    // Puffs: soft, round and torn at the edges. Little bending, or it would look like marble.
+    const float2 q = p * float2(0.75f, 1.0f) + w.seed;
+    const float2 bend = float2(layers(q * 0.9f, 3), layers(q * 0.9f + 5.2f, 3));
+    const float2 at = q + 0.75f * bend;
+    const float v = layers(at, 6) + 0.16f * (layers(at * 3.1f + 2.3f, 4) - 0.47f), e = 0.035f;
+    const float lit = (v - layers(at + float2(0.3f, 0.95f) * e, 6)) / e;
+    const float thick = pow(smoothstep(0.40f, 0.86f, v), 1.25f) * smoothstep(-1.15f, 0.5f, p.y) * smoothstep(-1.5f, 0.3f, p.x);
+    const float fire = exp(-dot((p - float2(0.8f, 0.55f)) * float2(0.7f, 1.0f), (p - float2(0.8f, 0.55f)) * float2(0.7f, 1.0f)) * 1.4f);
+    return thick * (w.lamp.rgb * 0.85f * saturate(0.6f + 0.4f * lit) + (w.light.rgb * 0.55f + w.hot.rgb * 0.25f) * fire * saturate(0.5f + 0.5f * lit));
+}
+
 // Bright light turns white slowly, as on film.
 static float3 film(float3 v) { return saturate(v * (2.51f * v + 0.03f) / (v * (2.43f * v + 0.59f) + 0.14f)); }
 
 kernel void draw(texture2d<float, access::write> picture [[texture(0)]], constant Wish& w [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
-    const float2 size = float2(picture.get_width(), picture.get_height()), fire = float2(pick(w, 90, 0.75f, 1.30f), pick(w, 91, -0.15f, 0.25f));
+    const float2 size = float2(picture.get_width(), picture.get_height()), fire = w.scene == 10 ? kWheel + float2(0.02f, 0.20f) : float2(pick(w, 90, 0.75f, 1.30f), pick(w, 91, -0.15f, 0.25f));
     float3 sum = 0;
-    for (int i = 0; i < 16; ++i) {
-        const float2 part = w.view.xy + w.view.zw * (float2(at) + (float2(i % 4, i / 4) + 0.5f) / 4) / size;
+    for (int i = 0; i < w.fine * w.fine; ++i) {
+        const float2 part = w.view.xy + w.view.zw * (float2(at) + (float2(i % w.fine, i / w.fine) + 0.5f) / w.fine) / size;
         const float2 p = float2((part.x * 2 - 1) * w.aspect, part.y * 2 - 1);
-        float3 c = w.scene == 8 ? ridges(w, p, fire) : w.scene == 9 ? smoke(w, p, fire) : metal_scene(w, p, fire);
-        if (w.scene != 8) c *= 1 - 0.55f * smoothstep(0.55f, 1.0f, abs(p.y));
-        sum += film(c) / 16;
+        float3 c = w.scene == 8 ? ridges(w, p, fire) : w.scene == 9 ? smoke(w, p, fire) : w.scene == 11 ? mist(w, p) : metal_scene(w, p, fire);
+        if (w.scene != 8 && w.scene != 11) c *= 1 - 0.55f * smoothstep(0.55f, 1.0f, abs(p.y));
+        sum += film(c) / (w.fine * w.fine);
     }
     // A little noise, or the dark parts would show steps.
     const float grain = (chance(float2(at) * 0.731f + w.seed) - 0.5f) * 1.7f / 255;

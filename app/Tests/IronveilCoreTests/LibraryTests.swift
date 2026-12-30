@@ -28,20 +28,27 @@ import Testing
         #expect(try store.load() == [game])
     }
 
-    @Test func turnsSharpPictureOffForSteamOnce() throws {
+    @Test func turnsSharpPictureOnAgainForSteamOnce() throws {
         let scratch = try Scratch()
         let store = LibraryStore(url: scratch.url.appending(path: "library.json"))
         var steam = SteamRunner.game(in: AppPaths(root: scratch.url))
-        #expect(!steam.settings.sharpPicture)
-        steam.settings.sharpPicture = true
-        let game = Game(name: "a", executable: scratch.url.appending(path: "a.exe"), settings: GameSettings(sharpPicture: true))
+        #expect(steam.settings.sharpPicture)
+        steam.settings.sharpPicture = false
+        steam.steamGames["70"] = GameSettings(frameCap: 30, sharpPicture: true)
+        let game = Game(name: "a", executable: scratch.url.appending(path: "a.exe"))
         try store.save([steam, game])
         #expect(try store.load() == [steam, game])  // the player's own choice
 
-        let old = try String(contentsOf: store.url, encoding: .utf8).replacing("\"version\" : 2", with: "\"version\" : 1")
-        #expect(old.contains("\"version\" : 1"))
-        try old.write(to: store.url, atomically: true, encoding: .utf8)
-        #expect(try store.load().map(\.settings.sharpPicture) == [false, true])
+        let text = try String(contentsOf: store.url, encoding: .utf8)
+        for (version, sharp) in [(1, false), (2, true)] {
+            let old = text.replacing("\"version\" : 3", with: "\"version\" : \(version)")
+            #expect(old != text)
+            try old.write(to: store.url, atomically: true, encoding: .utf8)
+            let new = try store.load()
+            #expect(new.map(\.settings.sharpPicture) == [sharp, false])
+            // In these versions, the switch of Steam held for all of its games.
+            #expect(new[0].steamGames["70"] == GameSettings(frameCap: 30, sharpPicture: sharp))
+        }
     }
 
     @Test func keepsADamagedLibrary() throws {

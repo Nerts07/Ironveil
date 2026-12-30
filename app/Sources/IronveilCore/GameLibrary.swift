@@ -14,6 +14,17 @@ public enum Wine: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// The two ways to play on a Retina display, see `RetinaMode`.
+public enum PictureSize: CaseIterable, Sendable {
+    /// Every pixel of the display.
+    case sharp
+    /// The size that macOS shows, which it enlarges to the pixels. Works with every game and costs the least.
+    case original
+
+    /// On other displays, both are the same.
+    public static var hasChoice: Bool { RetinaMode.mainDisplayIsRetina() }
+}
+
 public struct GameSettings: Codable, Equatable, Sendable {
     /// Frames per second, or nil for the display's own rate. A cap is the best way to save heat and battery.
     public var frameCap: Int? = 60
@@ -30,6 +41,11 @@ public struct GameSettings: Codable, Equatable, Sendable {
     /// Shows the frame rate and the frame times while the game runs, see `PerformanceDisplay`.
     public var performance = false
     public var wine = Wine.native
+
+    public var picture: PictureSize {
+        get { sharpPicture ? .sharp : .original }
+        set { sharpPicture = newValue == .sharp }
+    }
 
     public init(
         frameCap: Int? = 60, arguments: [String] = [], fasterLights: Bool = false, sharpPicture: Bool = false, lessLag: Bool = true,
@@ -177,17 +193,19 @@ public struct Game: Codable, Identifiable, Equatable, Sendable {
 /// Reads and writes the list of games.
 public struct LibraryStore: Sendable {
     private struct File: Codable {
-        /// 2: "Sharp picture" is off for Steam, too. Before, Ironveil turned it on there, and it holds for all games in Steam.
-        /// One of them was then twice as large as the display.
-        var version = 2
+        /// 2: Ironveil 0.2.2 turned "Sharp picture" off for Steam, because a game was twice as large as the display with it.
+        /// 3: It is on again, since `RetinaMode` keeps such games in their size.
+        var version = 3
         var games: [Game]
 
-        /// Nobody chose the old default, so it goes once. Whoever turns it on again keeps it.
+        /// Takes back once what 0.2.2 did. In older libraries, "off" was the player's own choice, and so it is from now on.
+        /// Before 3, a game in Steam had no say in this. What stands in its own settings never counted, so it follows Steam.
         var current: [Game] {
-            guard version < 2 else { return games }
+            guard version < 3 else { return games }
             return games.map { game in
                 var game = game
-                if game.kind == .steam { game.settings.sharpPicture = false }
+                if version == 2, game.kind == .steam { game.settings.sharpPicture = true }
+                for id in game.steamGames.keys { game.steamGames[id]?.sharpPicture = game.settings.sharpPicture }
                 return game
             }
         }

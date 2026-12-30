@@ -18,6 +18,7 @@ struct IronveilApp: App {
                     Button("Add Game…") { delegate.chooseProgram() }.keyboardShortcut("o")
                     Button("Open Steam") { delegate.openSteam() }
                     Button("Find 32-bit Mac Games") { delegate.findClassicGames() }
+                    Button("Search Games…") { delegate.showAllGames() }
                     Divider()
                     Button("Controller…") { delegate.showController() }
                     Button("Storage…") { delegate.showStorage() }
@@ -156,6 +157,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func showController() {
         showWindow()
         model.showsController = true
+    }
+
+    func showAllGames() {
+        showWindow()
+        model.showsController = false
+        model.showsAll = !model.everything.isEmpty
     }
 
     func showStorage() {

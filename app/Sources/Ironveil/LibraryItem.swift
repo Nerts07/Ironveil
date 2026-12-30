@@ -28,6 +28,13 @@ enum LibraryItem: Identifiable, Equatable {
         }
     }
 
+    var added: Date? {
+        switch self {
+        case .game(let game): game.added
+        case .steam(let game): game.added
+        }
+    }
+
     var isSteamItself: Bool {
         if case .game(let game) = self { game.kind == .steam } else { false }
     }

@@ -8,32 +8,53 @@ struct LibraryView: View {
     @State private var options: LibraryItem?
     @State private var removing: Game?
     @State private var dropping = false
+    @State private var dragging = Dragging()
+    @State private var overShelf = false
+    @State private var projector = Projector()
+    @Environment(\.accessibilityReduceMotion) private var still
     @FocusState private var focused: Bool
 
     var body: some View {
         @Bindable var model = model
         ZStack {
             Color.night
-            if model.showsController {
-                ControllerPage(close: close).transition(.opacity.combined(with: .scale(scale: 1.02)))
-            } else if let item = model.selected, model.setup == .ready || model.games.contains(where: { $0.kind == .oldMac }) {
-                Backdrop(item: item)
-                VStack(alignment: .leading, spacing: 0) {
-                    TopBar(chooseProgram: chooseProgram)
-                    Spacer(minLength: 0)
-                    Stage(item: item, isInFront: options == nil, showOptions: { toggleOptions(item) })
-                        .padding(.horizontal, 44)
-                    Shelf(chooseProgram: chooseProgram, showOptions: { options = $0 }, remove: { removing = $0 })
-                        .padding(.top, 14)
+            if let item = shown { Backdrop(item: item, projector: projector) }
+            Group {
+                if shown != nil, model.showsAll {
+                    AllGames(close: close, showOptions: { options = $0 }, remove: { removing = $0 }).transition(.opacity)
+                } else if model.showsController {
+                    ControllerPage(close: close).transition(.opacity.combined(with: .scale(scale: 1.02)))
+                } else if let item = shown {
+                    VStack(alignment: .leading, spacing: 0) {
+                        TopBar(chooseProgram: chooseProgram).modifier(Arrival(step: 5, from: -26, isHere: projector.hasArrived))
+                        Spacer(minLength: 0)
+                        Stage(item: item, isInFront: options == nil && projector.hasArrived, isHere: projector.hasArrived, showOptions: { toggleOptions(item) })
+                            .padding(.horizontal, 44)
+                        VStack(spacing: 0) {
+                            if model.showsTabs {
+                                TabBar().padding(.horizontal, 41).padding(.top, 14).modifier(Arrival(step: 4, isHere: projector.hasArrived))
+                            }
+                            ShelfRow(isHere: projector.hasArrived, chooseProgram: chooseProgram, showOptions: { options = $0 }, remove: { removing = $0 })
+                                .padding(.top, model.showsTabs ? -2 : 14)
+                        }
+                        .onHover { overShelf = $0 }
+                    }
+                    .accessibilityHidden(options != nil)
+                    .transition(.opacity)
+                    panel
+                } else {
+                    WelcomeView(chooseProgram: chooseProgram).opacity(projector.hasArrived ? 1 : 0).animation(.easeOut(duration: 0.8), value: projector.hasArrived)
                 }
-                .accessibilityHidden(options != nil)
-                panel
-            } else {
-                WelcomeView(chooseProgram: chooseProgram)
             }
+            if !projector.hasArrived { IntroSkip(projector: projector) }
             update
+            notice
+            HeldBox()
             if dropping { DropHint() }
         }
+        .coordinateSpace(Dragging.space)
+        .background(HoldsWindow(holds: overShelf || model.showsAll || dragging.item != nil))
+        .environment(dragging)
         .ignoresSafeArea()
         .preferredColorScheme(.dark)
         .tint(.ember)
@@ -41,10 +62,21 @@ struct LibraryView: View {
         .focused($focused)
         .focusEffectDisabled()
         .onAppear { focused = true }
+        .onKeyPress(phases: .down) { _ in
+            guard !projector.hasArrived else { return .ignored }
+            projector.skip()
+            return .handled
+        }
+        .onChange(of: still || model.isPlaying, initial: true) { _, calm in projector.isCalm = calm }
+        .task {
+            if model.request != nil || model.problem != nil { projector.skip() }
+            await projector.open(isEmpty: shown == nil)
+        }
+        .onChange(of: model.showsAll) { _, shows in projector.focusGoal = shows ? 1 : 0 }
         .onKeyPress(.leftArrow) { move(-1) }
         .onKeyPress(.rightArrow) { move(1) }
         .onKeyPress(.escape) {
-            guard options != nil || model.showsController else { return .ignored }
+            guard options != nil || model.showsController || model.showsAll else { return .ignored }
             close()
             return .handled
         }
@@ -55,6 +87,7 @@ struct LibraryView: View {
         } isTargeted: { dropping = $0 }
         .animation(.easeOut(duration: 0.15), value: dropping)
         .animation(.smooth(duration: 0.3), value: model.showsController)
+        .animation(.smooth(duration: 0.25), value: model.showsAll)
         .sheet(item: $model.request) { RequestView(request: $0) }
         .sheet(item: $model.choice) { ChoiceView(choice: $0) }
         .sheet(isPresented: $model.asksForSteam) { AddSteamView() }
@@ -65,6 +98,11 @@ struct LibraryView: View {
         .sheet(item: $removing) { game in
             RemoveView(game: game) { close() }
         }
+    }
+
+    /// The game in the window. Nil before there is one, or while Windows games still need their download.
+    private var shown: LibraryItem? {
+        model.setup == .ready || model.games.contains { $0.kind == .oldMac } ? model.selected : nil
     }
 
     @ViewBuilder private var panel: some View {
@@ -92,64 +130,80 @@ struct LibraryView: View {
         .animation(.smooth(duration: 0.3), value: model.hidesUpdate)
     }
 
+    @ViewBuilder private var notice: some View {
+        ZStack {
+            if let notice = model.notice { NoticeView(notice: notice).transition(.opacity.combined(with: .offset(y: -12))) }
+        }
+        .padding(.top, 60)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .animation(.smooth(duration: 0.3), value: model.notice?.id)
+    }
+
     private func toggleOptions(_ item: LibraryItem) { options = options == nil ? item : nil }
 
     private func close() {
         options = nil
         model.showsController = false
+        model.showsAll = false
         focused = true
     }
 
     private func move(_ step: Int) -> KeyPress.Result {
-        guard options == nil, !model.showsController else { return .ignored }
+        guard options == nil, !model.showsController, !model.showsAll, model.renaming == nil else { return .ignored }
         model.select(next: step)
         return .handled
     }
 }
 
-/// The picture of the game. It fades into the dark where text and shelf are, and moves a little with the mouse.
+/// The picture of the game. The projector shows it, with another effect every time, and moves it a little with the mouse.
 private struct Backdrop: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var still
     let item: LibraryItem
-    @State private var mouse = CGSize.zero
+    let projector: Projector
+
+    /// Artwork, or a picture of our own.
+    private enum Source: Equatable {
+        case artwork, drawn(Scenery.Look)
+    }
+
+    /// Nil until it is known whether a game has artwork.
+    private var source: Source? {
+        if item.isSteamItself { return .drawn(Scenery.steam) }
+        guard let art = model.art[item.id] else { return nil }
+        return art.hero != nil ? .artwork : model.looks[item.id].map(Source.drawn)
+    }
+
+    private struct Key: Equatable {
+        let id: String, source: Source?
+    }
 
     var body: some View {
         GeometryReader { space in
-            let size = space.size, hero = model.art[item.id]?.hero
-            ZStack(alignment: .top) {
-                if let hero {
-                    // The same picture again, soft and dark, so that the lower part has its colours.
-                    Image(decorative: hero, scale: 1).resizable().scaledToFill().frame(width: size.width, height: size.height)
-                        .blur(radius: 70).opacity(0.42).clipped()
-                    Image(decorative: hero, scale: 1).resizable().scaledToFill()
-                        .frame(width: size.width + 24, height: size.height * 0.74 + 16)
-                        .offset(mouse)
-                        .frame(width: size.width, height: size.height * 0.74).clipped()
-                        .mask(LinearGradient(stops: [.init(color: .black, location: 0.5), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
-                } else {
-                    Vista(look: model.looks[item.id] ?? Scenery.first)
-                        .frame(width: size.width + 24, height: size.height + 16).offset(mouse).frame(width: size.width, height: size.height).clipped()
-                }
-                LinearGradient(colors: [.night.opacity(0.78), .clear], startPoint: .leading, endPoint: UnitPoint(x: 0.62, y: 0.4))
-                LinearGradient(stops: [.init(color: .clear, location: 0.35), .init(color: .night.opacity(0.88), location: 1)], startPoint: .top, endPoint: .bottom)
-                LinearGradient(colors: [.night.opacity(0.55), .clear], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.16))
-            }
-            .id(item.id + (hero == nil ? "\(model.looks[item.id].hashValue)" : "+"))
-            .transition(.opacity)
-            .animation(.easeInOut(duration: 0.45), value: item.id)
-            .animation(.easeInOut(duration: 0.45), value: model.looks[item.id])
-            .onContinuousHover { phase in
+            Projection(projector: projector).allowsHitTesting(false)
+            Color.clear.contentShape(.rect).onContinuousHover { phase in
                 // Nothing moves while a game runs, which needs the power more.
-                guard !still, model.running.isEmpty, case .active(let place) = phase else { return }
-                withAnimation(.smooth(duration: 0.7)) {
-                    mouse = CGSize(width: (0.5 - place.x / size.width) * 20, height: (0.5 - place.y / size.height) * 12)
-                }
+                guard !still, !model.isPlaying, case .active(let place) = phase else { return }
+                projector.mouseGoal = [Float(place.x / space.size.width - 0.5) * 0.018, Float(place.y / space.size.height - 0.5) * 0.017]
             }
         }
-        .animation(.easeInOut(duration: 0.45), value: item.id)
+        .task(id: Key(id: item.id, source: source)) {
+            let reel: Projector.Reel?
+            switch source {
+            case nil: return
+            case .artwork:
+                guard let hero = model.art[item.id]?.hero else { return }
+                let picture = Picture(image: hero)
+                reel = await projector.reel(item.id, kind: 1) { picture.image }
+            case .drawn(let look):
+                reel = await projector.reel("\(look)", kind: item.isSteamItself ? 2 : 0) { Scenery.shared?.picture(of: look, width: 2240, height: 1400) }
+            }
+            if let reel, !Task.isCancelled { projector.show(reel) }
+        }
         .accessibilityHidden(true)
     }
+
+    private struct Picture: @unchecked Sendable { let image: CGImage }  // never changes
 }
 
 private struct TopBar: View {
@@ -204,6 +258,7 @@ private struct Stage: View {
     let item: LibraryItem
     /// Return must not start the game while the player types in the options.
     let isInFront: Bool
+    let isHere: Bool
     let showOptions: () -> Void
 
     var body: some View {
@@ -220,13 +275,16 @@ private struct Stage: View {
                 }
             }
             .accessibilityElement().accessibilityLabel(item.name).accessibilityAddTraits(.isHeader)
+            .modifier(Arrival(step: 0, isHere: isHere))
             Text(line).font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.72))
+                .modifier(Arrival(step: 1, isHere: isHere))
             HStack(spacing: 12) {
                 PlayButton(item: item, isInFront: isInFront)
                 Button(action: showOptions) { Label("Options", systemImage: "slider.horizontal.3") }
                     .buttonStyle(QuietButton(large: true))
                     .keyboardShortcut("i")
             }
+            .modifier(Arrival(step: 2, isHere: isHere))
         }
         .id(item.id)
         .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 10)), removal: .opacity))
@@ -249,17 +307,23 @@ private struct PlayButton: View {
     var body: some View {
         switch model.state(of: item) {
         case .ready:
-            Button { model.play(item) } label: { Label(item.isSteamItself ? "Open Steam" : "Play", systemImage: "play.fill") }
-                .buttonStyle(EmberButton(large: true))
-                .keyboardShortcut(isInFront ? .defaultAction : nil)
+            if let picture = model.picture(of: item) {
+                WaysToPlay(item: item, picture: picture, isInFront: isInFront)
+            } else {
+                Button { model.play(item) } label: { Label(item.isSteamItself ? "Open Steam" : "Play", systemImage: "play.fill") }
+                    .buttonStyle(EmberButton(large: true))
+                    .keyboardShortcut(isInFront ? .defaultAction : nil)
+            }
         case .needsSetup:
             SetupButton()
         case .waiting(let text, let share):
             HStack(spacing: 10) {
                 Busy(text: text, share: share)
-                if case .game(let game) = item { stop(game) }
+                stop
             }
-        case .running(let canStop):
+        case .closing:
+            Busy(text: "Closing", share: nil)
+        case .running:
             HStack(spacing: 10) {
                 HStack(spacing: 9) {
                     Circle().fill(.green).frame(width: 8, height: 8)
@@ -267,14 +331,15 @@ private struct PlayButton: View {
                 }
                 .padding(.horizontal, 24).frame(height: 54)
                 .background(.white.opacity(0.12), in: .rect(cornerRadius: 15))
-                if canStop, case .game(let game) = item { stop(game) }
+                stop
             }
         }
     }
 
-    private func stop(_ game: Game) -> some View {
-        Button("Stop") { model.stop(game) }.buttonStyle(QuietButton(large: true))
-            .help(game.kind == .steam ? "Closes Steam and its games. Unsaved progress is lost." : "Closes the game. Unsaved progress is lost.")
+    private var stop: some View {
+        Button { model.stop(item) } label: { Label("Stop", systemImage: "stop.fill") }.buttonStyle(QuietButton(large: true))
+            .keyboardShortcut(isInFront ? KeyboardShortcut(".") : nil)
+            .help(item.isSteamItself ? "Closes Steam and its games. Unsaved progress is lost." : "Closes the game. Unsaved progress is lost.")
     }
 }
 
@@ -318,31 +383,47 @@ struct SetupButton: View {
     }
 }
 
-/// All games side by side, like boxes on a shelf.
-private struct Shelf: View {
+/// The games side by side, like boxes on a shelf.
+private struct ShelfRow: View {
     @Environment(AppModel.self) private var model
+    @Environment(Dragging.self) private var dragging
+    let isHere: Bool
     let chooseProgram: () -> Void
     let showOptions: (LibraryItem) -> Void
     let remove: (Game) -> Void
 
     var body: some View {
+        let items = model.items, shown = dragging.shown(items)
         ScrollViewReader { reader in
             ScrollView(.horizontal) {
                 HStack(alignment: .bottom, spacing: 14) {
-                    ForEach(model.items) { item in
-                        cover(item).id(item.id)
+                    ForEach(Array(shown.enumerated()), id: \.element.id) { index, item in
+                        GameBox(
+                            item: item, isSelected: item.id == model.selected?.id, items: items, open: { model.selection = item.id },
+                            showOptions: { item in
+                                model.selection = item.id
+                                showOptions(item)
+                            }, remove: remove
+                        )
+                        .modifier(Wave(index: index + 3, isHere: isHere))
+                        .id(item.id)
+                        .transition(.scale(scale: 0.8).combined(with: .opacity))
                     }
-                    AddMenu(chooseProgram: chooseProgram) {
-                        VStack(spacing: 8) {
-                            Image(systemName: "plus").font(.system(size: 22, weight: .semibold))
-                            Text("Add game").font(.system(size: 12, weight: .semibold))
+                    if items.isEmpty { EmptyTab(tab: model.tab) }
+                    if model.tab == .all {
+                        AddMenu(chooseProgram: chooseProgram) {
+                            VStack(spacing: 8) {
+                                Image(systemName: "plus").font(.system(size: 22, weight: .semibold))
+                                Text("Add game").font(.system(size: 12, weight: .semibold))
+                            }
+                            .foregroundStyle(.white.opacity(0.65))
+                            .frame(width: Cover.width, height: Cover.height)
+                            .background(.white.opacity(0.05), in: .rect(cornerRadius: 9))
+                            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.white.opacity(0.22), style: StrokeStyle(lineWidth: 1.5, dash: [5, 5])))
                         }
-                        .foregroundStyle(.white.opacity(0.65))
-                        .frame(width: Cover.width, height: Cover.height)
-                        .background(.white.opacity(0.05), in: .rect(cornerRadius: 9))
-                        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.white.opacity(0.22), style: StrokeStyle(lineWidth: 1.5, dash: [5, 5])))
+                        .buttonStyle(.plain)
+                        .modifier(Wave(index: shown.count + 3, isHere: isHere))
                     }
-                    .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 44)
                 .padding(.top, 26)
@@ -353,6 +434,7 @@ private struct Shelf: View {
             .mask(LinearGradient(
                 stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.035), .init(color: .black, location: 0.94), .init(color: .clear, location: 1)],
                 startPoint: .leading, endPoint: .trailing))
+            .modifier(EdgeScroll(items: shown, axis: .horizontal, step: 1) { reader.scrollTo($0, anchor: $1) })
             .onChange(of: model.selected?.id) { _, id in
                 withAnimation(.smooth(duration: 0.35)) { reader.scrollTo(id) }
             }
@@ -361,41 +443,12 @@ private struct Shelf: View {
                 reader.scrollTo(model.selected?.id)
             }
         }
-        .animation(.smooth(duration: 0.35), value: model.items.map(\.id))
-    }
-
-    private func cover(_ item: LibraryItem) -> some View {
-        Cover(item: item, isSelected: item.id == model.selected?.id)
-            .onTapGesture(count: 2) { model.play(item) }
-            .simultaneousGesture(TapGesture().onEnded { model.selection = item.id })
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { model.selection = item.id }
-            .contextMenu {
-                Button(item.isSteamItself ? "Open Steam" : "Play") {
-                    model.selection = item.id
-                    model.play(item)
-                }
-                .disabled(model.state(of: item) != .ready)
-                Button("Options…") {
-                    model.selection = item.id
-                    showOptions(item)
-                }
-                Divider()
-                Button("Show in Finder") { model.showInFinder(item) }
-                if model.looks[item.id] != nil, model.art[item.id]?.hero == nil {
-                    Button("New Background") { Task { await model.drawBackground(for: item) } }
-                }
-                if case .game(let game) = item {
-                    Button("Put in Applications") { model.makeShortcut(game) }
-                    Divider()
-                    Button("Remove…", role: .destructive) { remove(game) }.disabled(model.running.contains(game.id))
-                }
-            }
+        .animation(.smooth(duration: 0.3), value: shown.map(\.id))
     }
 }
 
 /// The box of a game. One without a picture gets its icon, or just its name on iron.
-private struct Cover: View {
+struct Cover: View {
     static let width: CGFloat = 108, height: CGFloat = 162
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var still
@@ -411,13 +464,18 @@ private struct Cover: View {
             } else {
                 blank(art)
             }
+            if model.shelf.favorites.contains(item.id) {
+                Image(systemName: "star.fill").font(.system(size: 10, weight: .bold)).foregroundStyle(Color.ember)
+                    .padding(5).background(.black.opacity(0.65), in: .circle)
+                    .padding(6).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
             if case .game(let game) = item, game.kind == .oldMac {
                 Text("Mac").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
                     .padding(.horizontal, 7).padding(.vertical, 3).background(.black.opacity(0.65), in: .capsule)
                     .padding(7).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             }
             if state != .ready && state != .needsSetup {
-                Text(!state.isRunning ? "Starting" : item.isSteamItself ? "Open" : "Playing").font(.system(size: 10, weight: .bold)).foregroundStyle(.black)
+                Text(state == .closing ? "Closing" : !state.isRunning ? "Starting" : item.isSteamItself ? "Open" : "Playing").font(.system(size: 10, weight: .bold)).foregroundStyle(.black)
                     .padding(.horizontal, 7).padding(.vertical, 3).background(state.isRunning ? .green : Color.ember, in: .capsule).padding(7)
             }
         }
@@ -467,7 +525,9 @@ private struct Cover: View {
 }
 
 extension AppModel.PlayState {
-    var isRunning: Bool { if case .running = self { true } else { false } }
+    var isRunning: Bool { self == .running }
+    /// Whether there is something to stop.
+    var isActive: Bool { if case .waiting = self { true } else { isRunning } }
 }
 
 /// Shown while something is held over the window.

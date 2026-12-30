@@ -42,6 +42,18 @@ import Testing
         #expect(SteamGames.arguments(for: games[1], of: steam).isEmpty)  // not the ones of Steam itself
     }
 
+    @Test func startsSteamInTheWayThatTheGameWants() {
+        var steam = steam
+        let old = games[1]
+        #expect(steam.settings.picture == .sharp && steam.settings(for: old).picture == .sharp)
+        steam.set(.sharp, for: old)
+        #expect(steam.steamGames["70"] == nil)  // nothing new, so it goes on following Steam
+        steam.set(.original, for: old)
+        #expect(steam.settings(for: old).picture == .original && steam.settings.picture == .sharp)
+        #expect(steam.ready(for: old).settings.picture == .original && steam.ready(for: old).settings.arguments == ["-silent"])
+        #expect(steam.ready(for: games[0]).settings.wine == .rosetta && steam.ready(for: games[0]).settings.picture == .original)
+    }
+
     @Test func writesRulesForTheNewWine() throws {
         try SteamGames.write(for: steam, in: paths)
         let place = try #require(SteamGames.environment(for: steam, in: paths, isARM: true)["WINE_COMPATDB_FILE"])
@@ -105,7 +117,7 @@ import Testing
 @Suite struct EndReasonTests {
     @Test func readsSteamsLogAboutAGame() {
         // From the real log of 2026-12-30, when macOS ended the game because of the microphone.
-        let (ends, running) = SteamGameEnd.read(#"""
+        let (ends, running, programs) = SteamGameEnd.read(#"""
             [2026-12-30 02:59:04] Client version: 1797911173
             [2026-12-30 03:00:10] AppID 548430 adding PID 1540 as a tracked process ""C:\common\Deep Rock Galactic\FSD.exe" -nohmd"
             [2026-12-30 03:00:11] AppID 548430 adding PID 1560 as a tracked process ""C:\Win64\FSD-Win64-Shipping.exe" FSD -nohmd"
@@ -120,8 +132,35 @@ import Testing
             [2026-12-30 03:10:00] AppID 70 adding PID 6 as a tracked process "hl.exe"
             """#)
         #expect(ends.map(\.id) == ["548430", "70"] && ends.map(\.status) == [1, -1_073_741_819])
-        #expect(running == ["70"])
+        #expect(running == ["70"] && programs == ["70": ["6"]])
         #expect(ends[0].ended.timeIntervalSince(ends[0].started) == 36)
+    }
+
+    /// Stop ends programs by their numbers, so a number of an earlier Steam must never count.
+    @Test func knowsOnlyTheProgramsOfThisSteam() throws {
+        let scratch = try Scratch(), place = "steam/logs/gameprocess_log.txt"
+        let log = SteamLog(scratch.url.appending(path: "steam"), "gameprocess_log.txt")
+        #expect(log.programs(of: "70").isEmpty)
+        let crashed = """
+            [2026-12-30 02:00:00] Client version: 1
+            [2026-12-30 02:00:01] AppID 70 adding PID 1368 as a tracked process ""C:\\hl.exe" -steam"
+
+            [2026-12-30 03:00:00] Client version: 1
+
+            """
+        try scratch.write(place, crashed)
+        #expect(log.programs(of: "70").isEmpty)
+        let started = crashed + """
+            [2026-12-30 03:00:01] AppID 70 adding PID 1500 as a tracked process "launcher.exe"
+            [2026-12-30 03:00:02] AppID 70 adding PID 1504 as a tracked process "hl.exe"
+            [2026-12-30 03:00:02] AppID 9 adding PID 1600 as a tracked process "other.exe"
+            [2026-12-30 03:00:03] AppID 70 no longer tracking PID 1500, exit code 0
+
+            """
+        try scratch.write(place, started)
+        #expect(log.programs(of: "70") == ["1504"])
+        try scratch.write(place, started + "[2026-12-30 03:00:09] Remove 70 from running list\n")
+        #expect(log.programs(of: "70").isEmpty && log.programs(of: "9") == ["1600"])
     }
 
     @Test func findsTheReasonInTheLogOfMacOS() {

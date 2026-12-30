@@ -75,6 +75,18 @@ final class AppModel {
     }
     /// The small pictures for the shelf.
     private(set) var boxes: [String: CGImage] = [:]
+    /// The player's order, folders, favorites and hidden games. Change it with `organize`.
+    private(set) var shelf: Shelf
+    var tab = Tab.all
+    var notice: Notice?
+    /// The folder whose name is being typed.
+    var renaming: UUID?
+    /// Whether the page with all games is open.
+    var showsAll = false {
+        didSet { if showsAll { search = "" } }
+    }
+    /// What the player looks for there.
+    var search = ""
     /// The id of the item that fills the window.
     var selection = UserDefaults.standard.string(forKey: "selection") {
         didSet { UserDefaults.standard.set(selection, forKey: "selection") }
@@ -82,7 +94,12 @@ final class AppModel {
     /// Steam's numbers of the games that run, and of those that the player has just started.
     private(set) var runningInSteam: Set<String> = []
     private(set) var startingInSteam: Set<String> = []
-    /// A game in Steam that wants another Wine than the one that Steam runs with.
+    /// Those that the player is stopping, and those whose end needs no explanation.
+    private(set) var stoppingInSteam: Set<String> = []
+    @ObservationIgnored private var stoppedInSteam: Set<String> = []
+    /// The game that Steam was started for.
+    @ObservationIgnored private var reasonForSteam: String?
+    /// A game in Steam that wants another Wine or picture than Steam runs with.
     var needsRestart: SteamGame?
     /// Whether the window about disk space is open, and whether it removes something right now.
     var showsDiskSpace = false
@@ -103,11 +120,14 @@ final class AppModel {
 
     @ObservationIgnored let paths: AppPaths
     @ObservationIgnored private let store: LibraryStore
+    @ObservationIgnored private let shelfStore: ShelfStore
     @ObservationIgnored private let prefixes: PrefixManager
     @ObservationIgnored private let shortcuts: ShortcutBuilder
     @ObservationIgnored private var managers: [Wine: RuntimeManager] = [:]
     /// Those that started the games which run now. A game may get another Wine in its settings meanwhile.
     @ObservationIgnored private var runners: [UUID: any Runner] = [:]
+    /// What the Steam that runs now was started with. Its games cannot have another one.
+    @ObservationIgnored private var pictureOfSteam: PictureSize?
     @ObservationIgnored private var oldMac: OldMacRuntime?
     @ObservationIgnored private var otherWine: Task<Void, Error>?
     @ObservationIgnored private var stopped: Set<UUID> = []
@@ -119,6 +139,8 @@ final class AppModel {
         self.paths = paths
         self.shortcuts = shortcuts
         store = LibraryStore(url: paths.library)
+        shelfStore = ShelfStore(paths: paths)
+        shelf = shelfStore.load()
         prefixes = PrefixManager(paths: paths)
         updater = Updater(paths: paths)
         do {
@@ -189,13 +211,27 @@ final class AppModel {
 
     // MARK: The library as the player sees it
 
-    /// Everything that can be played, what was played last first. Steam itself comes at the end.
-    var items: [LibraryItem] {
-        let own = games.filter { $0.kind != .steam }.map(LibraryItem.game), inSteam = steamLibrary.map(LibraryItem.steam)
-        return (own + inSteam).sorted { $0.lastPlayed ?? .distantPast > $1.lastPlayed ?? .distantPast } + (steam.map { [.game($0)] } ?? [])
+    /// Everything that can be played, also hidden games: Steam itself, and then the games in the order that the player chose.
+    var everything: [LibraryItem] {
+        let own = games.filter { $0.kind != .steam }.map(LibraryItem.game), all = own + steamLibrary.map(LibraryItem.steam)
+        let known = Dictionary(all.map { ($0.id, $0) }) { first, _ in first }
+        let sorted = shelf.sorted(all.map { Shelf.Entry(id: $0.id, name: $0.name, played: $0.lastPlayed, added: $0.added) })
+        return (steam.map { [.game($0)] } ?? []) + sorted.compactMap { known[$0] }
     }
 
-    var selected: LibraryItem? { items.first { $0.id == selection } ?? items.first }
+    /// What stands on the shelf now, see `Tab`.
+    var items: [LibraryItem] { items(in: tab) }
+
+    /// An empty folder leaves the last game in the window.
+    var selected: LibraryItem? {
+        let items = items
+        return items.first { $0.id == selection } ?? items.first ?? everything.first { $0.id == selection } ?? everything.first
+    }
+
+    func setShelf(_ new: Shelf) {
+        shelf = new
+        do { try shelfStore.save(new) } catch { report("The order of your games was not saved", error) }
+    }
 
     func select(next step: Int) {
         let items = items
@@ -208,13 +244,16 @@ final class AppModel {
         /// The one-time download for Windows games is missing.
         case needsSetup
         case waiting(String, share: Double?)
-        case running(canStop: Bool)
+        case running
+        /// The player has stopped it, and it needs a moment.
+        case closing
     }
 
     func state(of item: LibraryItem) -> PlayState {
         switch item {
         case .steam(let game):
-            if runningInSteam.contains(game.id) { return .running(canStop: false) }
+            if stoppingInSteam.contains(game.id) { return .closing }
+            if runningInSteam.contains(game.id) { return .running }
             if startingInSteam.contains(game.id) {
                 // Steam may have to be downloaded or started first.
                 if let steam, let wait = waits[steam.id] { return .waiting(wait.text, share: wait.share) }
@@ -223,7 +262,17 @@ final class AppModel {
             return steam.map(waitsForSetup) == true ? .needsSetup : .ready
         case .game(let game):
             guard running.contains(game.id) else { return waitsForSetup(game) ? .needsSetup : .ready }
-            return waits[game.id].map { .waiting($0.text, share: $0.share) } ?? .running(canStop: true)
+            return waits[game.id].map { .waiting($0.text, share: $0.share) } ?? .running
+        }
+    }
+
+    /// Whether a game runs. Steam alone is none.
+    var isPlaying: Bool { !runningInSteam.isEmpty || running.contains { id in id != steam?.id } }
+
+    func stop(_ item: LibraryItem) {
+        switch item {
+        case .game(let game): stop(game)
+        case .steam(let game): stop(game)
         }
     }
 
@@ -235,14 +284,32 @@ final class AppModel {
         }
     }
 
+    /// How an item starts. Nil when there is no choice: old Mac games have none, and only a Retina display has two sizes.
+    func picture(of item: LibraryItem) -> PictureSize? {
+        guard PictureSize.hasChoice else { return nil }
+        switch item {
+        case .game(let game): return game.kind == .oldMac ? nil : game.settings.picture
+        case .steam(let game): return steam?.settings(for: game).picture
+        }
+    }
+
+    /// Remembers how an item starts from now on. It starts only when the player presses Play.
+    func setPicture(_ picture: PictureSize, of item: LibraryItem) {
+        switch item {
+        case .game(let game): change(game.id) { $0.settings.picture = picture }
+        case .steam(let game): if let steam { change(steam.id) { $0.set(picture, for: game) } }
+        }
+    }
+
     /// Gives an item a background of its own, unlike the others in the library.
     func drawBackground(for item: LibraryItem, new: Bool = true) async {
-        let here = Set(items.map(\.id)), others = looks.filter { $0.key != item.id && here.contains($0.key) }.map(\.value)
+        let here = Set(everything.map(\.id)), others = looks.filter { $0.key != item.id && here.contains($0.key) }.map(\.value)
         var look = looks[item.id] ?? .random(unlike: others, hue: art[item.id]?.hue)
         if new {
             // Never the same scene twice in a row.
             repeat { look = .random(unlike: others) } while look.scene == looks[item.id]?.scene
         }
+        if item.isSteamItself { look = Scenery.steam }  // always its own
         looks[item.id] = look
         let box = await Task.detached(priority: .userInitiated) { [look] in
             Scenery.shared?.picture(of: look, width: 260, height: 390, part: Scenery.box)
@@ -251,7 +318,7 @@ final class AppModel {
     }
 
     private func loadArt() {
-        for item in items {
+        for item in everything {
             // Loaded again when Steam has got a picture, or a game its icon.
             let source = ArtSource(item, paths: paths), mark = source.mark
             guard artSources[item.id] != mark else { continue }
@@ -277,6 +344,7 @@ final class AppModel {
             let game = SteamRunner.game(in: paths)
             games.append(game)
             try store.save(games)
+            tab = .all
             selection = LibraryItem.game(game).id
             play(game)
         } catch {
@@ -303,6 +371,7 @@ final class AppModel {
             games.append(request.game)
             try store.save(games)
             loadArt()
+            tab = .all
             selection = LibraryItem.game(request.game).id
             play(request.game)
         } catch {
@@ -406,7 +475,10 @@ final class AppModel {
             return
         }
         guard running.insert(game.id).inserted else { return }
-        if game.kind != .steam { change(game.id) { $0.lastPlayed = .now } }
+        if game.kind != .steam { change(game.id) { $0.lastPlayed = .now } } else {
+            pictureOfSteam = game.settings.picture
+            reasonForSteam = launching?.id
+        }
         stopped.remove(game.id)
         let log = paths.folder(for: game.id).log(for: game.kind)
         tasks[game.id] = Task {
@@ -443,6 +515,8 @@ final class AppModel {
             if game.kind == .steam {
                 runningInSteam = []
                 startingInSteam = []
+                stoppingInSteam = []
+                stoppedInSteam = []
                 refreshSteamGames()
             }
             if running.isEmpty { onIdle() }
@@ -475,19 +549,43 @@ final class AppModel {
 
     func play(_ game: SteamGame) {
         guard let steam else { return }
-        let wine = steam.settings(for: game).wine.usable
+        let wanted = steam.settings(for: game)
         guard running.contains(steam.id) else {
-            var start = steam
-            start.settings.wine = wine  // for this start only, because all of Steam has to run with it
-            play(start, launching: game)
+            play(steam.ready(for: game), launching: game)
             if running.contains(steam.id) { showStart(of: game) }  // not while a download is needed first
             return
         }
         guard let runner = runners[steam.id] as? SteamRunner else { return }  // still downloading
-        guard runner.wine == wine else { return needsRestart = game }
+        guard runner.wine == wanted.wine.usable, !PictureSize.hasChoice || pictureOfSteam == wanted.picture else { return needsRestart = game }
         showStart(of: game)
         Task {
             do { try await runner.start(game, of: steam) } catch { report("\(game.name) did not start", error) }
+        }
+    }
+
+    /// Ends one game in Steam, also one that only starts yet. Steam stays open, unless it was started for this game alone.
+    private func stop(_ game: SteamGame) {
+        guard let steam, running.contains(steam.id) else { return }
+        guard let runner = runners[steam.id] as? SteamRunner else { return stop(steam) }  // still downloading
+        guard stoppingInSteam.insert(game.id).inserted else { return }
+        stoppedInSteam.insert(game.id)
+        Task {
+            defer {
+                stoppingInSteam.remove(game.id)
+                startingInSteam.remove(game.id)
+            }
+            do {
+                // Steam may take a while until it starts the game, and then it has to be stopped as well.
+                for _ in 0..<60 where running.contains(steam.id) {
+                    if try await runner.stop(game, of: steam) { break }
+                    if reasonForSteam == game.id, runningInSteam.isEmpty { return stop(steam) }
+                    try await Task.sleep(for: .seconds(1))
+                }
+                // Steam's log is only read every three seconds.
+                for _ in 0..<12 where runningInSteam.contains(game.id) { try await Task.sleep(for: .milliseconds(500)) }
+            } catch {
+                report("\(game.name) did not stop", error)
+            }
         }
     }
 
@@ -505,6 +603,7 @@ final class AppModel {
 
     /// Tells the player why a game in Steam ended, when it was not the player.
     private func explain(_ end: SteamGameEnd, in steam: Game) async {
+        guard stoppedInSteam.remove(end.id) == nil else { return }
         guard !stopped.contains(steam.id), let game = steamLibrary.first(where: { $0.id == end.id }),
               let reason = await EndReason.find(status: end.status, started: end.started, ended: end.ended, names: [game.name]),
               !stopped.contains(steam.id)

@@ -165,13 +165,13 @@ struct AddSteamView: View {
     }
 }
 
-/// A game wants another engine than the one that Steam runs with.
+/// A game wants another engine or picture than Steam runs with.
 struct RestartView: View {
     @Environment(AppModel.self) private var model
     let game: SteamGame
 
     var body: some View {
-        Card(title: "Restart Steam?", text: "\(game.name) uses another engine. All Steam games will close, so save first.") {
+        Card(title: "Restart Steam?", text: "\(game.name) needs Steam to start again with other settings. All Steam games will close, so save first.") {
             Sign(name: "arrow.clockwise")
         } buttons: {
             Button("Cancel") { model.needsRestart = nil }.buttonStyle(QuietButton()).keyboardShortcut(.cancelAction)

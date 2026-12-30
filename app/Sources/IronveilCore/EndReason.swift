@@ -96,26 +96,31 @@ public struct SteamGameEnd: Equatable, Sendable {
 
     /// Reads `gameprocess_log.txt`. Steam notes every program of a game there, with the number that it ended with.
     /// `running` are the numbers of the games that have not ended yet.
-    static func read(_ text: String) -> (ends: [SteamGameEnd], running: Set<String>) {
+    /// `programs` are Windows' numbers of what still runs of each game.
+    static func read(_ text: String) -> (ends: [SteamGameEnd], running: Set<String>, programs: [String: Set<String>]) {
         let format = DateFormatter()
         format.locale = Locale(identifier: "en_US_POSIX")
         format.dateFormat = "yyyy-MM-dd HH:mm:ss"
         var started: [String: Date] = [:], helpers: Set<String> = [], codes: [String: [Int32]] = [:], ends: [SteamGameEnd] = []
+        var programs: [String: Set<String>] = [:]
         for line in text.split(whereSeparator: \.isNewline) {
             guard let time = line.firstMatch(of: /^\[([\d\- :]{19})\]/).flatMap({ format.date(from: String($0.1)) }) else { continue }
             if let new = line.firstMatch(of: /AppID (\d+) adding PID (\d+) as a tracked process (.*)/) {
                 started[String(new.1)] = started[String(new.1)] ?? time
+                programs[String(new.1), default: []].insert(String(new.2))
                 // Steam starts this beside a game to send a report, also when the game goes on.
                 if new.3.contains("steamerrorreporter") { helpers.insert(String(new.2)) } else { helpers.remove(String(new.2)) }
             } else if let old = line.firstMatch(of: /AppID (\d+) no longer tracking PID (\d+), exit code (-?\d+)/) {
+                programs[String(old.1)]?.remove(String(old.2))
                 if !helpers.contains(String(old.2)) { codes[String(old.1), default: []].append(Int32(truncatingIfNeeded: Int(old.3) ?? 0)) }
             } else if let gone = line.firstMatch(of: /Remove (\d+) from running list/) {
                 let id = String(gone.1), all = codes.removeValue(forKey: id) ?? []
+                programs[id] = nil
                 guard let start = started.removeValue(forKey: id) else { continue }
                 // An error of Windows says more than the number of a launcher that waited for the game.
                 ends.append(SteamGameEnd(id: id, started: start, ended: time, status: all.first { $0 < 0 } ?? all.first { $0 != 0 } ?? 0))
             }
         }
-        return (ends, Set(started.keys))
+        return (ends, Set(started.keys), programs)
     }
 }
