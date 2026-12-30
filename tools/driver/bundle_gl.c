@@ -9,6 +9,8 @@
 // to the functions below. This changes Wine in memory only. When a function looks different, it stays as it is.
 //
 // tools/bundle_gl.cpp does the same for Wine with Rosetta, where it has to come in from the Mac side.
+//
+// This half also answers for a few functions that Apple's OpenGL only has under a name of its own, see below.
 #include "driver.h"
 #include "gl_calls.h"
 
@@ -143,25 +145,52 @@ static void write_jump(uint8_t* at, const void* target) {
     *(uint32_t*)(at + 1) = (uint32_t)target - ((uint32_t)at + 5);
 }
 
+// Lets a function of Wine jump to ours. `way` gets 16 bytes that lead into the old one, and `old` their address.
+static void step_in(uint8_t* library, const char* name, const void* ours, uint8_t* way, void** old) {
+    uint8_t* const function = find(library, name);
+    DWORD before;
+    if (!function || !VirtualProtect(function, 5, 0x40, &before)) return;
+    // The way into Wine's function does first what the jump writes over.
+    way[0] = 0x55, way[1] = 0x89, way[2] = 0xe5;
+    write_jump(way + 3, function + sizeof beginning);
+    FlushInstructionCache(CURRENT_PROCESS, way, 16);
+    *old = way;
+    write_jump(function, ours);
+    VirtualProtect(function, 5, before, &before);
+    FlushInstructionCache(CURRENT_PROCESS, function, 5);
+}
+
+// ---- What Apple calls by another name ----
+
+// Apple's old OpenGL has vertex arrays only as an addition of its own, which does the same. Every Windows driver knows the usual
+// names, so some programs call them without asking whether they are there. Steam's overlay does so for a screenshot, and F12 then
+// ended every old OpenGL game.
+static const char* const vertex_arrays[][2] = {
+    {"glGenVertexArrays", "glGenVertexArraysAPPLE"}, {"glBindVertexArray", "glBindVertexArrayAPPLE"},
+    {"glDeleteVertexArrays", "glDeleteVertexArraysAPPLE"}, {"glIsVertexArray", "glIsVertexArrayAPPLE"},
+};
+
+static void* wine_look_up;
+static void* __stdcall my_look_up(const char* name) {
+    void*(__stdcall* const look_up)(const char*) = wine_look_up;
+    void* const function = look_up(name);
+    for (int i = 0; name && !function && i < 4; ++i) {
+        size_t length = 1;
+        while (vertex_arrays[i][0][length - 1]) ++length;
+        if (same(name, vertex_arrays[i][0], length)) return look_up(vertex_arrays[i][1]);
+    }
+    return function;
+}
+
 static void change(uint8_t* library) {
     static BOOL done;
     if (done) return;
     done = 1;
-    uint8_t* const ways = VirtualAlloc(0, 16 * kCallCount, 0x3000, 0x40);
-    if (!ways || ask(kAskStart, 0)) return;
-    for (int i = 0; i < kCallCount; ++i) {
-        uint8_t *const function = find(library, calls[i].name), *const way = ways + 16 * i;
-        DWORD before;
-        if (!function || !VirtualProtect(function, 5, 0x40, &before)) continue;
-        // The way into Wine's function does first what the jump writes over.
-        way[0] = 0x55, way[1] = 0x89, way[2] = 0xe5;
-        write_jump(way + 3, function + sizeof beginning);
-        wine[i] = way;
-        write_jump(function, calls[i].function);
-        VirtualProtect(function, 5, before, &before);
-        FlushInstructionCache(CURRENT_PROCESS, function, 5);
-    }
-    FlushInstructionCache(CURRENT_PROCESS, ways, 16 * kCallCount);
+    uint8_t* const ways = VirtualAlloc(0, 16 * (kCallCount + 1), 0x3000, 0x40);
+    if (!ways) return;
+    step_in(library, "wglGetProcAddress", (void*)my_look_up, ways + 16 * kCallCount, &wine_look_up);
+    if (ask(kAskStart, 0)) return;
+    for (int i = 0; i < kCallCount; ++i) step_in(library, calls[i].name, calls[i].function, ways + 16 * i, &wine[i]);
 }
 
 typedef struct { uint32_t flags; const UNICODE_STRING *path, *name; void* library; } LOADED;
