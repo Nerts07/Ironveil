@@ -185,8 +185,8 @@ import Testing
         let scratch = try Scratch()
         let before = "WINE REGISTRY Version 2\n\n[Control Panel\\\\Desktop] 1\n#time=1\n\"A\"=\"\u{e9}\"\n\n[Software\\\\Wine\\\\Fonts] 2\n\"LogPixels\"=dword:00000060\n"
         let file = scratch.url.appending(path: "user.reg")
-        func after(_ wanted: Bool, display: Bool = true) throws -> String {
-            try RetinaMode.set(wanted, in: scratch.url, display: display)
+        func after(_ wanted: Bool, wine: Wine = .native, display: Bool = true) throws -> String {
+            try RetinaMode.set(wanted, in: scratch.url, wine: wine, display: display)
             return try String(contentsOf: file, encoding: .isoLatin1)
         }
         try Data(before.data(using: .isoLatin1)!).write(to: file)
@@ -199,6 +199,16 @@ import Testing
         #expect(try after(true) == on)
         let off = try after(false)
         #expect(off.contains("\"LogPixels\"=dword:00000060\n\n[Software") && off.contains("\"RetinaMode\"=\"n\""))
+        #expect(!on.contains("AppCompatFlags"))
+
+        // Without this entry, the older Wine makes the window of a full-screen game twice as large as the display.
+        let entry = "\n@=\"~ HIGHDPIAWARE\"\n"
+        let older = try after(true, wine: .rosetta)
+        #expect(older.contains(/\n\n\[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\AppCompatFlags\\\\Layers\] \d+\n@="~ HIGHDPIAWARE"\n$/))
+        #expect(try after(true, wine: .rosetta) == older)
+        #expect(try !after(true).contains(entry))
+        #expect(try after(true, wine: .rosetta).contains(entry))
+        #expect(try !after(false, wine: .rosetta).contains(entry))
     }
 
     @Test func writesTheFrameCap() {

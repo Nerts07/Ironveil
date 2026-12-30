@@ -23,17 +23,24 @@ struct Registry {
         return head + 1..<end
     }
 
+    /// How a line begins. A key has one value without a name, its default, and Wine writes that one as `@`.
+    private static func start(_ name: String) -> String { name.isEmpty ? "@=" : "\"\(name)\"=" }
+
     private func line(_ name: String, in body: Range<Int>) -> Int? {
-        body.first { lines[$0].lowercased().hasPrefix("\"\(name.lowercased())\"=") }
+        body.first { lines[$0].lowercased().hasPrefix(Self.start(name).lowercased()) }
     }
 
     func value(_ name: String, in key: String) -> String? {
         guard let body = body(of: key), let line = line(name, in: body) else { return nil }
-        return String(lines[line].dropFirst(name.count + 3))
+        return String(lines[line].dropFirst(Self.start(name).count))
+    }
+
+    mutating func remove(_ name: String, in key: String) {
+        if let body = body(of: key), let line = line(name, in: body) { lines.remove(at: line) }
     }
 
     mutating func put(_ name: String, _ value: String, in key: String) {
-        let new = "\"\(name)\"=\(value)"
+        let new = Self.start(name) + value
         if let body = body(of: key) {
             if let line = line(name, in: body) { lines[line] = new } else { lines.insert(new, at: body.upperBound) }
         } else {

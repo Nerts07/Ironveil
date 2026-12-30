@@ -30,7 +30,7 @@ public actor PrefixManager {
         try WindowsDrive.use(runtime.kind, in: folder, template: template)
         try WindowsFonts.add(to: folder.prefix, fromTemplate: template)
         try WindowsFonts.correctEntries(in: folder.prefix)
-        try RetinaMode.set(game.settings.sharpPicture, in: folder.prefix)
+        try RetinaMode.set(game.settings.sharpPicture, in: folder.prefix, wine: runtime.kind)
         if runtime.isARM { try ArmDriver.prepare(folder.prefix) }
         for url in [folder.shaderCache, folder.shaderCache.appending(path: "arm64"), folder.logs, folder.driveC.appending(path: "ironveil/logs")] {
             try manager.createDirectory(at: url, withIntermediateDirectories: true)
