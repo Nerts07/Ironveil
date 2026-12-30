@@ -159,7 +159,7 @@ public enum SteamGames {
     private static func variables(of settings: GameSettings) -> [(name: String, value: String)] {
         [
             ("IRONVEIL_LESS_LAG", settings.lessLag ? "" : "off"), ("MTL_HUD_ENABLED", settings.performance ? "1" : ""),
-            ("MTL_HUD_ELEMENTS", PerformanceDisplay.elements),
+            ("MTL_HUD_ELEMENTS", PerformanceDisplay.elements), ("IRONVEIL_FRAME_RATE", settings.frameCap.map(String.init) ?? ""),
         ]
     }
 

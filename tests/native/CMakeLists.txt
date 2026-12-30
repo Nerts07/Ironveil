@@ -27,6 +27,9 @@ set_tests_properties(shader_converter PROPERTIES TIMEOUT 60)
 add_executable(pacer_test pacer_test.cpp)
 target_link_libraries(pacer_test PRIVATE ironveil_common)
 add_test(NAME pacer COMMAND pacer_test)
+add_executable(refresh_plan_test refresh_plan_test.cpp)
+target_link_libraries(refresh_plan_test PRIVATE ironveil_common)
+add_test(NAME refresh_plan COMMAND refresh_plan_test)
 
 # The compiled shaders in the repository, in both formats, must match their source. Skipped on a Mac without DXC or Wine.
 add_test(NAME compiled_shaders_are_current COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/check_compiled_shaders.sh)

@@ -48,10 +48,10 @@ import Testing
         let lines = try String(contentsOfFile: place, encoding: .utf8).split(separator: "\n").map(String.init)
         func config(_ id: String) -> String { #"env=DXMT_CONFIG_FILE=C:\ironveil\steam-\#(id).conf;env=MULLION_CONFIG_FILE=C:\ironveil\steam-\#(id).conf"# }
         #expect(lines == [
-            "exe=steam:548430;env=IRONVEIL_LESS_LAG=off;env=MTL_HUD_ENABLED=1;env=MTL_HUD_ELEMENTS=fps,frameinterval,frameintervalgraph;" + config("548430"),
+            "exe=steam:548430;env=IRONVEIL_LESS_LAG=off;env=MTL_HUD_ENABLED=1;env=MTL_HUD_ELEMENTS=fps,frameinterval,frameintervalgraph;env=IRONVEIL_FRAME_RATE=;" + config("548430"),
             #"exe=FSD-Win64-Shipping.exe;arguments=-dx11 -name "a b%3B%25" -nosplash"#,
             #"exe=FSD.exe;arguments=-dx11 -name "a b%3B%25" -nosplash"#,
-            "exe=steam:70;env=IRONVEIL_LESS_LAG=;env=MTL_HUD_ENABLED=;env=MTL_HUD_ELEMENTS=fps,frameinterval,frameintervalgraph;" + config("70"),
+            "exe=steam:70;env=IRONVEIL_LESS_LAG=;env=MTL_HUD_ENABLED=;env=MTL_HUD_ELEMENTS=fps,frameinterval,frameintervalgraph;env=IRONVEIL_FRAME_RATE=60;" + config("70"),
         ])
         let folder = paths.folder(for: steam.id).driveC.appending(path: "ironveil")
         #expect(try !String(contentsOf: folder.appending(path: "steam-548430.conf"), encoding: .utf8).contains("preferredMaxFrameRate"))
@@ -63,8 +63,8 @@ import Testing
         #expect(parts.count == 3 && parts[0].contains("d3d11.preferredMaxFrameRate = 60"))
         #expect(parts[2] == "FSD.exe]\nd3d11.preferredMaxFrameRate = 0\nd3d12.preferredMaxFrameRate = 0\nd3d12.emulateDepthBounds = False\n")
         let lines = SteamGames.environment(for: steam, in: paths, isARM: false)["IRONVEIL_GAMES"]?.split(separator: "\n")
-        #expect(lines?.first == "Deep Rock Galactic\tIRONVEIL_LESS_LAG=off\tMTL_HUD_ENABLED=1\tMTL_HUD_ELEMENTS=fps,frameinterval,frameintervalgraph")
-        #expect(lines?.last?.hasPrefix("Half-Life\tIRONVEIL_LESS_LAG=\tMTL_HUD_ENABLED=\t") == true)
+        #expect(lines?.first == "Deep Rock Galactic\tIRONVEIL_LESS_LAG=off\tMTL_HUD_ENABLED=1\tMTL_HUD_ELEMENTS=fps,frameinterval,frameintervalgraph\tIRONVEIL_FRAME_RATE=")
+        #expect(lines?.last?.hasPrefix("Half-Life\tIRONVEIL_LESS_LAG=\tMTL_HUD_ENABLED=\t") == true && lines?.last?.hasSuffix("\tIRONVEIL_FRAME_RATE=60") == true)
     }
 
     /// The width of the largest picture in it.

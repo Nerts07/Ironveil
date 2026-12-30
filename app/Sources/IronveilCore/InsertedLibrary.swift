@@ -13,6 +13,8 @@ struct InsertedLibrary {
     static let glDisplay = InsertedLibrary(name: "gl_display")
     /// Loaded in the same way, by every Windows game. See tools/game_keys.mm.
     static let gameKeys = InsertedLibrary(name: "game_keys")
+    /// The same, for the setting "Frame rate" in OpenGL games. See tools/gl_pace.mm.
+    static let glPace = InsertedLibrary(name: "gl_pace")
 
     /// From the app, or for command-line tools from a variable such as `IRONVEIL_APP_NAME_LIBRARY`.
     func bundled(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {

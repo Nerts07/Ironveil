@@ -69,6 +69,8 @@ public struct GameRunner: Runner {
         environment["ROSETTA_ADVERTISE_AVX"] = "1"  // many recent games refuse to start without AVX
         environment.merge(PerformanceDisplay.environment(for: game, in: paths)) { own, _ in own }
         environment["IRONVEIL_GAME_KEYS"] = InsertedLibrary.gameKeys.install(from: InsertedLibrary.gameKeys.bundled(), in: paths)
+        environment["IRONVEIL_GL_PACE"] = InsertedLibrary.glPace.install(from: InsertedLibrary.glPace.bundled(), in: paths)
+        environment["IRONVEIL_FRAME_RATE"] = game.settings.frameCap.map(String.init)
         if runtime.isARM {
             // Two programs draw here, one for DirectX 10 and 11 and one for 12. Both understand the same settings.
             for (name, value) in [
