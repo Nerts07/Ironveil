@@ -63,7 +63,8 @@ static bool tell_steam(const char* request) {
     char self[PATH_MAX];
     uint32_t size = sizeof self;
     if (_NSGetExecutablePath(self, &size)) return false;
-    char* words[] = {self, steam, (char*)request, NULL};
+    // If Steam has just ended, this becomes a new Steam. Without the option, that would repair itself, see SteamRunner.swift.
+    char* words[] = {self, steam, "-noverifyfiles", (char*)request, NULL};
     posix_spawnattr_t how;
     posix_spawn_file_actions_t files;
     sigset_t none, all;

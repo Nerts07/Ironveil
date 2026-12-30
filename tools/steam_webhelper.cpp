@@ -32,6 +32,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // The browser starts its helpers with a type. Only the main process needs the options.
     if (command.find(L"--type=") == std::wstring::npos) command += L" --in-process-gpu --disable-stack-profiler";
 
+    // Wine for ARM64 gets the name for the Dock from our driver, tools/driver, in the program that starts another one. Wine only
+    // loads it for a program with a window, and this one has none. With Rosetta there is no such file, which does not matter.
+    LoadLibraryW(L"wineironveil.drv");
+
     // Steam ends its browser by ending this process. The job then ends the real one, too.
     const HANDLE job = CreateJobObjectW(nullptr, nullptr);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};

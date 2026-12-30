@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import IronveilCore
 
@@ -92,19 +93,144 @@ private struct FakeApp {
         try FakeApp.make("Steam/steamapps/common/First/First.app", old, in: scratch)
         try FakeApp.make("Steam/steamapps/common/New/New.app", new, in: scratch)
         try FakeApp.make("Other Disk/steamapps/common/Second/bin/Second.app", old, in: scratch)
+        try FakeScript.make("Steam/steamapps/common/Third/hl.sh", in: scratch)
+        try scratch.write("Steam/steamapps/common/Third/other.sh", "#!/bin/sh\nrm -rf everything\n")
         let found = SteamLibrary.oldMacGames(root: scratch.url.appending(path: "Steam"))
-        #expect(found.map(\.lastPathComponent).sorted() == ["First.app", "Second.app"])
-        #expect(found.allSatisfy(SteamLibrary.contains))
+        #expect(found.map(\.executable.lastPathComponent).sorted() == ["First.app", "Second.app", "hl.sh"])
+        #expect(found.map(\.name).sorted() == ["First", "Second", "Third"])
+        #expect(found.allSatisfy { SteamLibrary.contains($0.executable) })
         #expect(SteamLibrary.oldMacGames(root: scratch.url.appending(path: "none")).isEmpty)
+    }
+}
+
+/// A start script in the form that Valve's games have, beside a program. Only the parts that matter here.
+private struct FakeScript {
+    static let quoted = #"${DEBUGGER} "${GAMEROOT}"/${GAMEEXE} "$@""#
+    static let unquoted = #"${DEBUGGER} "${GAMEROOT}"/${GAMEEXE} $@"#
+
+    static func text(_ start: String = quoted) -> String {
+        """
+        #!/bin/bash
+        GAMEROOT=$(cd "${0%/*}" && echo $PWD)
+        UNAME=`uname`
+        if [ "$UNAME" == "Darwin" ]; then
+           export DYLD_LIBRARY_PATH="${GAMEROOT}":$DYLD_LIBRARY_PATH
+        fi
+        if [ -z $GAMEEXE ]; then
+        \tif [ "$UNAME" == "Darwin" ]; then
+        \t  GAMEEXE=hl_osx
+        \telif [ "$UNAME" == "Linux" ]; then
+        \t  GAMEEXE=hl_linux
+        \tfi
+        fi
+        cd "$GAMEROOT"
+        STATUS=42
+        while [ $STATUS -eq 42 ]; do
+        \tif [ "${DEBUGGER}" == "lldb" ]; then
+        \t\t${DEBUGGER} -s "$ARGSFILE" -- "${GAMEROOT}"/${GAMEEXE} "$@"
+        \telse
+        \t\t\(start)
+        \tfi
+        \tSTATUS=$?
+        done
+        exit $STATUS
+        """
+    }
+
+    @discardableResult
+    static func make(_ path: String, _ text: String = text(), program: Data? = FakeApp.program(FakeApp.intel32), in scratch: Scratch) throws -> URL {
+        let script = try scratch.write(path, text)
+        if let program { try program.write(to: script.deletingLastPathComponent().appending(path: "hl_osx")) }
+        return script
+    }
+}
+
+@Suite struct StartScriptTests {
+    @Test(arguments: [FakeScript.quoted, FakeScript.unquoted, FakeScript.quoted.replacing("{DEBUGGER", with: "{GAME_DEBUGGER")])
+    func changesOnlyTheLineThatStartsTheGame(_ start: String) throws {
+        let scratch = try Scratch()
+        let text = FakeScript.text(start)
+        let script = try StartScript(FakeScript.make("Game/hl.sh", text, in: scratch))
+        let before = text.components(separatedBy: "\n"), after = script.text.components(separatedBy: "\n")
+        let changed = before.indices.filter { before[$0] != after[$0] }
+        #expect(before.count == after.count && changed.count == 1)
+        #expect(after[changed[0]] == "\t\tDYLD_INSERT_LIBRARIES=\"$IRONVEIL_LIBRARIES\" \"$IRONVEIL_PLAYER\" " + start.split(separator: " ", maxSplits: 1)[1])
+    }
+
+    @Test func refusesEveryOtherScript() throws {
+        let scratch = try Scratch()
+        let good = FakeScript.text(), start = FakeScript.quoted
+        let unknown = [
+            "", "echo no first line", "#!/bin/sh\nrm -rf everything\n",
+            good.replacing(start, with: "open " + start),  // it does more than start the game
+            good.replacing(start, with: start + "; echo"),
+            good.replacing(start, with: "# " + start),
+            good.replacing(start, with: start + "\n" + start),
+            good.replacing("GAMEEXE=hl", with: "GAMEEXE=../hl"),
+            good + "\n" + String(repeating: "#", count: 70_000),
+        ]
+        for (index, text) in unknown.enumerated() {
+            let script = try FakeScript.make("\(index)/hl.sh", text, in: scratch)
+            #expect(throws: IronveilError.unknownScript(name: "hl.sh")) { try Game.open(script) }
+        }
+        #expect(throws: IronveilError.self) { try Game.open(scratch.url.appending(path: "missing.sh")) }
+    }
+
+    @Test func readsTheProgramThatTheScriptStarts() throws {
+        let scratch = try Scratch()
+        let cases: [(Data?, IronveilError)] = [
+            (nil, .damagedProgram(name: "hl_osx")),
+            (Data("\u{7f}ELF, a Linux program".utf8), .damagedProgram(name: "hl_osx")),
+            (FakeApp.program(FakeApp.intel64), .modernMacApp(name: "hl.sh")),
+            (FakeApp.program(FakeApp.powerPC), .powerPCApp(name: "hl.sh")),
+        ]
+        for (index, (program, expected)) in cases.enumerated() {
+            let script = try FakeScript.make("\(index)/hl.sh", program: program, in: scratch)
+            #expect(throws: expected) { try Game.open(script) }
+        }
+    }
+
+    @Test func takesNameAndNumberFromSteam() throws {
+        let scratch = try Scratch()
+        func note(_ id: Int, _ name: String, _ folder: String) throws {
+            try scratch.write("steamapps/appmanifest_\(id).acf", """
+                "AppState"
+                {
+                \t"appid"\t\t"\(id)"
+                \t"name"\t\t"\(name)"
+                \t"installdir"\t\t"\(folder)"
+                }
+                """)
+        }
+        let shared = try FakeScript.make("steamapps/common/Half-Life/hl.sh", in: scratch)
+        #expect(SteamLibrary.entry(for: shared) == nil)
+        try note(130, "Half-Life: Blue Shift", "Half-Life")
+        #expect(SteamLibrary.entry(for: shared)?.id == "130")  // the only one in this folder
+        try note(10, "Counter-Strike", "Half-Life")
+        #expect(SteamLibrary.entry(for: shared) == nil)  // no way to know, so it does not guess
+        try note(70, "Half-Life", "Half-Life")
+        #expect(SteamLibrary.entry(for: shared) == .init(id: "70", name: "Half-Life"))
+
+        let other = try FakeScript.make("steamapps/common/Counter-Strike Source/hl2.sh", in: scratch)
+        try note(240, "Counter-Strike: Source", "Counter-Strike Source")
+        #expect(try Game.open(other).game.name == "Counter-Strike: Source")
+        #expect(try Game.open(FakeScript.make("My Copy/hl.sh", in: scratch)).game.name == "My Copy")
+
+        try scratch.write("appcache/librarycache/70/header.jpg", "large")
+        try scratch.write("appcache/librarycache/70/95be6d131fc61f145797317ca437c9765f24b41c.jpg", "icon")
+        #expect(SteamLibrary.icon(of: .init(id: "70", name: ""), root: scratch.url) == Data("icon".utf8))
+        #expect(SteamLibrary.icon(of: .init(id: "71", name: ""), root: scratch.url) == nil)
     }
 }
 
 @Suite struct OldMacRunnerTests {
     /// An archive like the real one. Its "32silicon" is a script that shows how it was started.
-    private func makeRuntime(_ scratch: Scratch, breakHash: Bool = false, counter: Counter = Counter()) async throws -> OldMacRuntime {
+    private func makeRuntime(
+        _ scratch: Scratch, player: String = "echo \"$0|$HOME|$*\"\nexit 5", breakHash: Bool = false, counter: Counter = Counter()
+    ) async throws -> OldMacRuntime {
         let folder = "src/32Silicon.app/Contents/Resources/Runtime"
         try scratch.write(folder + "/i386/libs32.dylib", "library")
-        let program = try scratch.write(folder + "/32silicon", "#!/bin/sh\necho \"$0|$HOME|$*\"\nexit 5\n")
+        let program = try scratch.write(folder + "/32silicon", "#!/bin/sh\n\(player)\n")
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
         let archive = scratch.url.appending(path: "server.zip")
         try await Tool.check(
@@ -130,8 +256,10 @@ private struct FakeApp {
         let app = try FakeApp.make("My Game.app", FakeApp.program(FakeApp.intel32), in: scratch)
         var game = try Game.open(app).game
         game.settings.arguments = ["-w", "a b"]
-        let runner = OldMacRunner(paths: runtime.paths, runtime: runtime)
+        let configured = Mutex<[String]>([])
+        let runner = OldMacRunner(paths: runtime.paths, runtime: runtime, configure: { name in configured.withLock { $0.append(name) } })
         let outcome = try await runner.run(game)
+        #expect(configured.withLock { $0 } == [OldMacRunner.playerName(for: game)])
         #expect(outcome.status == 5 && outcome.newPrograms.isEmpty)
 
         let folder = runtime.paths.folder(for: game.id)
@@ -146,6 +274,37 @@ private struct FakeApp {
         let before = OldMacRunner.playerName(for: game)
         game.name = "Something else"
         #expect(OldMacRunner.playerName(for: game) == before)
+    }
+
+    @Test func startsAGameThroughItsScript() async throws {
+        let scratch = try Scratch()
+        // Like Valve's games, it ends with 42 when it wants to start again. macOS hides DYLD_LIBRARY_PATH from a script such
+        // as this one, so scripts/test-oldmac.sh checks that variable with a real program.
+        let player = """
+            for word in "$0" "$HOME" "$PWD" "$SteamAppId $SteamGameId" "$@"; do printf '%s|' "$word"; done; echo
+            [ -f "$HOME/again" ] && exit 7
+            touch "$HOME/again"; exit 42
+            """
+        let runtime = try await makeRuntime(scratch, player: player)
+        let script = try FakeScript.make("steamapps/common/My Game/hl.sh", in: scratch)
+        try scratch.write("steamapps/appmanifest_70.acf", "\"appid\" \"70\"\n\"name\" \"Half-Life\"\n\"installdir\" \"My Game\"\n")
+        let before = try Data(contentsOf: script)
+        var game = try Game.open(script).game
+        game.settings.arguments = ["-w", "a b"]
+        let outcome = try await OldMacRunner(paths: runtime.paths, runtime: runtime, configure: { _ in }).run(game)
+        #expect(outcome.status == 7)
+
+        let folder = runtime.paths.folder(for: game.id), place = script.deletingLastPathComponent().path
+        let lines = try String(contentsOf: folder.macLog, encoding: .utf8).split(separator: "\n")
+        #expect(lines.count == 2 && lines[0] == lines[1])
+        let words = lines[0].split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        #expect(words[0].hasSuffix("/player/9/My Game (\(game.id.uuidString.prefix(8)))"))
+        // The shell may name the folder by its real path, which has "/private" before it.
+        #expect(words[1] == folder.home.path && words[2].hasSuffix(place))
+        #expect(words[3] == "70 70")
+        #expect(words[4].hasSuffix(place + "/hl_osx") && Array(words[5...]) == ["-w", "a b", ""])
+        #expect(try Data(contentsOf: script) == before)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: place).sorted() == ["hl.sh", "hl_osx"])
     }
 
     @Test func downloadsOnceForTwoGames() async throws {
@@ -174,7 +333,7 @@ private struct FakeApp {
         let runtime = try await makeRuntime(scratch)
         let app = try FakeApp.make("steamapps/common/G/G.app", FakeApp.program(FakeApp.intel32), in: scratch)
         let game = try Game.open(app).game
-        _ = try await OldMacRunner(paths: runtime.paths, runtime: runtime).run(game)
+        _ = try await OldMacRunner(paths: runtime.paths, runtime: runtime, configure: { _ in }).run(game)
         let link = runtime.paths.folder(for: game.id).home.path + "/Library/Application Support/Steam"
         #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link) == SteamLibrary.standardRoot.path)
     }
@@ -187,9 +346,10 @@ private struct FakeApp {
         let name = OldMacRunner.playerName(for: game)
         let file = URL.libraryDirectory.appending(path: "Preferences/\(name).plist")
         defer { try? FileManager.default.removeItem(at: file) }
-        try await Tool.check(URL(filePath: "/usr/bin/defaults"), ["write", name, "resolution", "1"])
+        OldMacRunner.turnOffAccentMenu(for: name)
         for _ in 0..<50 where !FileManager.default.fileExists(atPath: file.path) { try await Task.sleep(for: .milliseconds(100)) }
-        #expect(FileManager.default.fileExists(atPath: file.path))
+        let saved = try PropertyListSerialization.propertyList(from: Data(contentsOf: file), format: nil) as? [String: Bool]
+        #expect(saved == ["ApplePressAndHoldEnabled": false])
 
         OldMacRunner(paths: runtime.paths, runtime: runtime).removeSettings(of: game)
         try await Task.sleep(for: .seconds(4))

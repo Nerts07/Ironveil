@@ -1,4 +1,4 @@
-// Makes the mouse, the keyboard and controllers feel faster in Windows games.
+// Makes the mouse, the keyboard and controllers feel faster in Windows games, and in old Mac games with 32Silicon.
 //
 // Mullion lets a game run up to three pictures ahead, and macOS keeps up to three more in a queue for the display. So a game that
 // is faster than the display shows everything about eight refreshes late, which is 130 ms at 60 Hz. This library lets the game
@@ -13,6 +13,16 @@
 //   the picture is shown           addPresentedHandler:
 //   the game goes on               the next time its thread reads the clock. Nearly every game does that first, and Wine does it
 //                                  whenever a program looks for messages
+//
+// With Wine for ARM64, the same code is a part of our driver, tools/driver. DXMT draws DirectX 10 and 11 there, and Mullion
+// DirectX 12. Both have the same places.
+//
+// 32Silicon runs old Mac games without Wine and Mullion. It keeps up to three pictures in the queue for the display, too. There, the
+// variable IRONVEIL_LESS_LAG=32silicon chooses other places:
+//
+//   the game shows a picture       nextDrawable, which 32Silicon calls on the thread of the game when the game follows the display
+//   the game goes on               the next time it looks for input. 32Silicon then asks macOS how many events wait, with
+//                                  GetNumEventsInQueue. It does so for every kind of game, and looks no further when there are none
 //
 // When one of these is missing, for example with another Mullion, games run as they would without this library. It also gives up
 // when waiting does not help, and it never waits longer than a tenth of a second.
@@ -32,11 +42,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
 #include "pacer.h"
+#include "replace_import.h"
 
 namespace {
 
@@ -62,7 +74,11 @@ void SleepUntil(double time) {
     }
 }
 
-bool talks = false;  // IRONVEIL_LOG=info
+bool talks = false;    // IRONVEIL_LOG=info
+bool old_mac = false;  // this is 32Silicon and not Wine
+bool compares = false;  // IRONVEIL_LAG_COMPARE=1: waits only in every other ten seconds, to see the difference in one run
+
+bool Rests(double now) { return compares && static_cast<int64_t>(now / 10) % 2; }
 
 }  // namespace
 
@@ -95,6 +111,9 @@ bool talks = false;  // IRONVEIL_LOG=info
     // For the log
     uint64_t counted, late, lost;
     double lastShown;
+    double handedAt[16];  // when the game called Present, by the number of the picture
+    double ages[2][600];  // from there until it was shown, with and without waiting
+    unsigned aged[2];
 }
 @end
 
@@ -174,7 +193,7 @@ void WaitAfterPresent(Thread& thread, bool still_useful) {
     {
         const Lock lock(window);
         const double start = Now();
-        if (start < window->silentUntil) return;
+        if (start < window->silentUntil || Rests(start)) return;
         // At most one picture may wait for the graphics chip while the game works on the next.
         while (window->finished + 1 < picture) {
             const double left = start + 0.1 - Now();
@@ -223,6 +242,7 @@ void HandOver(IronveilLagWindow* window, const void* place) {
     // A picture that Mullion has not taken for so long never needed an image, for example because the window was hidden.
     if (window->handedOver > window->taken && window->lastTaken && now - window->lastTaken > 0.05) window->taken = window->finished = window->handedOver;
     window->pacer.HandedOver(++window->handedOver, now);
+    window->handedAt[window->handedOver % std::size(window->handedAt)] = now;
     thread.several = thread.last_window && thread.last_window != raw;
     thread.window = thread.last_window = raw;
     thread.picture = window->handedOver;
@@ -242,6 +262,7 @@ void LooksForMessages() {
     void* const raw = current_window;
     if (!raw) return;
     const double now = Now();
+    if (Rests(now)) return;
     IronveilLagWindow* const window = (__bridge IronveilLagWindow*)raw;
     if (raw == thread.last_window && now - thread.presented < 1) return;  // it presents by itself
 
@@ -306,6 +327,19 @@ void Shown(IronveilLagWindow* window, uint64_t picture, double time) {
     if (!time) ++window->lost;
     if (time && window->lastShown && time - window->lastShown > window->pacer.Interval() + window->refresh / 2) ++window->late;
     if (time) window->lastShown = time;
+    // The first two seconds after a change still belong to the time before it.
+    if (compares && time && picture + std::size(window->handedAt) > window->handedOver && std::fmod(time, 10) > 2) {
+        const int kind = Rests(time);
+        double (&ages)[600] = window->ages[kind];
+        ages[window->aged[kind]++] = time - window->handedAt[picture % std::size(window->handedAt)];
+        if (window->aged[kind] == std::size(ages)) window->aged[kind] = 0;
+        if (window->aged[kind] % 200 == 0) {
+            const unsigned count = window->aged[kind] ? window->aged[kind] : std::size(ages);
+            std::sort(ages, ages + count);
+            fprintf(stderr, "ironveil: info: less lag: %s, from Present to the display: middle %.1f ms, 90%% within %.1f, of %u pictures\n", kind ? "off" : "on", 1000 * ages[count / 2],
+                    1000 * ages[count * 9 / 10], count);
+        }
+    }
     if (window->counted % 600 == 0) {
         fprintf(stderr, "ironveil: info: less lag: %llu pictures, the last 600 with %llu late and %llu never shown, input on %s\n", window->counted, window->late, window->lost,
                 HasInputThread(window, Now()) ? "a thread of its own" : "the thread that presents");
@@ -392,7 +426,7 @@ void ShowAfter(id self, SEL name, CFTimeInterval duration) {
     show_after(self, name, duration);
 }
 void Show(id self, SEL name) {
-    if (IronveilLagWindow* window = objc_getAssociatedObject(self, &window_key)) {
+    if (IronveilLagWindow* window = old_mac ? nil : objc_getAssociatedObject(self, &window_key)) {
         const Lock lock(window);
         window->pacer.MustStay(0, window->refresh);
         window->waits = false;
@@ -466,12 +500,23 @@ void StepIntoMetal(id<MTLDevice> device, id image) {
     });
 }
 
+std::atomic<uint64_t> images_asked = 0;  // changes with every picture of an old Mac game
+
 id<CAMetalDrawable> NextImage(CAMetalLayer* self, SEL name) {
     IronveilLagWindow* const window = WindowOf(self);
+    const bool follows = self.displaySyncEnabled;
+    if (old_mac) ++images_asked;
+    if (old_mac && follows) HandOver(window, nullptr);
     const double asked = Now();
     uint64_t picture = 0;
     NSUInteger images = 3;
-    {
+    if (old_mac) {
+        const Lock lock(window);
+        window->waits = follows;
+        window->pacer.MustStay(follows ? window->refresh : 0, window->refresh);
+        if (follows) picture = ++window->taken;
+        window->lastTaken = 0;
+    } else {
         const Lock lock(window);
         // Without waiting for the display, no plan is possible. Then a shorter queue has to do. Here it costs no pictures.
         if (!window->waits && window->taken) images = 2;
@@ -483,7 +528,7 @@ id<CAMetalDrawable> NextImage(CAMetalLayer* self, SEL name) {
         }
         window->lastTaken = 0;
     }
-    if (self.maximumDrawableCount != images) self.maximumDrawableCount = images;
+    if (!old_mac && self.maximumDrawableCount != images) self.maximumDrawableCount = images;
     id<CAMetalDrawable> const image = next_image(self, name);
     const double got = Now();
     LookUpDisplay(self, window, got);
@@ -503,6 +548,25 @@ id<CAMetalDrawable> NextImage(CAMetalLayer* self, SEL name) {
 
 // ---- The clock, and looking for messages ----
 
+unsigned long (*count_events)(void* queue);
+unsigned long CountEvents(void* queue) {
+    ReadsClock();
+    const unsigned long count = count_events(queue);
+    // Without vsync, some games run in circles until it is time for their next picture, and keep a whole core busy with it. When
+    // a game asks again and again and makes no picture, it sleeps a little each time. But only in the first half of its pause:
+    // the processor and the graphics chip get slow while a game sleeps. With sleep until the end, the lag was 6 ms longer.
+    static thread_local struct { uint64_t image = 0; double began = 0, interval = 0; int in_vain = 0; } last;
+    const uint64_t image = images_asked;
+    if (image != last.image) {
+        const double now = Now();
+        last = {image, now, std::min(now - last.began, 0.1), 0};
+    } else if (!count && ++last.in_vain > 16 && Now() < last.began + last.interval / 2) {
+        SleepUntil(Now() + 0.00025);
+        return count_events(queue);
+    }
+    return count;
+}
+
 uint64_t (*read_clock)();
 uint64_t ReadClock() {
     ReadsClock();
@@ -520,54 +584,6 @@ Status (*wait_for_objects)(uint32_t count, void* const* handles, uint32_t type, 
 Status WaitForObjects(uint32_t count, void* const* handles, uint32_t type, uint8_t alertable, const int64_t* timeout) {
     if (!timeout || *timeout) this_thread.waited_for_messages = Now();
     return wait_for_objects(count, handles, type, alertable, timeout);
-}
-
-// Replaces a function that one library calls in another, by changing the pointer that macOS has set for it. Only calls from this
-// library are concerned.
-void* ReplaceImport(const mach_header_64* header, intptr_t slide, const char* name, void* replacement) {
-    const segment_command_64* link = nullptr;
-    const symtab_command* symbols = nullptr;
-    const dysymtab_command* indirect = nullptr;
-    const auto each = [&](auto visit) {
-        auto* command = reinterpret_cast<const load_command*>(header + 1);
-        for (uint32_t i = 0; i < header->ncmds; ++i, command = reinterpret_cast<const load_command*>(reinterpret_cast<const char*>(command) + command->cmdsize)) visit(command);
-    };
-    each([&](const load_command* command) {
-        if (command->cmd == LC_SEGMENT_64 && !strcmp(reinterpret_cast<const segment_command_64*>(command)->segname, SEG_LINKEDIT)) link = reinterpret_cast<const segment_command_64*>(command);
-        if (command->cmd == LC_SYMTAB) symbols = reinterpret_cast<const symtab_command*>(command);
-        if (command->cmd == LC_DYSYMTAB) indirect = reinterpret_cast<const dysymtab_command*>(command);
-    });
-    if (!link || !symbols || !indirect) return nullptr;
-    const auto file = [&](uint32_t offset) { return reinterpret_cast<const char*>(slide + link->vmaddr - link->fileoff + offset); };
-    const auto* table = reinterpret_cast<const nlist_64*>(file(symbols->symoff));
-    const char* const names = file(symbols->stroff);
-    const auto* numbers = reinterpret_cast<const uint32_t*>(file(indirect->indirectsymoff));
-
-    void* before = nullptr;
-    each([&](const load_command* command) {
-        if (command->cmd != LC_SEGMENT_64) return;
-        const auto* segment = reinterpret_cast<const segment_command_64*>(command);
-        const auto* section = reinterpret_cast<const section_64*>(segment + 1);
-        for (uint32_t i = 0; i < segment->nsects; ++i, ++section) {
-            const uint32_t type = section->flags & SECTION_TYPE;
-            if (type != S_LAZY_SYMBOL_POINTERS && type != S_NON_LAZY_SYMBOL_POINTERS) continue;
-            auto** pointers = reinterpret_cast<void**>(slide + section->addr);
-            for (size_t k = 0; k < section->size / sizeof(void*); ++k) {
-                const uint32_t number = numbers[section->reserved1 + k];
-                if (number & (INDIRECT_SYMBOL_ABS | INDIRECT_SYMBOL_LOCAL) || number >= symbols->nsyms) continue;
-                if (strcmp(names + table[number].n_un.n_strx, name)) continue;
-                const auto page = reinterpret_cast<vm_address_t>(&pointers[k]) & ~static_cast<vm_address_t>(vm_page_size - 1);
-                if (vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY)) continue;
-                // A pointer that has not been used yet may still lead to macOS's search for the function.
-                if (!before) before = dlsym(RTLD_DEFAULT, name + 1);
-                if (!before) before = pointers[k];
-                __atomic_store_n(&pointers[k], replacement, __ATOMIC_RELEASE);
-                if (segment->initprot & VM_PROT_WRITE && !strcmp(segment->segname, "__DATA")) continue;
-                vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ);
-            }
-        }
-    });
-    return before;
 }
 
 // Steps in once, when a program loads Mullion's graphics. All other programs of Wine stay as they are.
@@ -605,20 +621,56 @@ void StepIn(void*) {
     if (talks) fprintf(stderr, "ironveil: info: less lag: ready\n");
 }
 
+// 32Silicon looks up most functions of macOS by their names, when it needs them for the first time.
+void* (*find_function)(void* library, const char* name);
+void* FindFunction(void* library, const char* name) {
+    void* const found = find_function(library, name);
+    if (!found || !name || strcmp(name, "GetNumEventsInQueue")) return found;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        count_events = reinterpret_cast<decltype(count_events)>(found);
+        // Only now is it sure that a game can wait at the right moment.
+        Replace(objc_getClass("CAMetalLayer"), @selector(nextDrawable), NextImage, next_image);
+        if (talks) fprintf(stderr, "ironveil: info: less lag: ready\n");
+    });
+    return reinterpret_cast<void*>(CountEvents);
+}
+
+// Steps into 32Silicon. Its program does this for all of its parts.
+void StepIntoOldMac() {
+    find_function = dlsym;
+    for (uint32_t i = 0; i < _dyld_image_count(); ++i) {
+        const auto* header = reinterpret_cast<const mach_header_64*>(_dyld_get_image_header(i));
+        if (header->filetype == MH_EXECUTE && ReplaceImport(header, _dyld_get_image_vmaddr_slide(i), "_dlsym", reinterpret_cast<void*>(FindFunction))) return;
+    }
+    fprintf(stderr, "ironveil: warn: less lag: this 32Silicon is not known\n");
+}
+
 void ImageLoaded(const mach_header* header, intptr_t) {
     Dl_info info;
     if (!dladdr(header, &info) || !info.dli_fname) return;
     const char* const name = strrchr(info.dli_fname, '/');
     static std::atomic<bool> done = false;
     // Not at once: macOS is still busy with loading here.
-    if (name && !strcmp(name, "/winemetal.so") && !done.exchange(true)) dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), nullptr, StepIn);
+    if (name && (!strcmp(name, "/winemetal.so") || !strcmp(name, "/mullionmetal.so")) && !done.exchange(true)) dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), nullptr, StepIn);
 }
 
 __attribute__((constructor)) void Start(int count, char** words) {
     const char* const log = getenv("IRONVEIL_LOG");
     talks = log && !strcmp(log, "info");
+    const char* const compare = getenv("IRONVEIL_LAG_COMPARE");
+    compares = talks && compare && !strcmp(compare, "1");
+    const char* const kind = getenv("IRONVEIL_LESS_LAG");
+    if (kind && !strcmp(kind, "off")) return;
+    if (kind && !strcmp(kind, "32silicon")) {
+        old_mac = true;
+        return StepIntoOldMac();
+    }
     // Steam draws its own windows with Direct3D, too. They are no games.
-    if (count > 1 && (strcasestr(words[1], "steamwebhelper") || strcasestr(words[1], "\\steam.exe"))) return;
+    // The program is the second word, or with Wine 12 the first. Wine 12 moves the words but not their number, so the second
+    // one is missing when a game has no options.
+    for (int i = 0; i < std::min(count, 2) && words[i]; ++i)
+        if (strcasestr(words[i], "steamwebhelper") || strcasestr(words[i], "\\steam.exe")) return;
     _dyld_register_func_for_add_image(ImageLoaded);
 }
 

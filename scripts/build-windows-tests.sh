@@ -25,9 +25,13 @@ for pair in x86_64: i686:_32; do
   old "${pair%:*}" d3d9_triangle "d3d9_triangle${pair#*:}" -ld3d9 -ld3dcompiler_47 & jobs+=($!)
   old "${pair%:*}" opengl_triangle "opengl_triangle${pair#*:}" -lopengl32 & jobs+=($!)
   old "${pair%:*}" free_code "free_code${pair#*:}" & jobs+=($!)
+  old "${pair%:*}" speed "speed${pair#*:}" -msse2 -mfpmath=sse -mconsole & jobs+=($!)
   old "${pair%:*}" font_list "font_list${pair#*:}" -ldwrite & jobs+=($!)
 done
 old i686 d3d8_triangle d3d8_triangle_32 -ld3d8 & jobs+=($!)  # Direct3D 8 never existed for 64-bit programs
+old i686 opengl_calls opengl_calls_32 -lopengl32 & jobs+=($!)
+old x86_64 start_program start_program -municode -mconsole & jobs+=($!)
+old x86_64 game_keys game_keys -mconsole & jobs+=($!)
 old x86_64 window_lock window_lock & jobs+=($!)  # shows a fault of Wine, so no script expects it to pass
 build x86_64 d3d11_triangle d3d11_triangle "DX11 Triangle" d3d11 & jobs+=($!)
 build x86_64 d3d12_triangle d3d12_triangle "DX12 Triangle" d3d12 & jobs+=($!)

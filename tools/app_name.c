@@ -9,6 +9,7 @@
 // its own name: the one of its folder below steamapps\common.
 //
 // When something here fails, the program goes on as "wine". A name is not worth a game that does not start.
+#include "gl_display_load.h"
 #include "steam_dock.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <copyfile.h>
@@ -32,6 +33,25 @@ static bool name_from_steam(int count, char** words, char* name, size_t size) {
     if (!end || end == folder || (size_t)(end - folder) >= size) return false;
     snprintf(name, size, "%.*s", (int)(end - folder), folder);
     return true;
+}
+
+// Each game in Steam can have settings of its own. IRONVEIL_GAMES has a line for each: the name of its folder, and then variables
+// as NAME=VALUE, with tabs between them. An empty value removes a variable. SteamGames.swift writes it.
+static void take_settings(const char* game) {
+    const char* const given = getenv("IRONVEIL_GAMES");
+    char *const copy = given ? strdup(given) : NULL, *lines = copy, *line;
+    while (copy && (line = strsep(&lines, "\n"))) {
+        const char* const folder = strsep(&line, "\t");
+        if (strcasecmp(folder, game)) continue;
+        for (char* name; (name = strsep(&line, "\t"));) {
+            char* const value = strchr(name, '=');
+            if (!value) continue;
+            *value = 0;
+            if (value[1]) setenv(name, value + 1, 1);
+            else unsetenv(name);
+        }
+    }
+    free(copy);
 }
 
 static bool same_content(const char* first, const char* second) {
@@ -75,7 +95,11 @@ __attribute__((constructor)) static void start(int count, char** words) {
     const char* folder = getenv("IRONVEIL_APP_NAME_FOLDER");
     char name[NAME_MAX];
     if (!given || !folder) return;
-    if (!name_from_steam(count, words, name, sizeof name) && strlcpy(name, given, sizeof name) >= sizeof name) return;
+    if (name_from_steam(count, words, name, sizeof name)) {
+        // Metal reads this when the game asks for the graphics chip. Steam's own programs do not get it.
+        if (getenv("IRONVEIL_PERFORMANCE")) setenv("MTL_HUD_ENABLED", "1", 1);
+        take_settings(name);
+    } else if (strlcpy(name, given, sizeof name) >= sizeof name) return;
     if (!*name || *name == '.' || strchr(name, '/')) return;
 
     // A program keeps its number when it starts itself again, and the programs it starts get others. So this can never
@@ -91,6 +115,7 @@ __attribute__((constructor)) static void start(int count, char** words) {
         if (info && text) CFDictionarySetValue(info, CFSTR("CFBundleName"), text);
         if (text) CFRelease(text);
         if (count > 1) steam_dock_start(words[1]);
+        gl_display_start();
         return;
     }
 

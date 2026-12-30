@@ -55,6 +55,17 @@ import Testing
             scratch.url.appending(path: "Steam"))
     }
 
+    @Test func knowsWhenSteamHasEnded() throws {
+        let scratch = try Scratch(), log = SteamLog(scratch.url.appending(path: "Steam"))
+        let start = "[2026-12-30 17:52:46] Startup - Steam Client launched with: \"steam.exe\" -noverifyfiles\r\n"
+        let end = "[2026-12-30 18:01:30] Shutdown\r\n"
+        #expect(!log.hasEnded)
+        for (text, ended) in [(start, false), (start + end, true), (start + end + start, false)] {
+            try scratch.write("Steam/logs/bootstrap_log.txt", text)
+            #expect(log.hasEnded == ended)
+        }
+    }
+
     @Test func takesThePlaceOfTheBrowserProgram() throws {
         let scratch = try Scratch()
         let (runner, steam) = try runner(scratch)

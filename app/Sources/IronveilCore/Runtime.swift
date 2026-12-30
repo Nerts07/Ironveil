@@ -14,10 +14,25 @@ public struct RuntimeManifest: Codable, Equatable, Sendable {
     public let id: String
     public let arch: String
     public let wine: Part
-    public let graphics: Part
+    /// Nil when Wine already brings its graphics along.
+    public let graphics: Part?
+
+    public init(id: String, arch: String, wine: Part, graphics: Part?) {
+        self.id = id
+        self.arch = arch
+        self.wine = wine
+        self.graphics = graphics
+    }
 
     public static func load(from url: URL) throws -> RuntimeManifest {
         try JSONDecoder().decode(RuntimeManifest.self, from: Data(contentsOf: url))
+    }
+
+    /// The one that the app carries for this Wine.
+    public static func bundled(for wine: Wine) throws -> RuntimeManifest {
+        let name = wine == .native ? "manifest-arm64" : "manifest"
+        guard let url = Bundle.main.url(forResource: name, withExtension: "json") else { throw IronveilError.manifestMissing }
+        return try load(from: url)
     }
 
     /// The app carries the manifest as a resource. Command-line tools name it with `IRONVEIL_MANIFEST`.
@@ -36,6 +51,9 @@ public struct RuntimeManifest: Codable, Equatable, Sendable {
 public struct Runtime: Sendable {
     public let id: String
     public let url: URL
+    /// Wine for ARM64 needs no Rosetta. It takes our additions as a driver, see `ArmDriver`, and not as inserted libraries.
+    var isARM: Bool { id.hasSuffix("-arm64") }
+    var kind: Wine { isARM ? .native : .rosetta }
 
     var wineRoot: URL { url.appending(path: "wine") }
     var wine: URL { wineRoot.appending(path: "bin/wine") }
@@ -78,10 +96,12 @@ public struct RuntimeManager: Sendable {
         try manager.createDirectory(at: paths.downloads, withIntermediateDirectories: true)
         try manager.createDirectory(at: paths.runtimes, withIntermediateDirectories: true)
 
+        guard let graphics = manifest.graphics else { return try await installWhole(progress: progress) }
+
         // Wine is about five times larger than the graphics layer, so it counts for that share of the bar.
         let meter = ProgressMeter(weights: [0.84, 0.16]) { progress(.downloading($0)) }
         async let wineArchive = fetch(manifest.wine) { meter.update(0, $0) }
-        async let graphicsArchive = fetch(manifest.graphics) { meter.update(1, $0) }
+        async let graphicsArchive = fetch(graphics) { meter.update(1, $0) }
         let archives = try await (wine: wineArchive, graphics: graphicsArchive)
 
         progress(.installing)
@@ -98,22 +118,18 @@ public struct RuntimeManager: Sendable {
             throw IronveilError.damagedArchive(file: manifest.wine.file)
         }
         guard let installer = find("install.sh", inFolderNamed: nil, below: unpacked.graphics) else {
-            throw IronveilError.damagedArchive(file: manifest.graphics.file)
+            throw IronveilError.damagedArchive(file: graphics.file)
         }
         let result = staging.appending(path: "runtime", directoryHint: .isDirectory)
         try manager.createDirectory(at: result, withIntermediateDirectories: true)
         let wineRoot = result.appending(path: "wine", directoryHint: .isDirectory)
-        let graphics = result.appending(path: "graphics", directoryHint: .isDirectory)
+        let graphicsRoot = result.appending(path: "graphics", directoryHint: .isDirectory)
         try manager.moveItem(at: wineBinary.deletingLastPathComponent().deletingLastPathComponent(), to: wineRoot)
-        try manager.moveItem(at: installer.deletingLastPathComponent(), to: graphics)
-        try await Tool.check(graphics.appending(path: "install.sh"), [wineRoot.path])
-        try saveSpace(graphics: graphics, libraries: wineRoot.appending(path: "lib/wine"))
+        try manager.moveItem(at: installer.deletingLastPathComponent(), to: graphicsRoot)
+        try await Tool.check(graphicsRoot.appending(path: "install.sh"), [wineRoot.path])
+        try saveSpace(graphics: graphicsRoot, libraries: wineRoot.appending(path: "lib/wine"))
 
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        try encoder.encode(manifest).write(to: result.appending(path: "manifest.json"))
-        try manager.moveItem(at: result, to: paths.runtimes.appending(path: manifest.id, directoryHint: .isDirectory))
-        guard let installed else { throw IronveilError.damagedArchive(file: manifest.wine.file) }
+        let installed = try finish(result)
 
         // The archives are not needed again.
         try? manager.removeItem(at: archives.wine)
@@ -122,6 +138,32 @@ public struct RuntimeManager: Sendable {
     }
 
     // MARK: Steps
+
+    /// Wine for ARM64 is signed as a whole, so its folder is used as it comes.
+    private func installWhole(progress: @escaping @Sendable (Progress) -> Void) async throws -> Runtime {
+        let archive = try await fetch(manifest.wine) { progress(.downloading($0)) }
+        progress(.installing)
+        let manager = FileManager.default
+        let staging = paths.runtimes.appending(path: ".staging-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? manager.removeItem(at: staging) }
+        _ = try await unpack(archive, into: staging)
+        guard manager.fileExists(atPath: staging.appending(path: "wine/wine.app").path) else {
+            throw IronveilError.damagedArchive(file: manifest.wine.file)
+        }
+        let installed = try finish(staging)
+        try? manager.removeItem(at: archive)
+        return installed
+    }
+
+    /// Writes the manifest last, and moves everything into place whole.
+    private func finish(_ folder: URL) throws -> Runtime {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        try encoder.encode(manifest).write(to: folder.appending(path: "manifest.json"))
+        try FileManager.default.moveItem(at: folder, to: paths.runtimes.appending(path: manifest.id, directoryHint: .isDirectory))
+        guard let installed else { throw IronveilError.damagedArchive(file: manifest.wine.file) }
+        return installed
+    }
 
     private func fetch(
         _ part: RuntimeManifest.Part, progress: @escaping @Sendable (Double) -> Void

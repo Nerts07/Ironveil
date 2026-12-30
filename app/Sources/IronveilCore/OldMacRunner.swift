@@ -30,7 +30,8 @@ public struct OldMacRuntime: Sendable {
     }
 
     var version: String { part.version }
-    private var url: URL { paths.runtimes.appending(path: "32silicon-\(part.version)", directoryHint: .isDirectory) }
+    public var folderName: String { "32silicon-\(part.version)" }
+    private var url: URL { paths.runtimes.appending(path: folderName, directoryHint: .isDirectory) }
     private var programs: URL { url.appending(path: "32Silicon.app/Contents/Resources/Runtime", directoryHint: .isDirectory) }
 
     /// The folder with the program and its libraries, or nil when it still has to be downloaded.
@@ -77,31 +78,50 @@ public struct OldMacRunner: Runner {
     private let paths: AppPaths
     private let runtime: OldMacRuntime
     private let progress: @Sendable (Double) -> Void
+    private let configure: @Sendable (String) -> Void
 
-    /// `progress` reports the download of 32Silicon from 0 to 1.
-    public init(paths: AppPaths, runtime: OldMacRuntime, progress: @escaping @Sendable (Double) -> Void = { _ in }) {
+    /// `progress` reports the download of 32Silicon from 0 to 1. `configure` gets the name of the game's program before a
+    /// start. It writes into the player's own Library, so tests replace it.
+    public init(
+        paths: AppPaths, runtime: OldMacRuntime, progress: @escaping @Sendable (Double) -> Void = { _ in },
+        configure: @escaping @Sendable (String) -> Void = OldMacRunner.turnOffAccentMenu
+    ) {
         self.paths = paths
         self.runtime = runtime
         self.progress = progress
+        self.configure = configure
     }
 
     public func run(_ game: Game, extraEnvironment: [String: String] = [:]) async throws -> Outcome {
         guard FileManager.default.fileExists(atPath: game.executable.path) else {
             throw IronveilError.fileMissing(path: game.executable.path)
         }
+        let script = game.startsThroughScript ? try StartScript(game.executable) : nil
         let programs = try await runtime.install(progress: progress)
         try Task.checkCancellation()  // the player may have changed their mind during the download
         let folder = paths.folder(for: game.id)
         let player = try preparePlayer(for: game, from: programs)
         try prepareHome(for: game)
+        configure(player.lastPathComponent)
         try FileManager.default.createDirectory(at: folder.logs, withIntermediateDirectories: true)
         FileManager.default.createFile(atPath: folder.macLog.path, contents: nil)
         let log = try FileHandle(forWritingTo: folder.macLog)
         defer { try? log.close() }
 
-        let environment = environment(for: game).merging(extraEnvironment) { _, extra in extra }
+        var environment = environment(for: game)
+        LessLag.add(to: &environment, for: game, in: paths)
+        environment.merge(PerformanceDisplay.environment(for: game, in: paths)) { own, _ in own }
+        environment.merge(extraEnvironment) { _, extra in extra }
+        var program = player, arguments = [game.executable.path] + game.settings.arguments
+        if let script {
+            environment[StartScript.playerVariable] = player.path
+            environment[StartScript.librariesVariable] = environment.removeValue(forKey: "DYLD_INSERT_LIBRARIES")
+            // After its text, the shell expects the name of the script. The script finds the game's folder with it.
+            program = URL(filePath: "/bin/bash")
+            arguments = ["-c", script.text] + arguments
+        }
         let status = try await Tool.run(
-            player, [game.executable.path] + game.settings.arguments, environment: environment,
+            program, arguments, environment: environment,
             currentDirectory: game.executable.deletingLastPathComponent(), output: log)
         await GameProcesses.waitUntilGone(below: folder.player)
         return Outcome(status: status, newPrograms: [])
@@ -109,6 +129,14 @@ public struct OldMacRunner: Runner {
 
     public func stop(_ game: Game) async throws {
         await GameProcesses.end(below: paths.folder(for: game.id).player)
+    }
+
+    /// macOS offers letters with accents while a letter key is held. In a game, that key means to walk. Many games turn the
+    /// menu off themselves, but 32Silicon keeps their request to itself. macOS reads it under the name of the program, so
+    /// this changes nothing for other apps.
+    public static func turnOffAccentMenu(for program: String) {
+        CFPreferencesSetAppValue("ApplePressAndHoldEnabled" as CFString, kCFBooleanFalse, program as CFString)
+        CFPreferencesAppSynchronize(program as CFString)
     }
 
     /// Settings that macOS keeps outside the game's own home folder, because it asks no program where its home is.
@@ -140,7 +168,9 @@ public struct OldMacRunner: Runner {
 
     /// Activity Monitor shows this name. It comes from the file, because the player may rename the game in Ironveil.
     static func playerName(for game: Game) -> String {
-        let file = ShortcutBuilder.fileName(for: game.executable.deletingPathExtension().lastPathComponent)
+        // Every start script of an engine has the same name, so there the game's folder tells more.
+        let source = game.startsThroughScript ? game.executable.deletingLastPathComponent() : game.executable.deletingPathExtension()
+        let file = ShortcutBuilder.fileName(for: source.lastPathComponent)
         return "\(file.prefix(40)) (\(game.id.uuidString.prefix(8)))"
     }
 
@@ -162,6 +192,12 @@ public struct OldMacRunner: Runner {
     func environment(for game: Game) -> [String: String] {
         var environment = CleanEnvironment.base()
         environment["HOME"] = paths.folder(for: game.id).home.path
+        if game.startsThroughScript, let entry = SteamLibrary.entry(for: game.executable) {
+            // Steam sets these when it starts a game. The game tells Steam with them which one it is, and Steam then
+            // checks that the player owns it.
+            environment["SteamAppId"] = entry.id
+            environment["SteamGameId"] = entry.id
+        }
         return environment
     }
 }
@@ -219,10 +255,39 @@ public enum SteamLibrary {
         app.standardizedFileURL.path.contains("/steamapps/common/")
     }
 
-    /// The apps for 32-bit Macs in all of Steam's library folders, also on other disks.
-    public static func oldMacGames() -> [URL] { oldMacGames(root: standardRoot) }
+    /// What Steam has noted about a game that it installed.
+    struct Entry: Equatable {
+        let id: String
+        let name: String
+    }
 
-    static func oldMacGames(root: URL) -> [URL] {
+    /// Steam's entry for a file of a game. Several games can share a folder: Half-Life's also holds Blue Shift and
+    /// Counter-Strike. Then it is the one that the folder is named after, because its script starts that one.
+    static func entry(for file: URL) -> Entry? {
+        let parts = file.standardizedFileURL.pathComponents
+        guard let common = parts.indices.dropFirst().first(where: { parts[$0] == "common" && parts[$0 - 1] == "steamapps" }),
+              common + 2 < parts.count else { return nil }
+        let folder = parts[common + 1].lowercased()
+        let entries = children(of: URL(filePath: NSString.path(withComponents: Array(parts[..<common])))).compactMap { note -> Entry? in
+            guard note.pathExtension == "acf", let text = try? String(contentsOf: note, encoding: .utf8),
+                  let id = text.firstMatch(of: /"appid"\s+"(\d+)"/), let name = text.firstMatch(of: /"name"\s+"([^"]+)"/),
+                  let place = text.firstMatch(of: /"installdir"\s+"([^"]+)"/), place.1.lowercased() == folder
+            else { return nil }
+            return Entry(id: String(id.1), name: String(name.1))
+        }
+        return entries.first { $0.name.lowercased() == folder } ?? (entries.count == 1 ? entries[0] : nil)
+    }
+
+    /// The small picture that Steam shows in its list. Its name is a checksum, and the larger ones have real names.
+    static func icon(of entry: Entry, root: URL = standardRoot) -> Data? {
+        children(of: root.appending(path: "appcache/librarycache/\(entry.id)"))
+            .first { $0.lastPathComponent.wholeMatch(of: /[0-9a-f]{40}\.jpg/) != nil }.flatMap { try? Data(contentsOf: $0) }
+    }
+
+    /// The games for 32-bit Macs in all of Steam's library folders, also on other disks.
+    public static func oldMacGames() -> [Game] { oldMacGames(root: standardRoot) }
+
+    static func oldMacGames(root: URL) -> [Game] {
         let list = (try? String(contentsOf: root.appending(path: "steamapps/libraryfolders.vdf"), encoding: .utf8)) ?? ""
         let folders = list.matches(of: /"path"\s+"((?:[^"\\]|\\.)*)"/).map {
             String($0.1).replacing("\\\\", with: "\\")
@@ -231,15 +296,13 @@ public enum SteamLibrary {
         let games = roots.flatMap { path in
             children(of: URL(filePath: path).appending(path: "steamapps/common"))
         }
-        // The app lies in the game's folder, or one folder deeper.
-        let apps = games.flatMap { game in
+        // An app lies in the game's folder, or one folder deeper. A start script lies beside the program that it starts.
+        let files = games.flatMap { game in
             let inside = children(of: game)
-            return inside + inside.filter { $0.pathExtension != "app" }.flatMap(children)
+            return inside.filter { ["app", "sh"].contains($0.pathExtension) }
+                + inside.filter { $0.pathExtension != "app" }.flatMap(children).filter { $0.pathExtension == "app" }
         }
-        return apps.filter { app in
-            guard app.pathExtension == "app", let info = try? MachOInspector.inspect(app) else { return false }
-            return (try? MachOInspector.checkSupported(info, name: "")) != nil
-        }.sorted { $0.path < $1.path }
+        return files.compactMap { try? Game.open($0).game }.sorted { $0.executable.path < $1.executable.path }
     }
 
     private static func children(of folder: URL) -> [URL] {

@@ -26,7 +26,7 @@ TBD
 }
 
 frameworks=System/Library/Frameworks
-stub usr/lib/libSystem.tbd /usr/lib/libSystem.B.dylib dyld_stub_binder _printf _fflush _exit _atof _gettimeofday \
+stub usr/lib/libSystem.tbd /usr/lib/libSystem.B.dylib dyld_stub_binder _printf _fflush _exit _atof _gettimeofday _getenv \
   _malloc _free ___stdoutp
 stub "$frameworks/OpenGL.framework/OpenGL.tbd" "/$frameworks/OpenGL.framework/Versions/A/OpenGL" _glClear _glClearColor \
   _glColor3ub _glBegin _glEnd _glVertex2f _glReadPixels _glGetString _glViewport _glPixelStorei

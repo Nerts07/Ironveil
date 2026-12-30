@@ -59,10 +59,12 @@ import Testing
         #expect(try FileManager.default.contentsOfDirectory(atPath: manager.paths.downloads.path).isEmpty)
     }
 
-    @Test func theRealManifestIsValid() throws {
-        let file = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../runtime/manifest.json")
+    @Test(arguments: [("manifest", 2), ("manifest-arm64", 1)]) func theRealManifestIsValid(name: String, count: Int) throws {
+        let file = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../runtime/\(name).json")
         let manifest = try RuntimeManifest.load(from: file.standardizedFileURL)
-        for part in [manifest.wine, manifest.graphics] {
+        let parts = [manifest.wine, manifest.graphics].compactMap { $0 }
+        #expect(parts.count == count)  // Wine for ARM64 brings its graphics along
+        for part in parts {
             #expect(part.sha256.count == 64 && part.url.scheme == "https" && part.url.lastPathComponent == part.file)
         }
     }

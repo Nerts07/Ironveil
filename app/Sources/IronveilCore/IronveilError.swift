@@ -18,44 +18,31 @@ public enum IronveilError: LocalizedError, Equatable {
     case modernMacApp(name: String)
     case powerPCApp(name: String)
     case scriptApp(name: String)
+    case unknownScript(name: String)
     case steamDidNotStart
+    case backupIncomplete
 
     public var errorDescription: String? {
         switch self {
-        case .manifestMissing:
-            "Ironveil is missing its runtime list. Reinstall the app."
-        case .runtimeMissing:
-            "Ironveil needs to download its game files before it can run anything."
-        case .downloadFailed(let file, let reason):
-            "Could not download \(file): \(reason)"
-        case .hashMismatch(let file):
-            "\(file) is not the file Ironveil expected, so it was deleted and not installed. Try the download again."
-        case .damagedArchive(let file):
-            "\(file) could not be unpacked. Try the download again."
-        case .toolFailed(let name, let status):
-            "\(name) stopped with error \(status)."
-        case .fileMissing(let path):
-            "\(path) is not there any more. If you moved the game, open its .exe again."
-        case .notWindowsProgram(let name):
-            "\(name) is not a Windows program that Ironveil can open. It may be a very old 16-bit or DOS program."
-        case .damagedProgram(let name):
-            "\(name) is damaged or incomplete. Try copying or downloading it again."
-        case .armProgram(let name):
-            "\(name) was made for Windows on ARM. Look for the normal 64-bit (x64) version."
-        case .dx12Needs64Bit(let name):
-            "\(name) is a 32-bit DirectX 12 program, which is not supported. Look for a 64-bit version."
-        case .prefixFailed:
-            "Could not prepare a Windows drive for this game."
-        case .notMacGame(let name):
-            "\(name) is not a Mac app that Ironveil can open."
-        case .modernMacApp(let name):
-            "\(name) does not need Ironveil. macOS can run it, so open it in Finder."
-        case .powerPCApp(let name):
-            "\(name) was made for PowerPC Macs, which Apple sold until 2006. Ironveil cannot run these. Look for a later version."
-        case .scriptApp(let name):
-            "\(name) starts through a script. Ironveil cannot open such old Mac games yet."
-        case .steamDidNotStart:
-            "Steam did not finish its setup. Check the internet connection and start it again. It goes on where it stopped."
+        case .manifestMissing: "Ironveil is damaged. Please install it again."
+        case .runtimeMissing: "Finish the one-time download first."
+        case .downloadFailed(_, let reason): "The download failed. \(reason)"
+        case .hashMismatch: "The download arrived damaged, so it was deleted. Please try again."
+        case .damagedArchive: "The download could not be opened. Please try again."
+        case .toolFailed(let name, let status): "Something inside went wrong (\(name), \(status)). Please try again."
+        case .fileMissing(let path): "This file is gone:\n\(path)\nIf you moved the game, add it again."
+        case .notWindowsProgram(let name): "\(name) is not a Windows game that Ironveil can play."
+        case .damagedProgram(let name): "\(name) is damaged. Copy or download it again."
+        case .armProgram(let name): "\(name) is made for ARM PCs. Get the normal 64-bit version."
+        case .dx12Needs64Bit(let name): "\(name) is a 32-bit DirectX 12 game. Get the 64-bit version."
+        case .prefixFailed: "The game's Windows drive could not be made. Please try again."
+        case .notMacGame(let name): "\(name) is not a Mac game that Ironveil can play."
+        case .modernMacApp(let name): "\(name) runs on your Mac without Ironveil. Just open it."
+        case .powerPCApp(let name): "\(name) is made for Macs from before 2006. Look for a newer version."
+        case .scriptApp(let name): "Ironveil cannot play \(name) yet. It starts in an unusual way."
+        case .unknownScript(let name): "Ironveil does not know \(name). It can open Valve's, such as hl.sh."
+        case .steamDidNotStart: "Steam did not finish. Check your internet and open it again. It continues where it stopped."
+        case .backupIncomplete: "This backup is incomplete, so nothing was changed. Try another one."
         }
     }
 }

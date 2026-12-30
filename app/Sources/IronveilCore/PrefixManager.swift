@@ -20,16 +20,19 @@ public actor PrefixManager {
             let partial = folder.url.appending(path: ".prefix-\(UUID().uuidString)", directoryHint: .isDirectory)
             do {
                 try manager.copyItem(at: template, to: partial)
+                try WindowsDrive.mark(folder, as: runtime.kind)
                 try manager.moveItem(at: partial, to: folder.prefix)
             } catch {
                 try? manager.removeItem(at: partial)
                 throw error
             }
         }
+        try WindowsDrive.use(runtime.kind, in: folder, template: template)
         try WindowsFonts.add(to: folder.prefix, fromTemplate: template)
         try WindowsFonts.correctEntries(in: folder.prefix)
         try RetinaMode.set(game.settings.sharpPicture, in: folder.prefix)
-        for url in [folder.shaderCache, folder.logs, folder.driveC.appending(path: "ironveil/logs")] {
+        if runtime.isARM { try ArmDriver.prepare(folder.prefix) }
+        for url in [folder.shaderCache, folder.shaderCache.appending(path: "arm64"), folder.logs, folder.driveC.appending(path: "ironveil/logs")] {
             try manager.createDirectory(at: url, withIntermediateDirectories: true)
         }
         // Steam needs nothing from the Mac's disk. Its games are on its own Windows drive.
@@ -93,7 +96,7 @@ public actor PrefixManager {
         try closeOff(staging)
         try WindowsFonts.add(to: staging)
         try WindowsFonts.correctEntries(in: staging)
-        for (folder, libraries) in [("system32", "x86_64-windows"), ("syswow64", "i386-windows")] {
+        for (folder, libraries) in [("system32", runtime.isARM ? "aarch64-windows" : "x86_64-windows"), ("syswow64", "i386-windows")] {
             try FileCloning.shareIdenticalFiles(
                 below: windows.appending(path: folder), with: runtime.libraries.appending(path: libraries))
         }
@@ -131,6 +134,14 @@ struct GraphicsConfig {
         }
         if settings.fasterLights { lines.append("d3d12.emulateDepthBounds = False") }
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// Every setting with its value, also those that are as usual. A game uses them to differ from what stands before.
+    var allLines: [String] {
+        [
+            "d3d11.preferredMaxFrameRate = \(settings.frameCap ?? 0)", "d3d12.preferredMaxFrameRate = \(settings.frameCap ?? 0)",
+            "d3d12.emulateDepthBounds = \(settings.fasterLights ? "False" : "True")",
+        ]
     }
 }
 

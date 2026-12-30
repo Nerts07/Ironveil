@@ -12,9 +12,12 @@ struct IronveilApp: App {
             .commands {
                 CommandGroup(replacing: .appSettings) {}
                 CommandGroup(replacing: .newItem) {
-                    Button("Open Game…") { delegate.chooseProgram() }.keyboardShortcut("o")
-                    Button("Steam for Windows…") { delegate.openSteam() }
-                    Button("Old Mac Games in Steam…") { delegate.showSteamGames() }
+                    Button("Add Game…") { delegate.chooseProgram() }.keyboardShortcut("o")
+                    Button("Open Steam") { delegate.openSteam() }
+                    Button("Find 32-bit Mac Games") { delegate.findClassicGames() }
+                    Divider()
+                    Button("Controller…") { delegate.showController() }
+                    Button("Storage…") { delegate.showStorage() }
                 }
             }
     }
@@ -49,12 +52,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         model.onIdle = { [weak self] in self?.gamesEnded() }
+        model.onProblem = { [weak self] in self?.showWindow() }
         if startedByShortcut && window == nil {
             NSApp.setActivationPolicy(.accessory)  // the game has its own Dock icon
         } else {
             showWindow()
         }
     }
+
+    /// The player may come back from Steam, where they installed or removed a game.
+    func applicationDidBecomeActive(_ notification: Notification) { model.refreshSteamGames() }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         showWindow()
@@ -68,11 +75,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !model.running.isEmpty else { return .terminateNow }
         let alert = NSAlert()
-        alert.messageText = "A game is still running"
-        alert.informativeText = "Quitting Ironveil closes it. Anything you have not saved in the game is lost."
+        alert.messageText = "Quit and close your game?"
+        alert.informativeText = "Anything you have not saved is lost."
         alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Quit Game and Ironveil").hasDestructiveAction = true
+        alert.addButton(withTitle: "Quit").hasDestructiveAction = true
         guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+        model.onIdle = {}  // this already quits
         Task {
             await model.stopAll()
             sender.reply(toApplicationShouldTerminate: true)
@@ -90,18 +98,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         startedByShortcut = false
         NSApp.setActivationPolicy(.regular)
         if window == nil {
+            let size = NSSize(width: 1120, height: 720)
             let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 760, height: 520),
+                contentRect: NSRect(origin: .zero, size: size),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                 backing: .buffered, defer: false)
             window.title = "Ironveil"
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+            // An empty toolbar moves the window's buttons down to the height of ours.
+            window.toolbar = NSToolbar()
+            window.toolbarStyle = .unified
+            window.isMovableByWindowBackground = true
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.backgroundColor = NSColor(Color.night)
             window.isReleasedWhenClosed = false
             window.contentViewController = NSHostingController(
                 rootView: LibraryView(chooseProgram: { [weak self] in self?.chooseProgram() }).environment(model))
-            window.setContentSize(NSSize(width: 760, height: 520))
-            window.contentMinSize = NSSize(width: 520, height: 380)
+            window.setContentSize(size)
+            window.contentMinSize = NSSize(width: 860, height: 600)
             window.center()
-            window.setFrameAutosaveName("library")
+            window.setFrameAutosaveName("stage")
             self.window = window
         }
         window?.makeKeyAndOrderFront(nil)
@@ -113,16 +130,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.openSteam()
     }
 
-    func showSteamGames() {
+    func findClassicGames() {
         showWindow()
-        model.steamGames = AppModel.SteamGames(apps: SteamLibrary.oldMacGames())
+        model.findClassicGames()
+    }
+
+    func showController() {
+        showWindow()
+        model.showsController = true
+    }
+
+    func showStorage() {
+        showWindow()
+        model.showsDiskSpace = true
     }
 
     func chooseProgram() {
         showWindow()
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.exe, .applicationBundle]
-        panel.message = "Choose a Windows game, its setup program, or an old 32-bit Mac game."
+        panel.allowedContentTypes = [.exe, .applicationBundle, .shellScript]
+        panel.message = "Choose a game or its installer."
         guard let window else { return }
         panel.beginSheetModal(for: window) { [model] response in
             if response == .OK, let url = panel.url { model.open(url) }

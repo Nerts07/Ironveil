@@ -16,6 +16,10 @@ export IRONVEIL_APP_NAME_LIBRARY="$work/app_name.dylib"
 scripts/build-app-name.sh "$IRONVEIL_APP_NAME_LIBRARY"
 export IRONVEIL_LESS_LAG_LIBRARY="$work/less_lag.dylib"
 scripts/build-less-lag.sh "$IRONVEIL_LESS_LAG_LIBRARY"
+export IRONVEIL_KEEP_MODE_LIBRARY="$work/keep_mode.dylib"
+scripts/build-keep-mode.sh "$IRONVEIL_KEEP_MODE_LIBRARY"
+export IRONVEIL_BUNDLE_GL_LIBRARY="$work/bundle_gl.dylib"
+scripts/build-bundle-gl.sh "$IRONVEIL_BUNDLE_GL_LIBRARY"
 swift build --package-path app --product ironveil-cli >"$work/build.log" 2>&1 || { cat "$work/build.log"; exit 1; }
 wait "$tests_job"
 cli="$(swift build --package-path app --show-bin-path)/ironveil-cli"
@@ -46,6 +50,7 @@ check() { # <name> <exit status> <dll> <processor>
   if grep -q '^NEW PROGRAM' "$log"; then echo "  Wine's own programs were taken for installed ones"; bad=1; fi
   if grep -qiE 'failed assertion|validation error' "$log"; then echo "  Metal validation reported an error"; bad=1; fi
   grep -q 'less lag: ready' "$log" || { echo "  the library against input lag did not find its places in Wine and Mullion"; bad=1; }
+  if [ "$4" = i386 ] && ! grep -q 'keep mode: ready' "$log"; then echo "  the library against the fault in Rosetta did not find its place in Wine"; bad=1; fi
   # The game may see its own drive and its own folder, and nothing else on the Mac.
   links=$(find "$work/home-$1/games"/*/prefix -type l | sed 's|.*/||' | sort | tr '\n' ' ')
   [ "$links" = "c: g: " ] || { echo "  unexpected links out of the prefix: $links"; bad=1; }
@@ -62,6 +67,8 @@ run d3d11_triangle_32 "${triangle[@]}" & third=$!
 run sample_setup & setup=$!
 run font_list & fonts=$!
 run font_list_32 & fonts_32=$!
+run free_code_32 & free_code=$!
+run opengl_calls_32 & calls=$!
 # A program in a folder like Steam's gets the name of that folder.
 steam_game="$work/steamapps/common/Game 冒険 2"
 mkdir -p "$steam_game" "$work/home-steam_name"
@@ -89,7 +96,7 @@ else
   echo "FAIL sample_setup, see $work/sample_setup.log"
   failed=1
 fi
-for name in font_list:$fonts font_list_32:$fonts_32; do
+for name in font_list:$fonts font_list_32:$fonts_32 free_code_32:$free_code opengl_calls_32:$calls; do
   if wait "${name#*:}" && grep -q '^PASS' "$work/${name%:*}.log"; then echo "PASS ${name%:*}: $(sed -n 's/^PASS //p' "$work/${name%:*}.log")"
   else echo "FAIL ${name%:*}, see $work/${name%:*}.log"; failed=1; fi
 done
@@ -98,6 +105,7 @@ missing=
 for name in "DX11 Triangle" "DX12 Triangle" "DX11 Triangle 32-bit" "Game 冒険 2"; do
   grep -qxF "$name" "$work/names.log" || missing="$missing \"$name\""
 done
+grep -q 'bundle gl: ready' "$work/opengl_calls_32.log" || { echo "FAIL the library for old OpenGL games did not find its places in Wine"; failed=1; }
 if [ -z "$missing" ]; then echo "PASS names: macOS shows each program under its own name"
 else echo "FAIL names: macOS never showed$missing, see $work/names.log"; failed=1; fi
 if pgrep -f "$runtime/wine/bin/wineserver" >/dev/null; then

@@ -1,7 +1,7 @@
 """Starts Windows test programs many times and counts crashes, hangs and wrong pictures.
 
-32-bit programs can fail at random on Apple silicon, because Rosetta may run 64-bit code of Wine as 32-bit code.
-One start therefore proves nothing. See docs/DECISIONS.md, 46.
+32-bit programs could fail at random on Apple silicon, because Rosetta may run 64-bit code of Wine as 32-bit code.
+One start therefore proves nothing. Ends with 1 when more than one start in 40 fails. See docs/DECISIONS.md, 46 and 61.
 
 usage: many_starts.py <wine folder> <work folder> <programs folder> <starts> <together> <name>=<program>[,VARIABLE=value]...
 Every name needs a prefix in <work folder>/<name>/prefix, whose G: is the programs folder.
@@ -22,6 +22,9 @@ def base_environment(prefix, extra):
     environment = {key: os.environ[key] for key in ("HOME", "USER", "LOGNAME", "TMPDIR") if key in os.environ}
     environment |= {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8", "WINEPREFIX": str(prefix),
                     "WINEDEBUG": "-all", "MVK_CONFIG_LOG_LEVEL": "1", "ROSETTA_ADVERTISE_AVX": "1"}
+    # The library that Ironveil gives every Windows game, see tools/keep_mode.cpp.
+    if library := os.environ.get("KEEP_MODE_LIBRARY"):
+        environment["DYLD_INSERT_LIBRARIES"] = library
     return environment | extra
 
 
@@ -80,6 +83,7 @@ def main():
         name, _, rest = word.partition("=")
         program, *extra = rest.split(",")
         jobs.append((name, program, dict(item.split("=", 1) for item in extra)))
+    failed = False
     with concurrent.futures.ThreadPoolExecutor(together) as pool:
         waiting = [pool.submit(series, wine, work, programs, starts, *job) for job in jobs]
         for job in waiting:
@@ -88,6 +92,8 @@ def main():
                   f"{counts['hang']} hung, {counts['wrong']} wrong", flush=True)
             for detail in details:
                 print(f"    {detail}")
+            failed |= len(details) > starts / 40
+    return failed
 
 
-main()
+sys.exit(main())

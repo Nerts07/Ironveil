@@ -9,7 +9,7 @@
 	<key>CFBundleExecutable</key>
 	<string>Ironveil</string>
 	<key>CFBundleIconFile</key>
-	<string>Icon</string>
+	<string>Helmet</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -22,11 +22,15 @@
 	<string>public.app-category.games</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Games use it for voice chat. They also run without it.</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
 			<key>CFBundleTypeName</key>
 			<string>Windows program</string>
+			<key>CFBundleTypeIconFile</key>
+			<string>Exe</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
 			<key>LSHandlerRank</key>

@@ -17,6 +17,13 @@ final class AppModel {
         let title: String
         let message: String
         var log: URL?
+        /// What may help, as a button.
+        var fix: Fix?
+    }
+
+    struct Fix {
+        let title: String
+        let action: @MainActor () -> Void
     }
 
     /// A game the player opened for the first time and has not yet agreed to run.
@@ -34,14 +41,14 @@ final class AppModel {
     }
 
     /// The old Mac games that Steam has installed, while their list is open.
-    struct SteamGames: Identifiable {
+    struct OldMacGames: Identifiable {
         let id = UUID()
-        let apps: [URL]
+        let games: [Game]
     }
 
     private(set) var games: [Game] = []
     private(set) var running: Set<UUID> = []
-    /// The download for Windows games.
+    /// The download for Windows games, with the Wine that new games get.
     private(set) var setup = Setup.needed
     /// What a game waits for before it starts. The share goes from 0 to 1, and is nil when nobody knows it.
     struct Wait {
@@ -53,22 +60,51 @@ final class AppModel {
     var problem: Problem?
     var request: Request?
     var choice: Choice?
-    var steamGames: SteamGames?
+    var steamGames: OldMacGames?
+    /// The games that Steam has installed. They stand in the library beside Steam.
+    private(set) var steamLibrary: [SteamGame] = []
+    /// The pictures of each item, by its id.
+    private(set) var art: [String: Art] = [:]
+    @ObservationIgnored private var artSources: [String: String] = [:]
+    /// Which background belongs to each item without artwork, by its id.
+    private(set) var looks: [String: Scenery.Look] = UserDefaults.standard.data(forKey: "looks")
+        .flatMap { try? JSONDecoder().decode([String: Scenery.Look].self, from: $0) } ?? [:] {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(looks), forKey: "looks") }
+    }
+    /// The small pictures for the shelf.
+    private(set) var boxes: [String: CGImage] = [:]
+    /// The id of the item that fills the window.
+    var selection = UserDefaults.standard.string(forKey: "selection") {
+        didSet { UserDefaults.standard.set(selection, forKey: "selection") }
+    }
+    /// Steam's numbers of the games that run, and of those that the player has just started.
+    private(set) var runningInSteam: Set<String> = []
+    private(set) var startingInSteam: Set<String> = []
+    /// A game in Steam that wants another Wine than the one that Steam runs with.
+    var needsRestart: SteamGame?
+    /// Whether the window about disk space is open, and whether it removes something right now.
+    var showsDiskSpace = false
+    var showsController = Pads.sample != nil
+    private(set) var isCleaning = false
     /// The question before Steam for Windows is added.
     var asksForSteam = false
 
     /// Called when the last game has ended.
     @ObservationIgnored var onIdle: () -> Void = {}
+    /// Called when a game in Steam has ended by itself, while Steam still runs.
+    @ObservationIgnored var onProblem: () -> Void = {}
 
     @ObservationIgnored let paths: AppPaths
     @ObservationIgnored private let store: LibraryStore
     @ObservationIgnored private let prefixes: PrefixManager
     @ObservationIgnored private let shortcuts: ShortcutBuilder
-    @ObservationIgnored private var manager: RuntimeManager?
+    @ObservationIgnored private var managers: [Wine: RuntimeManager] = [:]
+    /// Those that started the games which run now. A game may get another Wine in its settings meanwhile.
+    @ObservationIgnored private var runners: [UUID: any Runner] = [:]
     @ObservationIgnored private var oldMac: OldMacRuntime?
+    @ObservationIgnored private var otherWine: Task<Void, Error>?
     @ObservationIgnored private var stopped: Set<UUID> = []
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored private var icons: [UUID: NSImage] = [:]
 
     init(paths: AppPaths = .standard(), shortcuts: ShortcutBuilder = ShortcutBuilder()) {
         self.paths = paths
@@ -77,22 +113,26 @@ final class AppModel {
         prefixes = PrefixManager(paths: paths)
         do {
             games = try store.load()
-            let manager = RuntimeManager(paths: paths, manifest: try .bundled())
-            self.manager = manager
+            refreshSteamGames()
+            loadArt()
+            for wine in Wine.allCases { managers[wine] = RuntimeManager(paths: paths, manifest: try .bundled(for: wine)) }
             oldMac = OldMacRuntime(paths: paths, part: try OldMacRuntime.bundledPart())
-            if let runtime = manager.installed {
+            if let runtime = managers[usualWine]?.installed {
                 // Everything is downloaded, but an earlier setup may have been interrupted before its last step.
                 if prefixes.hasTemplate(for: runtime) { setup = .ready } else { installRuntime() }
             }
         } catch {
-            report("Ironveil could not start properly", error)
+            report("Something is wrong with Ironveil", error)
         }
     }
 
     // MARK: Setup
 
+    /// The Wine for new games.
+    let usualWine = Wine.native.usable
+
     func installRuntime() {
-        guard setup == .needed, let manager else { return }
+        guard setup == .needed, let manager = managers[usualWine] else { return }
         setup = manager.installed == nil ? .downloading(0) : .installing
         Task {
             do {
@@ -104,7 +144,7 @@ final class AppModel {
                 setup = .ready
             } catch {
                 setup = .needed
-                report("Setup did not finish", error)
+                report("That did not work", error)
             }
         }
     }
@@ -121,9 +161,9 @@ final class AppModel {
     // MARK: Opening and playing
 
     /// Whether Ironveil opens this kind of file.
-    static func canOpen(_ url: URL) -> Bool { ["exe", "app"].contains(url.pathExtension.lowercased()) }
+    static func canOpen(_ url: URL) -> Bool { ["exe", "app", "sh"].contains(url.pathExtension.lowercased()) }
 
-    /// Opens an .exe or an old Mac app from Finder, the Open panel or a drop.
+    /// Opens an .exe, an old Mac app or its start script from Finder, the Open panel or a drop.
     func open(_ url: URL) {
         // Compared as text, because a Mac app is a folder, whose URL may end with a slash.
         if let known = games.first(where: { $0.executable.path == url.standardizedFileURL.path }) { return play(known) }
@@ -131,11 +171,88 @@ final class AppModel {
             let (game, icon) = try Game.open(url)
             request = Request(game: game, icon: icon)
         } catch {
-            report("\(url.lastPathComponent) cannot be opened", error)
+            report("This won't open", error)
         }
     }
 
     var steam: Game? { games.first { $0.kind == .steam } }
+
+    // MARK: The library as the player sees it
+
+    /// Everything that can be played, what was played last first. Steam itself comes at the end.
+    var items: [LibraryItem] {
+        let own = games.filter { $0.kind != .steam }.map(LibraryItem.game), inSteam = steamLibrary.map(LibraryItem.steam)
+        return (own + inSteam).sorted { $0.lastPlayed ?? .distantPast > $1.lastPlayed ?? .distantPast } + (steam.map { [.game($0)] } ?? [])
+    }
+
+    var selected: LibraryItem? { items.first { $0.id == selection } ?? items.first }
+
+    func select(next step: Int) {
+        let items = items
+        guard let now = items.firstIndex(where: { $0.id == selected?.id }), items.indices.contains(now + step) else { return }
+        selection = items[now + step].id
+    }
+
+    enum PlayState: Equatable {
+        case ready
+        /// The one-time download for Windows games is missing.
+        case needsSetup
+        case waiting(String, share: Double?)
+        case running(canStop: Bool)
+    }
+
+    func state(of item: LibraryItem) -> PlayState {
+        switch item {
+        case .steam(let game):
+            if runningInSteam.contains(game.id) { return .running(canStop: false) }
+            if startingInSteam.contains(game.id) {
+                // Steam may have to be downloaded or started first.
+                if let steam, let wait = waits[steam.id] { return .waiting(wait.text, share: wait.share) }
+                return .waiting("Starting", share: nil)
+            }
+            return steam.map(waitsForSetup) == true ? .needsSetup : .ready
+        case .game(let game):
+            guard running.contains(game.id) else { return waitsForSetup(game) ? .needsSetup : .ready }
+            return waits[game.id].map { .waiting($0.text, share: $0.share) } ?? .running(canStop: true)
+        }
+    }
+
+    func play(_ item: LibraryItem) {
+        guard state(of: item) == .ready else { return }
+        switch item {
+        case .game(let game): play(game)
+        case .steam(let game): play(game)
+        }
+    }
+
+    /// Gives an item a background of its own, unlike the others in the library.
+    func drawBackground(for item: LibraryItem, new: Bool = true) async {
+        let here = Set(items.map(\.id)), others = looks.filter { $0.key != item.id && here.contains($0.key) }.map(\.value)
+        var look = looks[item.id] ?? .random(unlike: others, hue: art[item.id]?.hue)
+        if new {
+            // Never the same scene twice in a row.
+            repeat { look = .random(unlike: others) } while look.scene == looks[item.id]?.scene
+        }
+        looks[item.id] = look
+        let box = await Task.detached(priority: .userInitiated) { [look] in
+            Scenery.shared?.picture(of: look, width: 260, height: 390, part: Scenery.box)
+        }.value
+        if looks[item.id] == look { boxes[item.id] = box }  // the player may have asked for another one meanwhile
+    }
+
+    private func loadArt() {
+        for item in items {
+            // Loaded again when Steam has got a picture, or a game its icon.
+            let source = ArtSource(item, paths: paths), mark = source.mark
+            guard artSources[item.id] != mark else { continue }
+            artSources[item.id] = mark
+            Task {
+                let new = await Task.detached(priority: .userInitiated) { Art(source) }.value
+                art[item.id] = new
+                if new.hero == nil { await drawBackground(for: item, new: false) }
+            }
+        }
+    }
 
     /// Starts Steam for Windows, or asks before it is added.
     func openSteam() {
@@ -150,9 +267,10 @@ final class AppModel {
             let game = SteamRunner.game(in: paths)
             games.append(game)
             try store.save(games)
+            selection = LibraryItem.game(game).id
             play(game)
         } catch {
-            report("Steam could not be added", error)
+            report("Steam was not added", error)
         }
     }
 
@@ -162,6 +280,7 @@ final class AppModel {
               let data = try? ExeInspector.inspect(game.executable).icon
         else { return }
         try? data.write(to: icon)
+        loadArt()
     }
 
     /// The player agreed to run a new program.
@@ -173,9 +292,11 @@ final class AppModel {
             try request.icon?.write(to: folder.icon)
             games.append(request.game)
             try store.save(games)
+            loadArt()
+            selection = LibraryItem.game(request.game).id
             play(request.game)
         } catch {
-            report("\(request.game.name) could not be added", error)
+            report("\(request.game.name) was not added", error)
         }
     }
 
@@ -184,35 +305,44 @@ final class AppModel {
         if let game = games.first(where: { $0.id == id }) {
             play(game)
         } else {
-            problem = Problem(title: "This game is no longer in Ironveil", message: "Open it in Ironveil again to add it.")
+            problem = Problem(title: "Game not found", message: "It is no longer in Ironveil. Add it again to play.")
         }
     }
 
     /// Nil while the download that this kind of game needs is missing. Old Mac games fetch theirs by themselves.
-    private func runner(for game: Game) -> (any Runner)? {
+    private func runner(for game: Game, launching: SteamGame?) -> (any Runner)? {
         switch game.kind {
         case .windows:
-            guard setup == .ready, let runtime = manager?.installed else { return nil }
+            guard let runtime = managers[game.settings.wine.usable]?.installed else { return nil }
             return GameRunner(paths: paths, runtime: runtime, prefixes: prefixes)
         case .oldMac:
             return oldMac.map { runtime in
                 OldMacRunner(paths: paths, runtime: runtime) { value in
-                    Task { @MainActor in self.wait(game, value < 1 ? Wait(text: "Getting 32Silicon", share: value) : nil) }
+                    Task { @MainActor in self.wait(game, value < 1 ? Wait(text: "Downloading", share: value) : nil) }
                 }
             }
         case .steam:
-            guard setup == .ready, let runtime = manager?.installed, let parts = try? SteamRunner.Parts.bundled() else { return nil }
-            return SteamRunner(paths: paths, runtime: runtime, prefixes: prefixes, parts: parts) { stage in
+            guard let runtime = managers[game.settings.wine.usable]?.installed, let parts = try? SteamRunner.Parts.bundled() else { return nil }
+            return SteamRunner(paths: paths, runtime: runtime, prefixes: prefixes, parts: parts, launching: launching, stage: { stage in
                 Task { @MainActor in
                     switch stage {
-                    case .downloading(let value): self.wait(game, Wait(text: "Getting Steam", share: value))
-                    case .installing: self.wait(game, Wait(text: "Setting up Steam"))
+                    case .downloading(let value): self.wait(game, Wait(text: "Downloading Steam", share: value))
+                    case .installing: self.wait(game, Wait(text: "Installing Steam"))
                     case .running:
                         self.wait(game, nil)
                         self.addIconOfSteam(game)
                     }
                 }
-            }
+            }, gameEnded: { end in
+                Task { @MainActor in await self.explain(end, in: game) }
+            }, gamesRunning: { games in
+                Task { @MainActor in
+                    guard self.running.contains(game.id) else { return }  // a late report
+                    self.runningInSteam = games
+                    self.startingInSteam.subtract(games)
+                    self.refreshSteamGames()
+                }
+            })
         }
     }
 
@@ -222,51 +352,216 @@ final class AppModel {
         waits[game.id] = wait
     }
 
-    func play(_ game: Game) {
-        guard let runner = runner(for: game) else {
+    /// Whether this game has to wait for the download that `setup` shows.
+    private func waitsForSetup(_ game: Game) -> Bool {
+        game.kind != .oldMac && game.settings.wine.usable == usualWine && setup != .ready
+    }
+
+    /// The other Wine is only downloaded for the first game that wants it.
+    private func installOtherWine(for game: Game) async throws {
+        guard game.kind != .oldMac, let manager = managers[game.settings.wine.usable], manager.installed == nil else { return }
+        // A second game that wants it at the same time waits for the same download.
+        if let otherWine { return try await otherWine.value }
+        let task = Task { try await download(manager, for: game) }
+        otherWine = task
+        defer { otherWine = nil }
+        try await task.value
+        try Task.checkCancellation()
+    }
+
+    private func download(_ manager: RuntimeManager, for game: Game) async throws {
+        _ = try await manager.install { progress in
+            Task { @MainActor in
+                switch progress {
+                case .downloading(let value): self.wait(game, Wait(text: "Downloading", share: value))
+                case .installing: self.wait(game, Wait(text: "Installing"))
+                }
+            }
+        }
+    }
+
+    /// `launching` is a game that starts together with Steam.
+    func play(_ game: Game, launching: SteamGame? = nil) {
+        guard !waitsForSetup(game) else {
             problem = Problem(
-                title: "One download is needed first", message: IronveilError.runtimeMissing.localizedDescription)
+                title: "One moment", message: IronveilError.runtimeMissing.localizedDescription)
+            return
+        }
+        guard !isCleaning else {
+            problem = Problem(title: "Still cleaning up", message: "Try again in a moment.")
             return
         }
         guard running.insert(game.id).inserted else { return }
+        if game.kind != .steam { change(game.id) { $0.lastPlayed = .now } }
         stopped.remove(game.id)
         let log = paths.folder(for: game.id).log(for: game.kind)
         tasks[game.id] = Task {
             let started = Date.now
             do {
+                try await installOtherWine(for: game)
+                waits[game.id] = nil
+                guard let runner = runner(for: game, launching: launching) else { throw IronveilError.runtimeMissing }
+                runners[game.id] = runner
                 let outcome = try await runner.run(game, extraEnvironment: [:])
-                // Many games end with a strange status, so only a quick exit the player did not ask for is reported.
-                if outcome.status != 0, !stopped.contains(game.id), Date.now.timeIntervalSince(started) < 15 {
+                await backUpSaves(of: game)
+                // A setup program that the player cancels also ends with a number, so without a reason only a quick end counts.
+                if !stopped.contains(game.id), game.kind != .steam,
+                   let reason = await EndReason.find(
+                    status: outcome.status, started: started, ended: .now,
+                    names: [game.name, game.executable.deletingPathExtension().lastPathComponent], early: 15) {
+                    let wine = game.settings.wine
                     problem = Problem(
-                        title: "\(game.name) closed right after starting",
-                        message: "It ended with code \(outcome.status). The log may say why.", log: log)
+                        title: "\(game.name) closed", message: reason.message, log: log,
+                        fix: reason.mayBeWine && game.kind == .windows ? otherWineFix(wine) { settings in
+                            self.change(game.id) { $0.settings.wine = settings }
+                        } : nil)
                 }
                 if !outcome.newPrograms.isEmpty {
                     choice = Choice(game: game, programs: outcome.newPrograms.sorted { $0.path < $1.path })
                 }
             } catch {
-                if !stopped.contains(game.id) { report("\(game.name) could not start", error) }
+                if !stopped.contains(game.id) { report("\(game.name) did not start", error) }
             }
             tasks[game.id] = nil
+            runners[game.id] = nil
             waits[game.id] = nil
             running.remove(game.id)
+            if game.kind == .steam {
+                runningInSteam = []
+                startingInSteam = []
+                refreshSteamGames()
+            }
             if running.isEmpty { onIdle() }
         }
     }
 
+    // MARK: Games in Steam
+
+    /// Looks which games Steam has installed. Reads a few small files, and only the icons of new games take longer.
+    func refreshSteamGames() {
+        let found = steam.map { SteamGames.installed(in: paths.folder(for: $0.id)) } ?? []
+        guard found != steamLibrary else { return loadArt() }
+        steamLibrary = found
+        if let steam, running.contains(steam.id) { passOnSettings(of: steam) }  // a new game needs them, too
+        loadArt()
+    }
+
+    private func passOnSettings(of steam: Game) {
+        do { try SteamGames.write(for: steam, in: paths) } catch { report("The settings were not saved", error) }
+    }
+
+    /// Shows that a game starts until Steam reports it. Steam may also ask the player something first, or never start it.
+    private func showStart(of game: SteamGame) {
+        startingInSteam.insert(game.id)
+        Task {
+            try? await Task.sleep(for: .seconds(90))
+            startingInSteam.remove(game.id)
+        }
+    }
+
+    func play(_ game: SteamGame) {
+        guard let steam else { return }
+        let wine = steam.settings(for: game).wine.usable
+        guard running.contains(steam.id) else {
+            var start = steam
+            start.settings.wine = wine  // for this start only, because all of Steam has to run with it
+            play(start, launching: game)
+            if running.contains(steam.id) { showStart(of: game) }  // not while a download is needed first
+            return
+        }
+        guard let runner = runners[steam.id] as? SteamRunner else { return }  // still downloading
+        guard runner.wine == wine else { return needsRestart = game }
+        showStart(of: game)
+        Task {
+            do { try await runner.start(game, of: steam) } catch { report("\(game.name) did not start", error) }
+        }
+    }
+
+    /// The player agreed to close Steam, so that the game gets its Wine.
+    func restartSteam(for game: SteamGame) {
+        needsRestart = nil
+        guard let steam else { return }
+        stop(steam)
+        Task {
+            let latest = Date.now.addingTimeInterval(60)
+            while running.contains(steam.id), Date.now < latest { try? await Task.sleep(for: .milliseconds(200)) }
+            if !running.contains(steam.id) { play(game) }
+        }
+    }
+
+    /// Tells the player why a game in Steam ended, when it was not the player.
+    private func explain(_ end: SteamGameEnd, in steam: Game) async {
+        guard !stopped.contains(steam.id), let game = steamLibrary.first(where: { $0.id == end.id }),
+              let reason = await EndReason.find(status: end.status, started: end.started, ended: end.ended, names: [game.name]),
+              !stopped.contains(steam.id)
+        else { return }
+        let settings = (self.steam ?? steam).settings(for: game)
+        problem = Problem(
+            title: "\(game.name) closed", message: reason.message, log: paths.folder(for: steam.id).wineLog,
+            fix: reason.mayBeWine ? otherWineFix(settings.wine) { wine in
+                self.change(steam.id) {
+                    var own = settings
+                    own.wine = wine
+                    $0.steamGames[game.id] = own
+                }
+            } : nil)
+        onProblem()
+    }
+
+    private func otherWineFix(_ wine: Wine, use: @escaping @MainActor (Wine) -> Void) -> Fix? {
+        guard Wine.native.usable == .native else { return nil }  // this Mac has only one
+        let other: Wine = wine == .native ? .rosetta : .native
+        return Fix(title: other == .rosetta ? "Try the Classic Engine" : "Try the New Engine") { use(other) }
+    }
+
+    private func change(_ id: UUID, _ change: (inout Game) -> Void) {
+        guard var game = games.first(where: { $0.id == id }) else { return }
+        change(&game)
+        update(game)
+    }
+
     func stop(_ game: Game) {
-        guard let runner = runner(for: game) else { return }
         stopped.insert(game.id)
         tasks[game.id]?.cancel()  // for a game that still waits for its download
+        guard let runner = runners[game.id] else { return }
         Task {
-            do { try await runner.stop(game) } catch { report("\(game.name) could not be stopped", error) }
+            do { try await runner.stop(game) } catch { report("\(game.name) did not stop", error) }
         }
     }
 
     func stopAll() async {
         for game in games where running.contains(game.id) {
             stopped.insert(game.id)
-            try? await runner(for: game)?.stop(game)
+            tasks[game.id]?.cancel()
+            try? await runners[game.id]?.stop(game)
+        }
+        // The saves are backed up once a game has ended. One that does not end must not keep Ironveil open.
+        let latest = Date.now.addingTimeInterval(10)
+        while !running.isEmpty, Date.now < latest { try? await Task.sleep(for: .milliseconds(50)) }
+    }
+
+    // MARK: Saves
+
+    private func backUpSaves(of game: Game) async {
+        let backups = SaveBackups(paths: paths, game: game)
+        do {
+            _ = try await Task.detached { try backups.backUp() }.value
+        } catch {
+            report("No save backup this time", error)
+        }
+    }
+
+    func saveBackups(of game: Game) -> [SaveBackups.Group] { SaveBackups(paths: paths, game: game).groups() }
+
+    /// Runs on the main thread on purpose, so that the game cannot start in between. Saves are small.
+    func restore(_ backup: SaveBackups.Backup, of game: Game) -> Bool {
+        guard !running.contains(game.id) else { return false }
+        do {
+            try SaveBackups(paths: paths, game: game).restore(backup)
+            return true
+        } catch {
+            report("The save was not restored", error)
+            return false
         }
     }
 
@@ -276,6 +571,9 @@ final class AppModel {
         guard let index = games.firstIndex(where: { $0.id == game.id }), games[index] != game else { return }
         games[index] = game
         save()
+        // The games in a running Steam get their new settings with their next start.
+        guard game.kind == .steam, running.contains(game.id) else { return }
+        passOnSettings(of: game)
     }
 
     /// Points a game at the program its setup installed.
@@ -287,11 +585,11 @@ final class AppModel {
             changed.name = installed.name
             changed.executable = installed.executable
             changed.sharedFolder = installed.sharedFolder
-            icons[game.id] = nil
             if let icon { try icon.write(to: paths.folder(for: game.id).icon) }
             update(changed)
+            loadArt()
         } catch {
-            report("\(program.lastPathComponent) cannot be opened", error)
+            report("This won't open", error)
         }
     }
 
@@ -302,43 +600,26 @@ final class AppModel {
             try shortcuts.remove(for: game)
             let folder = paths.folder(for: game.id).url
             if FileManager.default.fileExists(atPath: folder.path) { try FileManager.default.removeItem(at: folder) }
-            try deleteCaches(of: game)
+            for cache in paths.caches(of: game) where FileManager.default.fileExists(atPath: cache.path) {
+                try FileManager.default.removeItem(at: cache)
+            }
             if game.kind == .oldMac, let oldMac { OldMacRunner(paths: paths, runtime: oldMac).removeSettings(of: game) }
             games.removeAll { $0.id == game.id }
-            icons[game.id] = nil
+            if game.kind == .steam { refreshSteamGames() }
             try store.save(games)
         } catch {
-            report("\(game.name) could not be removed", error)
+            report("\(game.name) was not removed", error)
         }
     }
 
-    func clearShaderCache(_ game: Game) {
-        guard !running.contains(game.id) else { return }
-        do {
-            try deleteCaches(of: game)
-        } catch {
-            report("The shader cache could not be cleared", error)
+    func showInFinder(_ item: LibraryItem) {
+        switch item {
+        case .game(let game): NSWorkspace.shared.activateFileViewerSelecting([game.executable])
+        case .steam(let game): NSWorkspace.shared.activateFileViewerSelecting([game.folder])
         }
     }
 
-    nonisolated private func caches(of game: Game) -> [URL] {
-        let folder = paths.folder(for: game.id)
-        return switch game.kind {
-        case .windows, .steam: [folder.shaderCache, paths.pipelineCache(for: game)]
-        case .oldMac: [folder.homeCaches]
-        }
-    }
-
-    private func deleteCaches(of game: Game) throws {
-        for cache in caches(of: game)
-        where FileManager.default.fileExists(atPath: cache.path) {
-            try FileManager.default.removeItem(at: cache)
-        }
-    }
-
-    func showInFinder(_ game: Game) {
-        NSWorkspace.shared.activateFileViewerSelecting([game.executable])
-    }
+    func findClassicGames() { steamGames = OldMacGames(games: SteamLibrary.oldMacGames()) }
 
     func makeShortcut(_ game: Game) {
         let icon = try? Data(contentsOf: paths.folder(for: game.id).icon)
@@ -346,35 +627,67 @@ final class AppModel {
             do {
                 NSWorkspace.shared.activateFileViewerSelecting([try await shortcuts.make(for: game, icon: icon)])
             } catch {
-                report("The Mac app could not be made", error)
+                report("That did not work", error)
             }
         }
     }
 
-    struct Storage: Sendable {
-        /// The Windows drive, or the home folder of an old Mac game without its caches. For Steam, also its games.
-        var saves: Int64
-        var shaderCache: Int64
+    // MARK: Controllers
+
+    var controllers: ControllerStore { ControllerStore(paths: paths) }
+
+    func save(_ layout: ControllerLayout) {
+        do { try controllers.save(layout) } catch { report("Your buttons were not saved", error) }
     }
 
-    nonisolated func storage(of game: Game) async -> Storage {
-        let folder = paths.folder(for: game.id)
-        let cached = caches(of: game).reduce(0) { $0 + DiskUsage.privateBytes(below: $1) }
-        return switch game.kind {
-        case .windows, .steam: Storage(saves: DiskUsage.privateBytes(below: folder.prefix), shaderCache: cached)
-        case .oldMac: Storage(saves: DiskUsage.privateBytes(below: folder.home) - cached, shaderCache: cached)
+    /// Notes the connected controllers, so that a game can have them later.
+    func learnControllers() async {
+        for runtime in managers.values.compactMap(\.installed) { await controllers.learn(from: runtime) }
+    }
+
+    // MARK: Disk space
+
+    struct DiskSpace: Sendable {
+        let items: [DiskCleanup.Item]
+        let games: [DiskCleanup.GameSize]
+        let free: Int64?
+    }
+
+    /// A game could be using what is removed, and a download could be writing it.
+    var canClean: Bool {
+        if case .downloading = setup { return false }
+        return running.isEmpty && !isCleaning && setup != .installing && otherWine == nil
+    }
+
+    private var cleanup: DiskCleanup {
+        DiskCleanup(paths: paths, games: games, runtimes: managers.mapValues(\.manifest.id), oldMac: oldMac?.folderName)
+    }
+
+    func measureDisk() async -> DiskSpace {
+        let cleanup = cleanup, root = paths.root
+        return await Task.detached {
+            let free = try? root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
+            return DiskSpace(items: cleanup.items(), games: cleanup.sizes(), free: free)
+        }.value
+    }
+
+    /// Returns whether everything went.
+    func clean(_ kinds: Set<DiskCleanup.Item.Kind>) async -> Bool {
+        guard canClean else { return false }
+        isCleaning = true
+        defer { isCleaning = false }
+        let cleanup = cleanup
+        do {
+            try await Task.detached { try cleanup.remove(kinds) }.value
+            return true
+        } catch {
+            report("Not everything was removed", error)
+            return false
         }
     }
 
-    func icon(for game: Game) -> NSImage? {
-        if let icon = icons[game.id] { return icon }
-        guard let icon = NSImage(contentsOf: paths.folder(for: game.id).icon) else { return nil }
-        icons[game.id] = icon
-        return icon
-    }
-
     private func save() {
-        do { try store.save(games) } catch { report("The library could not be saved", error) }
+        do { try store.save(games) } catch { report("Your library was not saved", error) }
     }
 
     private func report(_ title: String, _ error: Error) {

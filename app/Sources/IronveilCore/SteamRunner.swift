@@ -36,6 +36,9 @@ public struct SteamRunner: Runner {
     private static let patience = 60.0
     private static let place = "Program Files (x86)/Steam"
     private static let program = #"C:\Program Files (x86)\Steam\steam.exe"#
+    /// Without this option, Steam finds our browser program and repairs itself. Every call needs it, also one that only hands
+    /// something to a running Steam: if that has just ended, the call becomes a new Steam.
+    private static let keepFiles = "-noverifyfiles"
 
     private let paths: AppPaths
     private let runtime: Runtime
@@ -43,10 +46,17 @@ public struct SteamRunner: Runner {
     private let parts: Parts
     private let download: RuntimeManager.Downloader
     private let stage: @Sendable (Stage) -> Void
+    private let launching: SteamGame?
+    private let gameEnded: @Sendable (SteamGameEnd) -> Void
+    private let gamesRunning: @Sendable (Set<String>) -> Void
 
+    /// `launching` is a game that starts together with Steam. `gameEnded` reports each game in Steam that has ended,
+    /// and `gamesRunning` Steam's numbers of those that run, after each change.
     public init(
-        paths: AppPaths, runtime: Runtime, prefixes: PrefixManager, parts: Parts,
+        paths: AppPaths, runtime: Runtime, prefixes: PrefixManager, parts: Parts, launching: SteamGame? = nil,
         stage: @escaping @Sendable (Stage) -> Void = { _ in },
+        gameEnded: @escaping @Sendable (SteamGameEnd) -> Void = { _ in },
+        gamesRunning: @escaping @Sendable (Set<String>) -> Void = { _ in },
         download: @escaping RuntimeManager.Downloader = RuntimeManager.urlSession
     ) {
         self.paths = paths
@@ -55,7 +65,12 @@ public struct SteamRunner: Runner {
         self.parts = parts
         self.download = download
         self.stage = stage
+        self.launching = launching
+        self.gameEnded = gameEnded
+        self.gamesRunning = gamesRunning
     }
+
+    public var wine: Wine { runtime.kind }
 
     /// The library entry. Steam lives on a Windows drive of its own, so its place is known before it is installed.
     public static func game(in paths: AppPaths) -> Game {
@@ -67,12 +82,16 @@ public struct SteamRunner: Runner {
 
     public func run(_ game: Game, extraEnvironment: [String: String] = [:]) async throws -> Outcome {
         try await prefixes.prepare(game, runtime: runtime)
+        try SteamGames.write(for: game, in: paths)
         let folder = paths.folder(for: game.id)
         let steam = folder.driveC.appending(path: Self.place, directoryHint: .isDirectory)
         FileManager.default.createFile(atPath: folder.wineLog.path, contents: nil)
         let log = try FileHandle(forWritingTo: folder.wineLog)
         defer { try? log.close() }
-        let environment = GameRunner(paths: paths, runtime: runtime, prefixes: prefixes).environment(for: game)
+        let runner = GameRunner(paths: paths, runtime: runtime, prefixes: prefixes)
+        let environment = runner.environment(for: game)
+            .merging(SteamGames.environment(for: game, in: paths, isARM: runtime.isARM)) { _, new in new }
+            .merging(await ControllerStore(paths: paths).environment(for: runtime)) { _, new in new }
             .merging(extraEnvironment) { _, extra in extra }
         let base = WineEnvironment.base(prefix: folder.prefix)
 
@@ -85,13 +104,15 @@ public struct SteamRunner: Runner {
             let ready = try placeHelper(in: steam)
             stage(ready ? .running : .installing)
             let begin = SteamLog(steam).length
-            // Without this option, Steam puts its own browser program back. It would also skip the first updates.
-            let options = (ready ? ["-noverifyfiles"] : []) + game.settings.arguments
+            // The option would also skip the first updates.
+            let options = (ready ? [Self.keepFiles] : []) + game.settings.arguments + (launching.map { launch($0, of: game) } ?? [])
+            let games = Task { try await watchGames(steam) }
             let watcher = Task { try await endWhenStuck(steam, installing: !ready, since: begin, base: base) }
             let status = try await Tool.run(
-                runtime.wine, [Self.program] + options, environment: environment, currentDirectory: steam, output: log)
+                runner.starter(for: game), [Self.program] + options, environment: environment, currentDirectory: steam, output: log)
             _ = try await Tool.run(runtime.wineserver, ["-w"], environment: base)
             watcher.cancel()
+            games.cancel()
             let interrupted = (try? await watcher.value) ?? false
             if interrupted || SteamLog(steam).endsWithUpdate(since: begin) { continue }
             // The old Steam of the installer may crash, see `endWhenStuck`. Without an error, the player has closed it.
@@ -102,6 +123,18 @@ public struct SteamRunner: Runner {
         throw IronveilError.steamDidNotStart
     }
 
+    /// Starts a game in the Steam that runs already.
+    public func start(_ game: SteamGame, of steam: Game) async throws {
+        // This second Steam only hands the wish to the first one, and ends.
+        _ = try await Tool.run(
+            runtime.wine, [Self.program, Self.keepFiles] + launch(game, of: steam), environment: WineEnvironment.base(prefix: paths.folder(for: steam.id).prefix))
+    }
+
+    private func launch(_ game: SteamGame, of steam: Game) -> [String] {
+        // Wine for ARM64 adds the start options by its own rules, also when the player starts the game in Steam.
+        ["-applaunch", game.id] + (runtime.isARM ? [] : SteamGames.arguments(for: game, of: steam))
+    }
+
     /// Asks Steam to end, so that it can finish what it writes, and ends what is left after a quarter of a minute.
     public func stop(_ game: Game) async throws {
         let folder = paths.folder(for: game.id), base = WineEnvironment.base(prefix: folder.prefix)
@@ -109,7 +142,10 @@ public struct SteamRunner: Runner {
         if FileManager.default.fileExists(atPath: browser(of: steam, "steamwebhelper_real.exe").path) {
             await withTaskGroup(of: Void.self) { group in
                 group.addTask {
-                    _ = try? await Tool.run(runtime.wine, [Self.program, "-shutdown"], environment: base)
+                    // The player may stop Steam and then quit Ironveil. The second wish must not start a new Steam.
+                    if !SteamLog(steam).hasEnded {
+                        _ = try? await Tool.run(runtime.wine, [Self.program, Self.keepFiles, "-shutdown"], environment: base)
+                    }
                     _ = try? await Tool.run(runtime.wineserver, ["-w"], environment: base)
                 }
                 group.addTask { try? await Task.sleep(for: .seconds(15)) }
@@ -165,6 +201,22 @@ public struct SteamRunner: Runner {
         return true
     }
 
+    /// Looks every three seconds whether Steam's log about its games has grown, which costs nothing beside Steam.
+    private func watchGames(_ steam: URL) async throws {
+        let log = SteamLog(steam, "gameprocess_log.txt"), begin = log.length
+        var length = begin, reported = 0, running: Set<String> = []
+        while true {
+            try await Task.sleep(for: .seconds(3))
+            guard log.length != length else { continue }
+            length = log.length
+            let (ends, now) = SteamGameEnd.read(log.text(since: begin))
+            if now != running { gamesRunning(now) }
+            running = now
+            for end in ends.dropFirst(reported) { gameEnded(end) }
+            reported = max(reported, ends.count)
+        }
+    }
+
     /// Ends Steam in two cases, so that `run` can start it again, and returns true then. Looking at two small files every
     /// three seconds costs nothing beside Steam.
     ///
@@ -192,11 +244,11 @@ public struct SteamRunner: Runner {
     }
 }
 
-/// Reads what Steam's updater says about itself.
+/// Reads one of Steam's logs, at first the one of its updater.
 struct SteamLog {
     private let url: URL
 
-    init(_ steam: URL) { url = steam.appending(path: "logs/bootstrap_log.txt") }
+    init(_ steam: URL, _ name: String = "bootstrap_log.txt") { url = steam.appending(path: "logs/\(name)") }
 
     var changed: Date {
         // Made new for every question, because a URL keeps the first answer.
@@ -205,7 +257,7 @@ struct SteamLog {
 
     var length: Int { (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0 }
 
-    private func text(since begin: Int) -> String {
+    func text(since begin: Int) -> String {
         guard let file = try? FileHandle(forReadingFrom: url) else { return "" }
         defer { try? file.close() }
         // Steam begins a new file when the old one gets long.
@@ -216,6 +268,13 @@ struct SteamLog {
     private static let finished = "Update complete, launching Steam", started = "Startup - Steam Client launched"
 
     func hasFinishedUpdate(since begin: Int) -> Bool { text(since: begin).contains(Self.finished) }
+
+    /// Whether the last Steam that started has said goodbye. Its other programs may still need a few seconds.
+    var hasEnded: Bool {
+        let text = text(since: 0)
+        guard let start = text.range(of: Self.started, options: .backwards) else { return false }
+        return text[start.upperBound...].contains("] Shutdown")
+    }
 
     /// Whether Steam ended for an update and did not start again.
     func endsWithUpdate(since begin: Int) -> Bool {

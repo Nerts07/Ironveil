@@ -41,9 +41,11 @@ public struct GameRunner: Runner {
         let log = try FileHandle(forWritingTo: folder.wineLog)
         defer { try? log.close() }
 
-        let environment = environment(for: game).merging(extraEnvironment) { _, extra in extra }
+        let environment = environment(for: game)
+            .merging(await ControllerStore(paths: paths).environment(for: runtime)) { _, new in new }
+            .merging(extraEnvironment) { _, extra in extra }
         let status = try await Tool.run(
-            runtime.wine, [try windowsPath(of: game)] + game.startArguments, environment: environment,
+            starter(for: game), [try windowsPath(of: game)] + game.startArguments, environment: environment,
             currentDirectory: game.executable.deletingLastPathComponent(), output: log)
         // A launcher may start the real game and close. The server ends only after the last Windows process.
         _ = try await Tool.run(runtime.wineserver, ["-w"], environment: WineEnvironment.base(prefix: folder.prefix))
@@ -64,10 +66,26 @@ public struct GameRunner: Runner {
         environment["MULLION_SHADER_CACHE_PATH"] = folder.shaderCache.path
         environment["MULLION_METAL_CACHE_LIMIT"] = String(Self.metalCacheLimit)
         environment["ROSETTA_ADVERTISE_AVX"] = "1"  // many recent games refuse to start without AVX
+        environment.merge(PerformanceDisplay.environment(for: game, in: paths)) { own, _ in own }
+        if runtime.isARM {
+            // Two programs draw here, one for DirectX 10 and 11 and one for 12. Both understand the same settings.
+            for (name, value) in [
+                ("CONFIG_FILE", #"C:\ironveil\mullion.conf"#), ("SHADER_CACHE_PATH", folder.shaderCache.appending(path: "arm64").path),
+            ] {
+                environment["DXMT_\(name)"] = value
+                environment["MULLION_\(name)"] = value
+            }
+            environment.merge(ArmDriver.environment(for: game, in: paths, runtime: runtime.id)) { own, _ in own }
+            return environment
+        }
         environment.merge(AppName.environment(for: game, in: paths)) { own, _ in own }
+        KeepMode.add(to: &environment, in: paths)
         LessLag.add(to: &environment, for: game, in: paths)
         return environment
     }
+
+    /// The program that runs the game's first process.
+    func starter(for game: Game) -> URL { runtime.isARM ? ArmDriver.starter(runtime.wine, for: game, in: paths, runtime: runtime.id) : runtime.wine }
 
     /// The path as the game sees it: C: for files inside its prefix, G: for its folder on the Mac.
     func windowsPath(of game: Game) throws -> String {

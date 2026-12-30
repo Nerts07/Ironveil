@@ -1,6 +1,6 @@
 // Shows the fault in Rosetta that makes 32-bit programs crash: one thread frees code that has run, while another calls
 // Wine. Rosetta then runs Wine's 64-bit code as if it were 32-bit code. Built for 64 bits, the same program is fine.
-// If the 32-bit version ever passes, the fault is gone. See docs/DECISIONS.md, 46.
+// Without tools/keep_mode.cpp, the 32-bit version crashes within the first hundred calls. See docs/DECISIONS.md, 46 and 61.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <atomic>
@@ -24,7 +24,7 @@ int main() {
     const HANDLE thread = CreateThread(nullptr, 0, FreeCode, nullptr, 0, nullptr);
     if (!thread) return printf("FAIL CreateThread\n"), 1;
     FILETIME times[4];
-    for (int i = 0; i < 400000; ++i) GetThreadTimes(GetCurrentThread(), &times[0], &times[1], &times[2], &times[3]);
+    for (int i = 0; i < 60000; ++i) GetThreadTimes(GetCurrentThread(), &times[0], &times[1], &times[2], &times[3]);
     stop = true;
     WaitForSingleObject(thread, INFINITE);
     CloseHandle(thread);

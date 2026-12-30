@@ -15,3 +15,14 @@ tests/unity/*/Temp/
 tests/unity/*/Logs/
 tests/unity/*/obj/
 tests/unity/*/UserSettings/
+tests/unity/*/*.csproj
+tests/unity/*/*.sln
+
+# Secrets and logs.
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.mobileprovision
+*.log

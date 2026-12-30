@@ -71,6 +71,7 @@ int main(int argc, char** argv) {
     glutInitWindowSize(width, height);
     glutCreateWindow("Ironveil 32-bit Mac test");
     printf("pointer %d bytes, OpenGL %s on %s\n", (int)sizeof(void*), glGetString(GL_VERSION), glGetString(GL_RENDERER));
+    if (getenv("DYLD_LIBRARY_PATH")) printf("libraries in %s\n", getenv("DYLD_LIBRARY_PATH"));  // a start script sets it
     fflush(stdout);
     glutDisplayFunc(draw);
     glutReshapeFunc(reshape);

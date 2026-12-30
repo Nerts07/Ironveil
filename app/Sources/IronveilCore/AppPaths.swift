@@ -22,15 +22,6 @@ public struct AppPaths: Sendable {
     /// Copies of Wine's starter with the names of games, about 10 KB each. See tools/app_name.c.
     var appNames: URL { root.appending(path: "names", directoryHint: .isDirectory) }
     public var games: URL { root.appending(path: "games", directoryHint: .isDirectory) }
-    /// Metal's compiled pipelines for one game. Mullion keeps them in the Mac's cache folder, by the name of the .exe.
-    public func pipelineCache(for game: Game) -> URL {
-        var path = [CChar](repeating: 0, count: Int(PATH_MAX))
-        confstr(_CS_DARWIN_USER_CACHE_DIR, &path, path.count)
-        let caches = path.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
-        return URL(filePath: caches, directoryHint: .isDirectory)
-            .appending(path: "mullion/\(game.executable.lastPathComponent)", directoryHint: .isDirectory)
-    }
-
     public var library: URL { root.appending(path: "library.json") }
 
     public func folder(for id: UUID) -> GameFolder {
@@ -52,6 +43,8 @@ public struct GameFolder: Sendable {
     /// An old Mac game sees this as the user's home folder, so its saves and settings stay with it.
     public var home: URL { url.appending(path: "home", directoryHint: .isDirectory) }
     public var homeCaches: URL { home.appending(path: "Library/Caches", directoryHint: .isDirectory) }
+    /// Copies of the saves, see `SaveBackups`. A game cannot see this folder on its Windows drive.
+    var backups: URL { url.appending(path: "backups", directoryHint: .isDirectory) }
     /// Holds the game's own copy of 32Silicon.
     var player: URL { url.appending(path: "player", directoryHint: .isDirectory) }
     var macLog: URL { logs.appending(path: "mac.log") }

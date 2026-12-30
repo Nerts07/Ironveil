@@ -9,7 +9,7 @@ import Testing
         #expect(try store.load().isEmpty)
         let game = Game(
             name: "Ünïcode 冒険", executable: scratch.url.appending(path: "My Games/a b.exe"),
-            added: Date(timeIntervalSinceReferenceDate: 1000), settings: GameSettings(frameCap: nil, arguments: ["-w", "a b"], fasterLights: true, sharpPicture: true, lessLag: false))
+            added: Date(timeIntervalSinceReferenceDate: 1000), settings: GameSettings(frameCap: nil, arguments: ["-w", "a b"], fasterLights: true, sharpPicture: true, lessLag: false, performance: true))
         try store.save([game])
         #expect(try store.load() == [game])
     }
@@ -21,9 +21,9 @@ import Testing
         let store = LibraryStore(url: scratch.url.appending(path: "library.json"))
         try store.save([game])
         let text = try String(contentsOf: store.url, encoding: .utf8)
-        let lines = text.split(separator: "\n").filter { !$0.contains(/"(fasterLights|sharpPicture|lessLag)"/) }
+        let lines = text.split(separator: "\n").filter { !$0.contains(/"(fasterLights|sharpPicture|lessLag|performance)"/) }
         let old = lines.joined(separator: "\n").replacing(/,(\s*})/) { $0.1 }
-        #expect(old != text && !old.contains(/fasterLights|sharpPicture|lessLag/))
+        #expect(old != text && !old.contains(/fasterLights|sharpPicture|lessLag|performance/))
         try old.write(to: store.url, atomically: true, encoding: .utf8)
         #expect(try store.load() == [game])
     }
@@ -132,6 +132,22 @@ import Testing
         #expect(AppName.environment(for: game, in: colon, library: library2).isEmpty)
     }
 
+    @Test func showsThePerformanceOfGamesAndNotOfSteam() throws {
+        let scratch = try Scratch()
+        let paths = AppPaths(root: scratch.url), library = try scratch.write("app/a.dylib")
+        func environment(_ kind: Game.Kind, _ wanted: Bool = true, inSteam: Bool = false) -> [String: String] {
+            var game = Game(kind: kind, name: "a", executable: URL(filePath: "/a"), settings: GameSettings(performance: wanted))
+            if inSteam { game.steamGames["70"] = GameSettings(performance: true) }
+            return PerformanceDisplay.environment(for: game, in: paths, openGL: library)
+        }
+        let openGL = ["MTL_HUD_ELEMENTS": PerformanceDisplay.elements, "IRONVEIL_GL_DISPLAY": scratch.url.appending(path: "gl_display.dylib").path]
+        #expect(environment(.windows, false).isEmpty && environment(.steam, false).isEmpty)
+        #expect(environment(.windows) == openGL.merging(["MTL_HUD_ENABLED": "1"]) { $1 })
+        #expect(environment(.steam) == openGL.merging(["IRONVEIL_PERFORMANCE": "1"]) { $1 })
+        #expect(environment(.steam, false, inSteam: true) == openGL)  // the rules for this game do the rest
+        #expect(environment(.oldMac) == ["MTL_HUD_ELEMENTS": PerformanceDisplay.elements, "MTL_HUD_ENABLED": "1"])
+    }
+
     @Test func loadsTheLibraryForLessLagOnlyWhenAsked() throws {
         let scratch = try Scratch()
         let paths = AppPaths(root: scratch.url)
@@ -148,6 +164,21 @@ import Testing
         #expect(libraries(true, name, library) == "/n.dylib:\(copy)")
         #expect(libraries(true, [:], library) == copy)
         #expect(libraries(true, name, nil) == "/n.dylib")
+
+        // Old Mac games get the same library, which then has to know where it is.
+        var environment = ["A": "1"]
+        LessLag.add(to: &environment, for: Game(kind: .oldMac, name: "m", executable: scratch.url.appending(path: "m.app")), in: paths, library: library)
+        #expect(environment == ["A": "1", "DYLD_INSERT_LIBRARIES": copy, "IRONVEIL_LESS_LAG": "32silicon", "S32_EVENT_POLL_MS": "0"])
+
+        environment = name
+        KeepMode.add(to: &environment, in: paths, library: library)
+        #expect(environment == ["DYLD_INSERT_LIBRARIES": "/n.dylib:" + scratch.url.appending(path: "keep_mode.dylib").path])
+        let game = Game(name: "a", executable: scratch.url.appending(path: "a.exe"))
+        var both: [String: String] = [:]
+        LessLag.add(to: &both, for: game, in: paths, library: library, openGL: library)
+        #expect(both == ["DYLD_INSERT_LIBRARIES": copy + ":" + scratch.url.appending(path: "bundle_gl.dylib").path])
+        KeepMode.add(to: &environment, in: paths, library: nil)
+        #expect(environment["DYLD_INSERT_LIBRARIES"]?.split(separator: ":").count == 2)
     }
 
     @Test func turnsRetinaModeOnAndOff() throws {

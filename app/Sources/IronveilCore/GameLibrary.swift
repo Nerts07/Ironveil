@@ -1,5 +1,19 @@
 import Foundation
 
+/// Which Wine runs a Windows game.
+public enum Wine: String, Codable, CaseIterable, Sendable {
+    /// Made for Apple chips. It needs no Rosetta, but macOS 27.
+    case native
+    /// Made for Intel Macs. Rosetta translates it, which macOS 28 will no longer do for it.
+    case rosetta
+
+    /// The one that this Mac can run.
+    public var usable: Wine {
+        if #available(macOS 27, *) { return self }
+        return .rosetta
+    }
+}
+
 public struct GameSettings: Codable, Equatable, Sendable {
     /// Frames per second, or nil for the display's own rate. A cap is the best way to save heat and battery.
     public var frameCap: Int? = 60
@@ -13,15 +27,21 @@ public struct GameSettings: Codable, Equatable, Sendable {
     public var sharpPicture = false
     /// Lets the game wait before it looks for input instead of letting its pictures queue, see `LessLag`. On by default.
     public var lessLag = true
+    /// Shows the frame rate and the frame times while the game runs, see `PerformanceDisplay`.
+    public var performance = false
+    public var wine = Wine.native
 
     public init(
-        frameCap: Int? = 60, arguments: [String] = [], fasterLights: Bool = false, sharpPicture: Bool = false, lessLag: Bool = true
+        frameCap: Int? = 60, arguments: [String] = [], fasterLights: Bool = false, sharpPicture: Bool = false, lessLag: Bool = true,
+        performance: Bool = false, wine: Wine = .native
     ) {
         self.frameCap = frameCap
         self.arguments = arguments
         self.fasterLights = fasterLights
         self.sharpPicture = sharpPicture
         self.lessLag = lessLag
+        self.performance = performance
+        self.wine = wine
     }
 
     public init(from decoder: any Decoder) throws {
@@ -32,6 +52,8 @@ public struct GameSettings: Codable, Equatable, Sendable {
         fasterLights = try values.decodeIfPresent(Bool.self, forKey: .fasterLights) ?? false
         sharpPicture = try values.decodeIfPresent(Bool.self, forKey: .sharpPicture) ?? false
         lessLag = try values.decodeIfPresent(Bool.self, forKey: .lessLag) ?? true
+        performance = try values.decodeIfPresent(Bool.self, forKey: .performance) ?? false
+        wine = try values.decodeIfPresent(Wine.self, forKey: .wine) ?? .native
     }
 }
 
@@ -47,12 +69,15 @@ public struct Game: Codable, Identifiable, Equatable, Sendable {
     public let id: UUID
     public let kind: Kind
     public var name: String
-    /// The .exe, or the whole .app of an old Mac game.
+    /// The .exe, or the whole .app of an old Mac game. Valve's have no .app, so theirs is the script that starts them.
     public var executable: URL
     /// The only Mac folder a Windows game can see, apart from its own Windows drive.
     public var sharedFolder: URL
     public var added: Date
     public var settings: GameSettings
+    /// For Steam: the games in it that have settings of their own, by Steam's number for them. See `SteamGames`.
+    public var steamGames: [String: GameSettings] = [:]
+    public var lastPlayed: Date?
 
     public init(
         id: UUID = UUID(), kind: Kind = .windows, name: String, executable: URL, sharedFolder: URL? = nil,
@@ -77,9 +102,11 @@ public struct Game: Codable, Identifiable, Equatable, Sendable {
         sharedFolder = try values.decode(URL.self, forKey: .sharedFolder)
         added = try values.decode(Date.self, forKey: .added)
         settings = try values.decode(GameSettings.self, forKey: .settings)
+        steamGames = try values.decodeIfPresent([String: GameSettings].self, forKey: .steamGames) ?? [:]
+        lastPlayed = try values.decodeIfPresent(Date.self, forKey: .lastPlayed)
     }
 
-    /// Reads an .exe or a Mac app, and refuses one that cannot work.
+    /// Reads an .exe, a Mac app or a start script, and refuses one that cannot work.
     public static func open(_ executable: URL) throws -> (game: Game, icon: Data?) {
         let fileName = executable.deletingPathExtension().lastPathComponent
         if executable.pathExtension.lowercased() == "app" {
@@ -87,10 +114,20 @@ public struct Game: Codable, Identifiable, Equatable, Sendable {
             try MachOInspector.checkSupported(info, name: executable.lastPathComponent)
             return (Game(kind: .oldMac, name: fileName, executable: executable), info.icon)
         }
+        if executable.pathExtension.lowercased() == "sh" {
+            _ = try StartScript(executable)
+            // The script is only called "hl", so the name comes from Steam, or from the game's folder.
+            let entry = SteamLibrary.entry(for: executable)
+            let folder = executable.standardizedFileURL.deletingLastPathComponent().lastPathComponent
+            return (Game(kind: .oldMac, name: entry?.name ?? folder, executable: executable), entry.flatMap { SteamLibrary.icon(of: $0) })
+        }
         let info = try ExeInspector.inspect(executable)
         try ExeInspector.checkSupported(info, name: executable.lastPathComponent)
         return (Game(name: info.productName ?? fileName, executable: executable), info.icon)
     }
+
+    /// Whether a script starts this old Mac game, see `StartScript`.
+    var startsThroughScript: Bool { kind == .oldMac && executable.pathExtension.lowercased() == "sh" }
 
     /// Unreal Engine keeps the real .exe in `Project/Binaries/Win64`, with its data in the folders above.
     /// Every other game is assumed to need only the folder the .exe is in.
@@ -110,10 +147,15 @@ public struct Game: Codable, Identifiable, Equatable, Sendable {
     /// one in there, or the small one beside `Engine` that starts it and hands on its options.
     public var usesUnrealEngine: Bool {
         guard kind == .windows else { return false }
-        let manager = FileManager.default
         let folder = executable.deletingLastPathComponent(), root = Game.rootFolder(for: executable)
+        if root.path != folder.standardizedFileURL.path { return FileManager.default.fileExists(atPath: root.appending(path: "Engine").path) }
+        return Game.holdsUnrealEngine(root)
+    }
+
+    /// The same for the whole folder of a game.
+    static func holdsUnrealEngine(_ root: URL) -> Bool {
+        let manager = FileManager.default
         guard manager.fileExists(atPath: root.appending(path: "Engine").path) else { return false }
-        if root.path != folder.standardizedFileURL.path { return true }
         let projects = (try? manager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
         return projects.contains { project in
             project.lastPathComponent.lowercased() != "engine" && ["Win64", "Win32", "WinGDK"].contains {
@@ -124,9 +166,10 @@ public struct Game: Codable, Identifiable, Equatable, Sendable {
 
     /// The player's start options, and for Unreal Engine the one that leaves out its loading picture. While that window
     /// appears, two threads can lock each other out in Wine, and the game freezes. See `docs/STATUS.md`.
-    var startArguments: [String] {
-        let own = settings.arguments
-        guard usesUnrealEngine, !own.contains(where: { $0.lowercased() == "-nosplash" }) else { return own }
+    var startArguments: [String] { Game.startArguments(settings.arguments, unreal: usesUnrealEngine) }
+
+    static func startArguments(_ own: [String], unreal: Bool) -> [String] {
+        guard unreal, !own.contains(where: { $0.lowercased() == "-nosplash" }) else { return own }
         return own + ["-nosplash"]
     }
 }
