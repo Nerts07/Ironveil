@@ -225,7 +225,7 @@ struct OptionsPanel: View {
 }
 
 /// A name with a short explanation.
-private struct Label2: View {
+struct Label2: View {
     let title: String, note: String
     init(_ title: String, _ note: String) { (self.title, self.note) = (title, note) }
 
@@ -237,7 +237,8 @@ private struct Label2: View {
     }
 }
 
-private struct Row: View {
+/// A switch with its name and a short explanation. The settings have the same.
+struct Row: View {
     let title: String, note: String
     @Binding var isOn: Bool
     init(_ title: String, _ note: String, _ isOn: Binding<Bool>) { (self.title, self.note, _isOn) = (title, note, isOn) }
@@ -252,7 +253,7 @@ private struct Row: View {
     }
 }
 
-private struct Line: View {
+struct Line: View {
     var body: some View { Rectangle().fill(.white.opacity(0.08)).frame(height: 1) }
 }
 

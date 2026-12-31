@@ -13,7 +13,9 @@ struct IronveilApp: App {
                 CommandGroup(after: .appInfo) {
                     Button("Check for Updates…") { delegate.lookForUpdate() }
                 }
-                CommandGroup(replacing: .appSettings) {}
+                CommandGroup(replacing: .appSettings) {
+                    Button("Settings…") { delegate.showSettings() }.keyboardShortcut(",")
+                }
                 CommandGroup(replacing: .newItem) {
                     Button("Add Game…") { delegate.chooseProgram() }.keyboardShortcut("o")
                     Button("Open Steam") { delegate.openSteam() }
@@ -163,6 +165,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showWindow()
         model.showsController = false
         model.showsAll = !model.everything.isEmpty
+    }
+
+    func showSettings() {
+        showWindow()
+        model.showsSettings = true
     }
 
     func showStorage() {

@@ -76,10 +76,11 @@ struct LibraryView: View {
             projector.skip()
             return .handled
         }
-        .onChange(of: still || model.isPlaying, initial: true) { _, calm in projector.isCalm = calm }
+        .onChange(of: still || model.isPlaying || !model.motion.background, initial: true) { _, calm in projector.isCalm = calm }
+        .onChange(of: model.motion.transitions, initial: true) { _, shows in projector.fades = shows }
         .task {
             if model.request != nil || model.problem != nil { projector.skip() }
-            await projector.open(isEmpty: shown == nil)
+            await projector.open(withIntro: model.motion.intro && !still && !model.isPlaying, isEmpty: shown == nil)
         }
         .onChange(of: model.showsAll) { _, shows in projector.focusGoal = shows ? 1 : 0 }
         .onKeyPress(.leftArrow) { move(-1) }
@@ -101,6 +102,13 @@ struct LibraryView: View {
         .sheet(item: $model.choice) { ChoiceView(choice: $0) }
         .sheet(isPresented: $model.asksForSteam) { AddSteamView() }
         .sheet(item: $model.steamGames) { ClassicGamesView(found: $0) }
+        // Here, above everything, so that it also holds for what the parts of the window ask for themselves.
+        .transaction { change in
+            guard !model.motion.transitions else { return }
+            change.animation = nil
+            change.disablesAnimations = true
+        }
+        .sheet(isPresented: $model.showsSettings) { SettingsView() }
         .sheet(isPresented: $model.showsDiskSpace) { StorageView() }
         .sheet(item: $model.needsRestart) { RestartView(game: $0) }
         .sheet(item: $model.problem) { ProblemView(problem: $0) }
@@ -179,7 +187,6 @@ struct LibraryView: View {
 /// The picture of the game. The projector shows it, with another effect every time, and moves it a little with the mouse.
 private struct Backdrop: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.accessibilityReduceMotion) private var still
     let item: LibraryItem
     let projector: Projector
 
@@ -204,7 +211,7 @@ private struct Backdrop: View {
             Projection(projector: projector).allowsHitTesting(false)
             Color.clear.contentShape(.rect).onContinuousHover { phase in
                 // Nothing moves while a game runs, which needs the power more.
-                guard !still, !model.isPlaying, case .active(let place) = phase else { return }
+                guard !projector.isCalm, case .active(let place) = phase else { return }
                 projector.mouseGoal = [Float(place.x / space.size.width - 0.5) * 0.018, Float(place.y / space.size.height - 0.5) * 0.017]
             }
         }
@@ -244,6 +251,8 @@ private struct TopBar: View {
                 .buttonStyle(QuietButton())
             Button { model.showsDiskSpace = true } label: { Label("Storage", systemImage: "internaldrive") }
                 .buttonStyle(QuietButton())
+            Button("Settings", systemImage: "gearshape") { model.showsSettings = true }
+                .labelStyle(.iconOnly).buttonStyle(QuietButton()).help("Settings")
             AddMenu(chooseProgram: chooseProgram) { Label("Add game", systemImage: "plus") }
                 .buttonStyle(QuietButton())
         }

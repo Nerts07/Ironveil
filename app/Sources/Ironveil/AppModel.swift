@@ -104,6 +104,9 @@ final class AppModel {
     /// Whether the window about disk space is open, and whether it removes something right now.
     var showsDiskSpace = false
     var showsController = Pads.sample != nil
+    /// Whether the settings are open, and what they say about motion.
+    var showsSettings = false
+    var motion = Motion.saved { didSet { motion.save() } }
     private(set) var isCleaning = false
     /// The question before Steam for Windows is added.
     var asksForSteam = false

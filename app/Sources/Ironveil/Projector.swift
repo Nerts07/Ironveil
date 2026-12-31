@@ -155,8 +155,12 @@ final class Projector {
     }
 
     private(set) var phase = Phase.dark
-    /// Nothing moves by itself: while a game needs the power, or when the player has turned motion off on the Mac.
+    /// Nothing moves by itself: while a game needs the power, or when the player has turned that off here or on the Mac.
     @ObservationIgnored var isCalm = false { didSet { screen.run() } }
+    /// Whether one picture fades into the next, or takes its place at once.
+    @ObservationIgnored var fades = true
+    /// How much is in the air, from 0 to 1. It fades out when all comes to rest, or sparks would hang in the air.
+    @ObservationIgnored private var stir: Float = 0
     /// The texts, buttons and boxes may come in.
     private(set) var hasArrived = false
     @ObservationIgnored let screen = Screen()
@@ -209,7 +213,7 @@ final class Projector {
 
     private func put(_ new: Reel) {
         reel = new
-        start = moment
+        start = fades ? moment : moment - Self.fade
         seed = .random(in: 0..<60)
         // Another weather for every game, also when the player comes back to one.
         weather = (airs.next(), airs.next(), moment)
@@ -219,9 +223,9 @@ final class Projector {
     // MARK: The intro
 
     /// Our name on black, with the living background in its letters. The camera flies through them into the library.
-    func open(isEmpty: Bool) async {
+    func open(withIntro: Bool, isEmpty: Bool) async {
         guard phase == .dark else { return }
-        guard !isCalm else { return skip() }
+        guard withIntro else { return skip() }
         if machine == nil { machine = await starting.value }
         for _ in 0..<40 where waiting == nil && !isEmpty && phase == .dark { try? await Task.sleep(for: .milliseconds(50)) }  // slow artwork
         guard phase == .dark else { return }  // the player was faster
@@ -267,7 +271,10 @@ final class Projector {
         if moment - weather.since > Self.spell { weather = (weather.next, airs.next(), moment) }
         mouse += (mouseGoal - mouse) * (1 - exp(-pull * 4))
         focus += (focusGoal - focus) * (1 - exp(-pull * 9))
-        if abs(focusGoal - focus) < 0.003 { focus = focusGoal }
+        if abs(focusGoal - focus) < 0.003 || !fades { focus = focusGoal }
+        let calm: Float = isCalm && introStart == nil ? 0 : 1
+        stir += (calm - stir) * (1 - exp(-pull * 5))
+        if abs(calm - stir) < 0.01 { stir = calm }
         let away = mouseGoal - mouse, mouseRests = max(abs(away.x), abs(away.y)) < 0.0001
         if mouseRests { mouse = mouseGoal }
         guard let machine, reel != nil, let layer = screen.layer as? CAMetalLayer, layer.drawableSize.width > 1 else { return (introStart != nil, false) }
@@ -277,7 +284,7 @@ final class Projector {
             commands.commit()
         }
         let isFast = isChanging || !mouseRests || focus != focusGoal
-        return (isAwake || isFast, isFast)
+        return (isAwake || isFast || stir != calm, isFast)
     }
 
     /// The picture of this moment, without the dark parts behind the texts. The next change begins with it.
@@ -306,7 +313,7 @@ final class Projector {
         wish.zoom = Float(1.085 + 0.022 * sin(moment * 0.113))  // enough to hide the edges
         wish.time = Float(moment)
         wish.progress = Float(min(max(time / Self.fade, 0), 1))
-        wish.life = Float(min(max((time - Self.fade * 0.5) / 1.6, 0), 1))
+        wish.life = stir * Float(min(max((time - Self.fade * 0.5) / 1.6, 0), 1))
         wish.blend = Float(min(max((moment - weather.since - (Self.spell - Self.turnOfWeather)) / Self.turnOfWeather, 0), 1))
         (wish.air, wish.coming) = (weather.now, weather.next)
         (wish.seed, wish.kind, wish.scrim) = (seed, reel.kind, scrim ? 1 : 0)

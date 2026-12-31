@@ -1,0 +1,56 @@
+import SwiftUI
+
+/// What may move in Ironveil's window. Each can be turned off without the others.
+struct Motion: Equatable {
+    var intro = true
+    var background = true
+    var transitions = true
+
+    /// On, until the player has turned something off.
+    static var saved: Motion {
+        func isOn(_ key: String) -> Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+        return Motion(intro: isOn("showsIntro"), background: isOn("movesBackground"), transitions: isOn("showsTransitions"))
+    }
+
+    func save() {
+        UserDefaults.standard.set(intro, forKey: "showsIntro")
+        UserDefaults.standard.set(background, forKey: "movesBackground")
+        UserDefaults.standard.set(transitions, forKey: "showsTransitions")
+    }
+}
+
+/// The settings of Ironveil itself. Those of a game are in its options.
+struct SettingsView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    var body: some View {
+        @Bindable var model = model
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Settings").font(.title(28)).accessibilityAddTraits(.isHeader)
+                    Text("Choose what moves in Ironveil.").font(.system(size: 13)).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Close", systemImage: "xmark") { dismiss() }
+                    .labelStyle(.iconOnly).buttonStyle(.plain).font(.system(size: 14, weight: .bold)).foregroundStyle(.secondary)
+                    .padding(6).contentShape(.rect).keyboardShortcut(.cancelAction)
+            }
+            .padding(.bottom, 14)
+            Row("Intro", "The short film when Ironveil opens.", $model.motion.intro)
+            Row("Moving background", "Turning wheels, light, sparks and smoke. Off saves battery.", $model.motion.background)
+            Row("Transitions", "Fades, slides and waves when you choose a game or open a page.", $model.motion.transitions)
+            if still {
+                Text("“Reduce motion” is on in macOS, so the intro and the background rest anyway.")
+                    .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 14)
+            }
+        }
+        .padding(28)
+        .frame(width: 440)
+        .background(Color.night)
+        .preferredColorScheme(.dark)
+        .tint(.ember)
+    }
+}
