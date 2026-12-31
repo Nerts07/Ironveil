@@ -251,8 +251,8 @@ private struct TopBar: View {
                 .buttonStyle(QuietButton())
             Button { model.showsDiskSpace = true } label: { Label("Storage", systemImage: "internaldrive") }
                 .buttonStyle(QuietButton())
-            Button("Settings", systemImage: "gearshape") { model.showsSettings = true }
-                .labelStyle(.iconOnly).buttonStyle(QuietButton()).help("Settings")
+            Button { model.showsSettings = true } label: { Label("Settings", systemImage: "gearshape") }
+                .buttonStyle(QuietButton())
             AddMenu(chooseProgram: chooseProgram) { Label("Add game", systemImage: "plus") }
                 .buttonStyle(QuietButton())
         }
