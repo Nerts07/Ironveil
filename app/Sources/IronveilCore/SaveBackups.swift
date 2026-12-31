@@ -133,7 +133,8 @@ public struct SaveBackups: Sendable {
     /// the player's sign-in.
     private static let ignoredInAppData: Set = [
         "local/temp", "local/microsoft", "locallow/microsoft", "roaming/microsoft", "local/steam", "local/crashdumps",
-        "local/d3dscache", "local/nvidia corporation", "local/unrealengine", "local/mod.io",
+        "local/d3dscache", "local/nvidia corporation", "local/unrealengine", "local/mod.io", "local/epicgameslauncher",
+        "local/unrealenginelauncher",
     ]
     private static let ignoredInUser: Set = [
         "desktop", "downloads", "contacts", "favorites", "links", "searches", "music", "pictures", "videos",
@@ -145,6 +146,7 @@ public struct SaveBackups: Sendable {
     /// How deep to look for them. Unreal Engine's lie three folders deep, and a whole game has too many files.
     private static let depth = 5
     private static let steamGames = "Program Files (x86)/Steam/steamapps/common"
+    private static let epicGames = "Program Files/Epic Games"
     private static let list = "backup.json"
 
     /// The saves as they are now. For Steam, by game, so that restoring one leaves the others alone.
@@ -155,6 +157,8 @@ public struct SaveBackups: Sendable {
             files = userFiles() + saveFolderFiles(.game, "")
         case .steam:
             files = userFiles() + saveFolderFiles(.drive, Self.steamGames)
+        case .epic:
+            files = userFiles() + saveFolderFiles(.drive, Self.epicGames)
         case .mac:
             break  // it keeps them where its makers want, and Ironveil does not know where
         case .oldMac:

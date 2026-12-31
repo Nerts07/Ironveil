@@ -35,6 +35,10 @@ add_executable(trackpad_steps_test trackpad_steps_test.cpp)
 target_link_libraries(trackpad_steps_test PRIVATE ironveil_common)
 add_test(NAME trackpad_steps COMMAND trackpad_steps_test)
 
+add_executable(store_games_test store_games_test.c)
+target_include_directories(store_games_test PRIVATE ${PROJECT_SOURCE_DIR}/tools)
+add_test(NAME store_games COMMAND store_games_test)
+
 # The compiled shaders in the repository, in both formats, must match their source. Skipped on a Mac without DXC or Wine.
 add_test(NAME compiled_shaders_are_current COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/check_compiled_shaders.sh)
 set_tests_properties(compiled_shaders_are_current PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 2)

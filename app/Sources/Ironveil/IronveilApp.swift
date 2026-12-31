@@ -19,6 +19,7 @@ struct IronveilApp: App {
                 CommandGroup(replacing: .newItem) {
                     Button("Add Game…") { delegate.chooseProgram() }.keyboardShortcut("o")
                     Button("Open Steam") { delegate.openSteam() }
+                    Button("Open Epic Games") { delegate.openEpic() }
                     Button("Find Mac Games") { delegate.findMacGames() }
                     Button("Search Games…") { delegate.showAllGames() }
                     Divider()
@@ -146,6 +147,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func lookForUpdate() {
         showWindow()
         model.lookForUpdate(asked: true)
+    }
+
+    func openEpic() {
+        showWindow()
+        model.openEpic()
     }
 
     func openSteam() {

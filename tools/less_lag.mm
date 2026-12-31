@@ -648,7 +648,7 @@ __attribute__((constructor)) void Start(int count, char** words) {
     // The program is the second word, or with Wine 12 the first. Wine 12 moves the words but not their number, so the second
     // one is missing when a game has no options.
     for (int i = 0; i < std::min(count, 2) && words[i]; ++i)
-        if (strcasestr(words[i], "steamwebhelper") || strcasestr(words[i], "\\steam.exe")) return;
+        if (strcasestr(words[i], "steamwebhelper") || strcasestr(words[i], "\\steam.exe") || strcasestr(words[i], "EpicGamesLauncher")) return;
     _dyld_register_func_for_add_image(ImageLoaded);
 }
 

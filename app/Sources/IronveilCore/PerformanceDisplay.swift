@@ -9,9 +9,9 @@ enum PerformanceDisplay {
     static func environment(for game: Game, in paths: AppPaths, openGL: URL? = InsertedLibrary.glDisplay.bundled()) -> [String: String] {
         guard game.settings.performance || game.steamGames.values.contains(where: \.performance) else { return [:] }
         var environment = ["MTL_HUD_ELEMENTS": elements]
-        // Steam's own windows draw with Metal, too. So our parts inside Wine turn the display on for its games only, see
+        // The stores' own windows draw with Metal, too. So our parts inside Wine turn the display on for its games only, see
         // tools/driver/names.cpp and tools/app_name.c.
-        if game.settings.performance { environment[game.kind == .steam ? "IRONVEIL_PERFORMANCE" : "MTL_HUD_ENABLED"] = "1" }
+        if game.settings.performance { environment[game.kind.isStore ? "IRONVEIL_PERFORMANCE" : "MTL_HUD_ENABLED"] = "1" }
         if game.kind.usesWine { environment["IRONVEIL_GL_DISPLAY"] = InsertedLibrary.glDisplay.install(from: openGL, in: paths) }
         return environment
     }

@@ -5,10 +5,10 @@ extension PictureSize {
     var name: String { self == .sharp ? "Retina" : "Original Resolution" }
     var symbol: String { self == .sharp ? "square.grid.4x3.fill" : "square.grid.2x2.fill" }
 
-    func note(forSteam: Bool) -> String {
+    func note(forStore: Bool) -> String {
         switch self {
         case .sharp: "Clear and smooth, easy on your eyes."
-        case .original: forSteam ? "Pixelated. Pick it if games run slowly or don't fit the screen." : "Pixelated, but faster. Pick it if the game runs slowly or doesn't fit the screen."
+        case .original: forStore ? "Pixelated. Pick it if games run slowly or don't fit the screen." : "Pixelated, but faster. Pick it if the game runs slowly or doesn't fit the screen."
         }
     }
 }
@@ -28,7 +28,7 @@ struct WaysToPlay: View {
                 HStack(spacing: 12) {
                     Image(systemName: "play.fill").font(.system(size: 18, weight: .bold))
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(item.isSteamItself ? "Open Steam" : "Play").font(.system(size: 18, weight: .bold))
+                        Text(item.store.map { "Open \($0)" } ?? "Play").font(.system(size: 18, weight: .bold))
                         if picture == .original { Text(picture.name).font(.system(size: 11, weight: .semibold)).opacity(0.75) }
                     }
                 }
@@ -67,10 +67,10 @@ struct WaysList: View {
             Text("Screen mode").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
                 .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 2)
             ForEach(PictureSize.allCases, id: \.self) { way in
-                WayRow(way: way, isChosen: way == picture, note: way.note(forSteam: item.isSteamItself)) { choose(way) }
+                WayRow(way: way, isChosen: way == picture, note: way.note(forStore: item.store != nil)) { choose(way) }
             }
-            if item.isSteamItself {
-                Text("Also for games that you start inside Steam.").font(.system(size: 11)).foregroundStyle(.secondary)
+            if let store = item.store {
+                Text("Also for games that you start inside \(store).").font(.system(size: 11)).foregroundStyle(.secondary)
                     .padding(.horizontal, 12).padding(.vertical, 6)
             }
         }

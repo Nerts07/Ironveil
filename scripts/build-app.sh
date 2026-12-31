@@ -17,7 +17,7 @@ cp app/Info.plist "$app/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$(date +%Y%m%d.%H%M%S)" "$app/Contents/Info.plist"
 cp app/Icon.icns "$app/Contents/Resources/Helmet.icns"  # a new icon needs a new name here and in Info.plist
 cp app/Exe.icns app/Scenes.metal app/Cinema.metal app/Controller.png app/Stick.png "$app/Contents/Resources/"
-cp runtime/manifest.json runtime/manifest-arm64.json runtime/mac32.json runtime/steam.json "$app/Contents/Resources/"
+cp runtime/manifest.json runtime/manifest-arm64.json runtime/mac32.json runtime/steam.json runtime/epic.json "$app/Contents/Resources/"
 scripts/build-steam-helper.sh "$app/Contents/Resources/steam_webhelper.exe"
 scripts/build-controllers.sh "$app/Contents/Resources/controllers"
 scripts/build-app-name.sh "$app/Contents/Resources/app_name.dylib"

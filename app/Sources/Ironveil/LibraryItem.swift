@@ -35,8 +35,16 @@ enum LibraryItem: Identifiable, Equatable {
         }
     }
 
-    var isSteamItself: Bool {
-        if case .game(let game) = self { game.kind == .steam } else { false }
+    var isSteamItself: Bool { store == "Steam" }
+
+    /// The short name of a store that is an entry of its own, Steam or Epic Games. Nil for a game.
+    var store: String? {
+        guard case .game(let game) = self else { return nil }
+        return switch game.kind {
+        case .steam: "Steam"
+        case .epic: "Epic Games"
+        case .windows, .oldMac, .mac: nil
+        }
     }
 
     /// Where it comes from, in a word or two.
@@ -48,7 +56,7 @@ enum LibraryItem: Identifiable, Equatable {
             case .windows: "Windows game"
             case .oldMac: "32-bit Mac game"
             case .mac: "Mac game"
-            case .steam: "Buy, install and play Windows games"
+            case .steam, .epic: "Buy, install and play Windows games"
             }
         }
     }
@@ -71,7 +79,7 @@ struct ArtSource: Sendable {
             (steam, self.game, self.icon) = (SteamArtwork(for: game), nil, FileManager.default.fileExists(atPath: icon.path) ? icon : nil)
         }
         let files = [steam?.cover, steam?.hero, steam?.logo, icon].map { $0?.path ?? "-" }
-        mark = files.joined(separator: "|") + (item.isSteamItself ? "" : item.name)
+        mark = files.joined(separator: "|") + (item.store == nil ? item.name : "")
     }
 }
 

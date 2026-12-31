@@ -70,8 +70,8 @@ extension AppModel {
 
     // MARK: What the menus and dragging do
 
-    /// Steam always stands first, so it cannot be moved, hidden or put away.
-    func canOrganize(_ item: LibraryItem) -> Bool { !item.isSteamItself }
+    /// The stores always stand first, so they cannot be moved, hidden or put away.
+    func canOrganize(_ item: LibraryItem) -> Bool { item.store == nil }
 
     func setFavorite(_ item: LibraryItem, _ wanted: Bool) {
         organize(wanted ? "\(item.name) is a favorite now" : "\(item.name) is no longer a favorite") { $0.setFavorite(item.id, wanted) }
@@ -172,9 +172,9 @@ final class Dragging {
             if order != before { order = before }
             return
         }
-        // Only one that shows itself here can be passed. Steam stays first.
+        // Only one that shows itself here can be passed. The stores stay first.
         guard canSort, let over = boxes.first(where: { $0.value.frame.contains(place) && order.contains($0.key) })?.key, over != item.id,
-              items.first(where: { $0.id == over })?.isSteamItself == false,
+              items.first(where: { $0.id == over }).map({ $0.store == nil }) == true,
               let from = order.firstIndex(of: item.id), let to = order.firstIndex(of: over)
         else { return }
         let places = order.map { boxes[$0] }
@@ -433,7 +433,7 @@ struct GameBox: View {
         if state.isActive {
             Button("Stop") { model.stop(item) }
         } else {
-            Button(item.isSteamItself ? "Open Steam" : "Play") {
+            Button(item.store.map { "Open \($0)" } ?? "Play") {
                 model.selection = item.id
                 model.play(item)
             }

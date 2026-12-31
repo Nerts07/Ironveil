@@ -64,7 +64,7 @@ struct RequestView: View {
         return switch request.game.kind {
         case .mac: "macOS runs it, as if you had opened it yourself. Ironveil adds exact mouse movement, a frame counter, and a place beside your other games."
         case .oldMac: "Only play games you trust. A 32-bit Mac game can reach all your files.\n\nThe first one needs a 17 MB download: 32Silicon, a free program that Apple has not checked."
-        case .windows, .steam: "Only play games you trust. It can read and change everything in this folder:"
+        case .windows, .steam, .epic: "Only play games you trust. It can read and change everything in this folder:"
         }
     }
 }
@@ -169,6 +169,25 @@ struct AddSteamView: View {
     }
 }
 
+/// Asked once, before the Epic Games launcher is downloaded.
+struct AddEpicView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Card(
+            title: "Add Epic Games?",
+            text: model.setup == .ready
+                ? "Your Windows games from Epic, on this Mac. You sign in yourself, and Ironveil never sees your password.\n\nNeeds 2 GB of space. When Epic's first window opens, click Update.\n\nOnline games with strict anti-cheat, such as Fortnite, do not run on a Mac this way."
+                : "Finish the one-time download first."
+        ) {
+            Sign(name: "bag.fill")
+        } buttons: {
+            Button("Cancel") { model.asksForEpic = false }.buttonStyle(QuietButton()).keyboardShortcut(.cancelAction)
+            Button("Add Epic Games") { model.addEpic() }.buttonStyle(EmberButton()).keyboardShortcut(.defaultAction).disabled(model.setup != .ready)
+        }
+    }
+}
+
 /// A game wants another engine or picture than Steam runs with.
 struct RestartView: View {
     @Environment(AppModel.self) private var model
@@ -239,6 +258,7 @@ struct RemoveView: View {
         if game.kind == .mac { return "It only leaves this library. The game and its saves stay on your Mac." }
         let gone = switch game.kind {
         case .steam: "Steam, all games in it, and saves that are only on this Mac will be deleted. Games you bought stay in your Steam account."
+        case .epic: "Epic Games, all games in it, and saves that are only on this Mac will be deleted. Games you own stay in your Epic account."
         case .oldMac, .mac: "Its saves and settings in Ironveil will be deleted. The game itself stays on your Mac."
         case .windows:
             game.executable.path.hasPrefix(model.paths.folder(for: game.id).driveC.path)

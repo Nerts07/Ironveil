@@ -21,6 +21,7 @@ public enum IronveilError: LocalizedError, Equatable {
     case scriptApp(name: String)
     case unknownScript(name: String)
     case steamDidNotStart
+    case epicNotInstalled
     case backupIncomplete
     case rosettaMissing
     case updateBlocked
@@ -47,6 +48,7 @@ public enum IronveilError: LocalizedError, Equatable {
         case .scriptApp(let name): "Ironveil cannot play \(name) yet. It starts in an unusual way."
         case .unknownScript(let name): "Ironveil does not know \(name). It can open Valve's, such as hl.sh."
         case .steamDidNotStart: "Steam did not finish. Check your internet and open it again. It continues where it stopped."
+        case .epicNotInstalled: "Epic Games was not installed. Check your internet, and that 2 GB are free. Then open it again."
         case .backupIncomplete: "This backup is incomplete, so nothing was changed. Try another one."
         case .rosettaMissing: "Your Mac needs Rosetta first, a free part of macOS from Apple. Open the Terminal app, enter this line, and then try again:\nsoftwareupdate --install-rosetta"
         case .updateBlocked: "macOS does not let Ironveil change itself here. Move it to your Applications folder and open it there, or download the new version yourself."

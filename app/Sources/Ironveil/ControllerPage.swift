@@ -80,7 +80,7 @@ struct ControllerPage: View {
                 Button("Reset all") { layout = ControllerLayout() }.buttonStyle(QuietButton()).disabled(layout.isUsual)
             }
             .padding(.top, 22)
-            Text("For all Windows games. Works from the next start\(model.steam.map { model.running.contains($0.id) } == true ? ", so close Steam once" : "").")
+            Text("For all Windows games. Works from the next start\(model.openStore.map { ", so close \($0) once" } ?? "").")
                 .font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 16)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

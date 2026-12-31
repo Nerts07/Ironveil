@@ -1,0 +1,7 @@
+{
+  "version": "20.3.3",
+  "file": "EpicInstaller.msi",
+  "url": "https://epicgames-download1.akamaized.net/Builds/UnrealEngineLauncher/Installers/Windows/EpicInstaller-20.3.3.msi",
+  "sha256": "d55d79710edfeaa107a62f2ea007bec1eeeac8b715a43c2ba3858eec7bc60337",
+  "license": "Epic Games Store End User License Agreement"
+}

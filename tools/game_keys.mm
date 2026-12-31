@@ -77,9 +77,9 @@ void StepIn() {
 }
 
 __attribute__((constructor)) void Start(int count, char** words) {
-    // Steam's own windows are no game. The second word can be missing, see tools/less_lag.mm.
+    // The windows of Steam and of the Epic Games launcher are no game. The second word can be missing, see tools/less_lag.mm.
     for (int i = 0; i < std::min(count, 2) && words[i]; ++i)
-        if (strcasestr(words[i], "steamwebhelper") || strcasestr(words[i], "\\steam.exe")) return;
+        if (strcasestr(words[i], "steamwebhelper") || strcasestr(words[i], "\\steam.exe") || strcasestr(words[i], "EpicGamesLauncher")) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (NSApp) return StepIn();
         // Asking for the app would make one, and it would not be Wine's.

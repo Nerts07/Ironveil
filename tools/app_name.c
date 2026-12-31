@@ -11,6 +11,7 @@
 // When something here fails, the program goes on as "wine". A name is not worth a game that does not start.
 #include "late_load.h"
 #include "steam_dock.h"
+#include "store_games.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <copyfile.h>
 #include <errno.h>
@@ -22,18 +23,6 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-
-// Wine's programs get their Windows path as the first word.
-static bool name_from_steam(int count, char** words, char* name, size_t size) {
-    static const char common[] = "\\steamapps\\common\\";
-    const char* folder = count > 1 ? strcasestr(words[1], common) : NULL;
-    if (!folder) return false;
-    folder += sizeof common - 1;
-    const char* end = strchr(folder, '\\');
-    if (!end || end == folder || (size_t)(end - folder) >= size) return false;
-    snprintf(name, size, "%.*s", (int)(end - folder), folder);
-    return true;
-}
 
 // Each game in Steam can have settings of its own. IRONVEIL_GAMES has a line for each: the name of its folder, and then variables
 // as NAME=VALUE, with tabs between them. An empty value removes a variable. SteamGames.swift writes it.
@@ -95,7 +84,7 @@ __attribute__((constructor)) static void start(int count, char** words) {
     const char* folder = getenv("IRONVEIL_APP_NAME_FOLDER");
     char name[NAME_MAX];
     if (!given || !folder) return;
-    if (name_from_steam(count, words, name, sizeof name)) {
+    if (count > 1 && name_from_store(words[1], name, sizeof name)) {  // Wine's programs get their Windows path as the first word
         // Metal reads this when the game asks for the graphics chip. Steam's own programs do not get it.
         if (getenv("IRONVEIL_PERFORMANCE")) setenv("MTL_HUD_ENABLED", "1", 1);
         take_settings(name);

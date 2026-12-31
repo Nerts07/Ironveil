@@ -162,6 +162,7 @@ extension AppPaths {
         switch game.kind {
         case .oldMac: return [folder.homeCaches]
         case .mac: return []
+        case .epic: return [folder.shaderCache, cache(game.executable.lastPathComponent)]
         case .windows: return [folder.shaderCache, cache(game.executable.lastPathComponent)]
         case .steam:
             let own = ["steam.exe", "steamwebhelper.exe", "steamwebhelper_real.exe", "steamsysinfo.exe", "gameoverlayui64.exe"]

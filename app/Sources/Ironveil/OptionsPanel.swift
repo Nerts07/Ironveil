@@ -21,7 +21,7 @@ struct OptionsPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
-                if case .game(let game) = item, game.kind != .steam {
+                if case .game = item, item.store == nil {
                     TextField("Name", text: $name).textFieldStyle(.plain).font(.title(20)).help("Click to rename")
                 } else {
                     Text(item.name).font(.title(20)).lineLimit(2)
@@ -32,13 +32,13 @@ struct OptionsPanel: View {
                     .padding(6).contentShape(.rect)
             }
             .padding(.horizontal, 26).padding(.top, 30).padding(.bottom, 6)
-            Text(item.isSteamItself ? "For all Steam games that have no options of their own." : "Applies next time you play.")
+            Text(item.isSteamItself ? "For all Steam games that have no options of their own." : item.store.map { "For all games in \($0). Applies next time you open it." } ?? "Applies next time you play.")
                 .font(.system(size: 12)).foregroundStyle(.secondary).padding(.horizontal, 26).padding(.bottom, 10)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if model.picture(of: item) != nil {
                         VStack(alignment: .leading, spacing: 10) {
-                            Label2("Screen mode", settings.picture.note(forSteam: item.isSteamItself))
+                            Label2("Screen mode", settings.picture.note(forStore: item.store != nil))
                             Choices(options: PictureSize.allCases.map { ($0, $0.name) }, value: $settings.picture)
                         }
                         .padding(.vertical, 13)
@@ -161,7 +161,7 @@ struct OptionsPanel: View {
                     Button("Reset options") { reset(game) }.buttonStyle(QuietButton())
                 }
                 if case .game(let game) = item {
-                    Button(game.kind == .steam ? "Remove Steam…" : "Remove game…") { remove(game) }
+                    Button(item.store.map { "Remove \($0)…" } ?? "Remove game…") { remove(game) }
                         .buttonStyle(QuietButton()).disabled(model.running.contains(game.id))
                 }
             }

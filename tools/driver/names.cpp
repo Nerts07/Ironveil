@@ -9,7 +9,8 @@
 // both use the same files.
 //
 // Ironveil starts the first program from such a copy, and what a program starts comes from the same copy by itself. Only Steam
-// needs help here, because its games shall have their own names: the ones of their folders below steamapps\common.
+// needs help here, because its games shall have their own names: the ones of their folders below steamapps\common. The Epic Games
+// launcher gets the same.
 //
 // The name is in IRONVEIL_APP_NAME, and the folder for the copies in IRONVEIL_APP_NAME_FOLDER. tools/app_name.c does the same for
 // Wine with Rosetta. When something here fails, the program starts as before. A name is not worth a game that does not start.
@@ -32,6 +33,7 @@
 
 #include "../replace_import.h"
 #include "../steam_dock.h"
+#include "../store_games.h"
 #include "mac.h"
 
 namespace {
@@ -39,17 +41,6 @@ namespace {
 using Spawn = int (*)(pid_t*, const char*, const posix_spawn_file_actions_t*, const posix_spawnattr_t*, char* const*, char* const*);
 Spawn macos_spawn;
 char folder[PATH_MAX], own_name[NAME_MAX];
-
-bool NameFromSteam(const char* program, char* name, size_t size) {
-    static const char common[] = "\\steamapps\\common\\";
-    const char* begin = strcasestr(program, common);
-    if (!begin) return false;
-    begin += sizeof common - 1;
-    const char* const end = strchr(begin, '\\');
-    if (!end || end == begin || static_cast<size_t>(end - begin) >= size) return false;
-    snprintf(name, size, "%.*s", static_cast<int>(end - begin), begin);
-    return *name != '.' && !strchr(name, '/');
-}
 
 bool EndsWith(const char* text, const char* end) {
     const size_t all = strlen(text), part = strlen(end);
@@ -98,7 +89,7 @@ bool Copy(const char* app, const char* name, char* copy, size_t size) {
 int StartProgram(pid_t* pid, const char* path, const posix_spawn_file_actions_t* files, const posix_spawnattr_t* how, char* const* words, char* const* variables) {
     static const char inside[] = "/Contents/MacOS/wine";
     char name[NAME_MAX], app[PATH_MAX], copy[PATH_MAX], program[PATH_MAX];
-    if (path && EndsWith(path, inside) && strlen(path) < sizeof app && words && words[0] && words[1] && NameFromSteam(words[1], name, sizeof name)) {
+    if (path && EndsWith(path, inside) && strlen(path) < sizeof app && words && words[0] && words[1] && name_from_store(words[1], name, sizeof name)) {
         // Apple's display of the frame rate is for the games, not for Steam's own windows. See PerformanceDisplay.swift.
         size_t count = 0;
         while (variables && variables[count]) ++count;
@@ -138,9 +129,9 @@ void NamesStart() {
     if (count < 1) return;
     // Wine 12 takes the starter's own name out of the words, so the program is the first or the second one.
     if (!words[0]) return;
-    const char* const program = strchr(words[0], '\\') || count < 2 || !words[1] ? words[0] : words[1];
+    const char* const program = strchr(words[0], '\\') || words[0][1] == ':' || count < 2 || !words[1] ? words[0] : words[1];
     char name[NAME_MAX];
-    if (!NameFromSteam(program, name, sizeof name)) strlcpy(name, own_name, sizeof name);
+    if (!name_from_store(program, name, sizeof name)) strlcpy(name, own_name, sizeof name);
 
     // The menu bar takes the name from here, once Wine opens its first window.
     auto* const about = const_cast<CFMutableDictionaryRef>(CFBundleGetInfoDictionary(CFBundleGetMainBundle()));

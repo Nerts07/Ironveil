@@ -29,6 +29,9 @@ func runner(for game: Game, paths: AppPaths) throws -> any Runner {
             paths: paths, runtime: runtime, prefixes: PrefixManager(paths: paths), parts: try .bundled(),
             stage: { print("STAGE \($0)") })
     }
+    if game.kind == .epic {
+        return EpicRunner(paths: paths, runtime: runtime, prefixes: PrefixManager(paths: paths), installer: try EpicRunner.bundledInstaller())
+    }
     return GameRunner(paths: paths, runtime: runtime, prefixes: PrefixManager(paths: paths))
 }
 

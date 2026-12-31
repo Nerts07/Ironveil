@@ -82,9 +82,15 @@ public struct Game: Codable, Identifiable, Equatable, Sendable {
         case mac
         /// Steam for Windows, on a Windows drive of its own.
         case steam
+        /// The Epic Games launcher for Windows, in the same way. See `EpicRunner`.
+        case epic
 
         /// Whether it runs on a Windows drive, with the engines, saves and settings that belong to that.
-        public var usesWine: Bool { self == .windows || self == .steam }
+        public var usesWine: Bool { self == .windows || isStore }
+        /// Whether it is no game itself, but installs and starts games.
+        public var isStore: Bool { self == .steam || self == .epic }
+        /// Older versions of Ironveil do not know these.
+        static let newer: [Kind] = [.mac, .epic]
     }
 
     public let id: UUID
@@ -219,12 +225,12 @@ public struct LibraryStore: Sendable {
     public let url: URL
     public init(url: URL) { self.url = url }
 
-    /// Games for today's Macs have a file of their own. An older Ironveil does not know them, and would put the whole library aside as
-    /// damaged. So it can still be opened, and simply does not show them.
-    private var macGames: URL { url.deletingPathExtension().appendingPathExtension("mac.json") }
+    /// Each kind that came later has a file of its own, such as `library.mac.json`. An older Ironveil does not know it, and would put the
+    /// whole library aside as damaged. So it can still be opened, and simply does not show these.
+    private func file(for kind: Game.Kind) -> URL { url.deletingPathExtension().appendingPathExtension("\(kind.rawValue).json") }
 
     /// A list that cannot be read is kept beside the new one, never overwritten.
-    public func load() throws -> [Game] { try Self.load(url) + Self.load(macGames) }
+    public func load() throws -> [Game] { try Self.load(url) + Game.Kind.newer.flatMap { try Self.load(file(for: $0)) } }
 
     private static func load(_ url: URL) throws -> [Game] {
         guard FileManager.default.fileExists(atPath: url.path) else { return [] }
@@ -243,9 +249,11 @@ public struct LibraryStore: Sendable {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        try encoder.encode(File(games: games.filter { $0.kind != .mac })).write(to: url, options: .atomic)
-        let mac = games.filter { $0.kind == .mac }
-        guard !mac.isEmpty || FileManager.default.fileExists(atPath: macGames.path) else { return }
-        try encoder.encode(File(games: mac)).write(to: macGames, options: .atomic)
+        try encoder.encode(File(games: games.filter { !Game.Kind.newer.contains($0.kind) })).write(to: url, options: .atomic)
+        for kind in Game.Kind.newer {
+            let those = games.filter { $0.kind == kind }, file = file(for: kind)
+            guard !those.isEmpty || FileManager.default.fileExists(atPath: file.path) else { continue }
+            try encoder.encode(File(games: those)).write(to: file, options: .atomic)
+        }
     }
 }

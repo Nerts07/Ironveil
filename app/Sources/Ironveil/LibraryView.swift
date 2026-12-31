@@ -101,6 +101,7 @@ struct LibraryView: View {
         .sheet(item: $model.request) { RequestView(request: $0) }
         .sheet(item: $model.choice) { ChoiceView(choice: $0) }
         .sheet(isPresented: $model.asksForSteam) { AddSteamView() }
+        .sheet(isPresented: $model.asksForEpic) { AddEpicView() }
         .sheet(item: $model.foundGames) { FoundGamesView(found: $0) }
         // Here, above everything, so that it also holds for what the parts of the window ask for themselves.
         .transaction { change in
@@ -272,6 +273,7 @@ struct AddMenu<Content: View>: View {
         Menu {
             Button("Choose a File…", action: chooseProgram)
             Button("Open Steam") { model.openSteam() }
+            Button("Open Epic Games") { model.openEpic() }
             Button("Find Mac Games") { model.findMacGames() }
         } label: {
             label
@@ -340,7 +342,7 @@ private struct PlayButton: View {
             if let picture = model.picture(of: item) {
                 WaysToPlay(item: item, picture: picture, isInFront: isInFront)
             } else {
-                Button { model.play(item) } label: { Label(item.isSteamItself ? "Open Steam" : "Play", systemImage: "play.fill") }
+                Button { model.play(item) } label: { Label(item.store.map { "Open \($0)" } ?? "Play", systemImage: "play.fill") }
                     .buttonStyle(EmberButton(large: true))
                     .keyboardShortcut(isInFront ? .defaultAction : nil)
             }
@@ -357,7 +359,7 @@ private struct PlayButton: View {
             HStack(spacing: 10) {
                 HStack(spacing: 9) {
                     Circle().fill(.green).frame(width: 8, height: 8)
-                    Text(item.isSteamItself ? "Steam is open" : "Playing").font(.system(size: 16, weight: .bold))
+                    Text(item.store.map { "\($0) is open" } ?? "Playing").font(.system(size: 16, weight: .bold))
                 }
                 .padding(.horizontal, 24).frame(height: 54)
                 .background(.white.opacity(0.12), in: .rect(cornerRadius: 15))
@@ -369,7 +371,7 @@ private struct PlayButton: View {
     private var stop: some View {
         Button { model.stop(item) } label: { Label("Stop", systemImage: "stop.fill") }.buttonStyle(QuietButton(large: true))
             .keyboardShortcut(isInFront ? KeyboardShortcut(".") : nil)
-            .help(item.isSteamItself ? "Closes Steam and its games. Unsaved progress is lost." : "Closes the game. Unsaved progress is lost.")
+            .help(item.store.map { "Closes \($0) and its games. Unsaved progress is lost." } ?? "Closes the game. Unsaved progress is lost.")
     }
 }
 
@@ -505,7 +507,7 @@ struct Cover: View {
                     .padding(7).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             }
             if state != .ready && state != .needsSetup {
-                Text(state == .closing ? "Closing" : !state.isRunning ? "Starting" : item.isSteamItself ? "Open" : "Playing").font(.system(size: 10, weight: .bold)).foregroundStyle(.black)
+                Text(state == .closing ? "Closing" : !state.isRunning ? "Starting" : item.store != nil ? "Open" : "Playing").font(.system(size: 10, weight: .bold)).foregroundStyle(.black)
                     .padding(.horizontal, 7).padding(.vertical, 3).background(state.isRunning ? .green : Color.ember, in: .capsule).padding(7)
             }
         }

@@ -125,8 +125,9 @@ final class AppModel {
     /// Where Ironveil Mouse is on this Mac.
     private(set) var mouseApp: URL?
     private(set) var isCleaning = false
-    /// The question before Steam for Windows is added.
+    /// The questions before Steam for Windows and the Epic Games launcher are added.
     var asksForSteam = false
+    var asksForEpic = false
     /// A newer Ironveil, and how far its installation is, once the player wants it.
     private(set) var newVersion: Release?
     private(set) var updating: RuntimeManager.Progress?
@@ -232,15 +233,18 @@ final class AppModel {
     }
 
     var steam: Game? { games.first { $0.kind == .steam } }
+    var epic: Game? { games.first { $0.kind == .epic } }
+    /// The name of a store that is open.
+    var openStore: String? { [steam, epic].compactMap { $0 }.first { running.contains($0.id) }?.name }
 
     // MARK: The library as the player sees it
 
-    /// Everything that can be played, also hidden games: Steam itself, and then the games in the order that the player chose.
+    /// Everything that can be played, also hidden games: the stores, and then the games in the order that the player chose.
     var everything: [LibraryItem] {
-        let own = games.filter { $0.kind != .steam }.map(LibraryItem.game), all = own + steamLibrary.map(LibraryItem.steam)
+        let own = games.filter { !$0.kind.isStore }.map(LibraryItem.game), all = own + steamLibrary.map(LibraryItem.steam)
         let known = Dictionary(all.map { ($0.id, $0) }) { first, _ in first }
         let sorted = shelf.sorted(all.map { Shelf.Entry(id: $0.id, name: $0.name, played: $0.lastPlayed, added: $0.added) })
-        return (steam.map { [.game($0)] } ?? []) + sorted.compactMap { known[$0] }
+        return [steam, epic].compactMap { $0.map(LibraryItem.game) } + sorted.compactMap { known[$0] }
     }
 
     /// What stands on the shelf now, see `Tab`.
@@ -290,8 +294,8 @@ final class AppModel {
         }
     }
 
-    /// Whether a game runs. Steam alone is none.
-    var isPlaying: Bool { !runningInSteam.isEmpty || running.contains { id in id != steam?.id } }
+    /// Whether a game runs. A store alone is none.
+    var isPlaying: Bool { !runningInSteam.isEmpty || running.contains { id in id != steam?.id && id != epic?.id } }
 
     func stop(_ item: LibraryItem) {
         switch item {
@@ -376,7 +380,27 @@ final class AppModel {
         }
     }
 
-    private func addIconOfSteam(_ game: Game) {
+    /// Opens the Epic Games launcher, or asks before it is added.
+    func openEpic() {
+        if let epic { play(epic) } else { asksForEpic = true }
+    }
+
+    func addEpic() {
+        asksForEpic = false
+        guard epic == nil else { return }
+        do {
+            let game = EpicRunner.game(in: paths)
+            games.append(game)
+            try store.save(games)
+            tab = .all
+            selection = LibraryItem.game(game).id
+            play(game)
+        } catch {
+            report("Epic Games was not added", error)
+        }
+    }
+
+    private func addIcon(of game: Game) {
         let icon = paths.folder(for: game.id).icon
         guard !FileManager.default.fileExists(atPath: icon.path),
               let data = try? ExeInspector.inspect(game.executable).icon
@@ -426,6 +450,19 @@ final class AppModel {
                     self.onPrograms()
                 }
             }
+        case .epic:
+            guard let runtime = managers[game.settings.wine.usable]?.installed, let installer = try? EpicRunner.bundledInstaller() else { return nil }
+            return EpicRunner(paths: paths, runtime: runtime, prefixes: prefixes, installer: installer) { stage in
+                Task { @MainActor in
+                    switch stage {
+                    case .downloading(let value): self.wait(game, Wait(text: "Downloading Epic Games", share: value))
+                    case .installing: self.wait(game, Wait(text: "Installing Epic Games"))
+                    case .running:
+                        self.wait(game, nil)
+                        self.addIcon(of: game)
+                    }
+                }
+            }
         case .oldMac:
             return oldMac.map { runtime in
                 OldMacRunner(paths: paths, runtime: runtime) { value in
@@ -441,7 +478,7 @@ final class AppModel {
                     case .installing: self.wait(game, Wait(text: "Installing Steam"))
                     case .running:
                         self.wait(game, nil)
-                        self.addIconOfSteam(game)
+                        self.addIcon(of: game)
                     }
                 }
             }, gameEnded: { end in
@@ -523,7 +560,7 @@ final class AppModel {
                 let outcome = try await runner.run(game, extraEnvironment: [:])
                 await backUpSaves(of: game)
                 // A setup program that the player cancels also ends with a number, so without a reason only a quick end counts.
-                if !stopped.contains(game.id), game.kind != .steam,
+                if !stopped.contains(game.id), !game.kind.isStore,
                    let reason = await EndReason.find(
                     status: outcome.status, started: started, ended: .now,
                     names: [game.name, game.executable.deletingPathExtension().lastPathComponent], early: 15) {
@@ -690,12 +727,12 @@ final class AppModel {
         while hasGamesToClose, Date.now < latest { try? await Task.sleep(for: .milliseconds(50)) }
     }
 
-    /// Which of our games this Mac program is, or nil. Steam's own windows are none, but its games are.
+    /// Which of our games this Mac program is, or nil. The stores' own windows are none, but their games are.
     func kindOfGame(_ app: NSRunningApplication) -> FrontGame.Kind? {
         guard !running.isEmpty else { return nil }
         if macPrograms.values.contains(where: { $0.contains(app.processIdentifier) }) { return .mac }
         guard let program = app.executableURL else { return nil }
-        if FnKey.isWindowsGame(program, besides: games.filter { $0.kind == .steam }, in: paths) { return .windows }
+        if FnKey.isWindowsGame(program, besides: games.filter(\.kind.isStore), in: paths) { return .windows }
         return OldMacRunner.isGame(program, in: paths) ? .oldMac : nil
     }
 
