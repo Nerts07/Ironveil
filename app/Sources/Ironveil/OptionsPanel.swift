@@ -257,8 +257,8 @@ struct Line: View {
     var body: some View { Rectangle().fill(.white.opacity(0.08)).frame(height: 1) }
 }
 
-/// A few choices side by side. The chosen one is bright.
-private struct Choices<Value: Hashable>: View {
+/// A few choices side by side. The chosen one is bright. The settings have the same.
+struct Choices<Value: Hashable>: View {
     let options: [(value: Value, name: String)]
     @Binding var value: Value
     @Environment(\.isEnabled) private var isEnabled

@@ -112,6 +112,13 @@ final class AppModel {
     var windowsMouse = UserDefaults.standard.object(forKey: "windowsMouse") as? Bool ?? true {
         didSet { UserDefaults.standard.set(windowsMouse, forKey: "windowsMouse") }
     }
+    /// How soon a longer swipe on the trackpad goes on in a game: 0 is slow and 2 fast. Only with `windowsMouse`.
+    var trackpadPace = UserDefaults.standard.object(forKey: "trackpadPace") as? Int ?? 1 {
+        didSet { UserDefaults.standard.set(trackpadPace, forKey: "trackpadPace") }
+    }
+    var invertsTrackpad = UserDefaults.standard.bool(forKey: "invertsTrackpad") {
+        didSet { UserDefaults.standard.set(invertsTrackpad, forKey: "invertsTrackpad") }
+    }
     /// How far the download of Ironveil Mouse is, and what went wrong with it.
     private(set) var mouseDownload: Double?
     private(set) var mouseProblem: String?

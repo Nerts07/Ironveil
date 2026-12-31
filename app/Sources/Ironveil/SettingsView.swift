@@ -39,7 +39,19 @@ struct SettingsView: View {
                     .padding(6).contentShape(.rect).keyboardShortcut(.cancelAction)
             }
             .padding(.bottom, 14)
-            Row("Windows mouse", "In games, the mouse moves evenly and each wheel notch counts once. Trackpads stay as they are.", $model.windowsMouse)
+            Row("Windows mouse", "In games, the mouse moves evenly and each wheel notch counts once. On a trackpad, a short swipe is one step.", $model.windowsMouse)
+            if model.windowsMouse {
+                VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label2("Long swipes on the trackpad", "How fast the steps follow each other in Windows games.")
+                        Choices(options: [(0, "Slow"), (1, "Normal"), (2, "Fast")], value: $model.trackpadPace)
+                    }
+                    .padding(.vertical, 13)
+                    Line()
+                    Row("Invert trackpad", model.invertsTrackpad ? "Fingers up is wheel down." : "Fingers up is wheel up.", $model.invertsTrackpad)
+                }
+                .padding(.leading, 20)
+            }
             HStack {
                 Label2("Ironveil Mouse", model.mouseProblem ?? "A steady wheel and exact movement in every other game and app, too. An app of its own.")
                 Spacer(minLength: 16)
