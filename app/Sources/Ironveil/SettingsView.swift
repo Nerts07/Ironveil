@@ -40,6 +40,18 @@ struct SettingsView: View {
             }
             .padding(.bottom, 14)
             Row("Windows mouse", "In games, the mouse moves evenly and each wheel notch counts once. Trackpads stay as they are.", $model.windowsMouse)
+            HStack {
+                Label2("Ironveil Mouse", model.mouseProblem ?? "A steady wheel and exact movement in every other game and app, too. An app of its own.")
+                Spacer(minLength: 16)
+                if let share = model.mouseDownload {
+                    ProgressView(value: share).frame(width: 80)
+                } else {
+                    Button(model.mouseApp == nil ? "Get" : "Open") { model.openMouseApp() }.buttonStyle(QuietButton())
+                }
+            }
+            .padding(.vertical, 13)
+            .onAppear { model.findMouseApp() }
+            Line()
             Row("Intro", "The short film when Ironveil opens.", $model.motion.intro)
             Row("Moving background", "Turning wheels, light, sparks and smoke. Off saves battery.", $model.motion.background)
             Row("Transitions", "Fades, slides and waves when you choose a game or open a page.", $model.motion.transitions)

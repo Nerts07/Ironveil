@@ -109,6 +109,31 @@ import Testing
         try await refuses(.updateNeedsMacOS(version: "99.0")) { try await makeApp($0, $1, version: "0.2", system: "99.0") }
     }
 
+    @Test func bringsIronveilMouse() async throws {
+        let scratch = try Scratch(), manager = FileManager.default, file = MouseInstaller.file
+        let app = try await makeApp(scratch, "new/Ironveil Mouse.app", version: "0.2"), zip = scratch.url.appending(path: "server.zip")
+        try await Tool.check(URL(filePath: "/usr/bin/ditto"), ["-c", "-k", "--keepParent", app.path, zip.path])
+        let release = try #require(try Release(answer: answer(tag: "v0.2", hash: RuntimeManager.sha256(of: zip), name: file), file: file))
+        let locked = scratch.url.appending(path: "locked"), open = scratch.url.appending(path: "home/Applications")
+        try manager.createDirectory(at: locked, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o555])
+        func installer(_ identifier: String) -> MouseInstaller {
+            MouseInstaller(paths: AppPaths(root: scratch.url.appending(path: "root")), identifier: identifier, folders: [locked, open], latest: { release }) { _, file, progress in
+                try FileManager.default.copyItem(at: zip, to: file)
+                progress(1)
+            }
+        }
+        await #expect(throws: IronveilError.damagedArchive(file: file)) { try await installer("com.example.other").install() }
+        #expect(try manager.contentsOfDirectory(atPath: open.path).isEmpty)
+        let place = try await installer(identifier).install()
+        #expect(place.path == open.path + "/Ironveil Mouse.app" && manager.fileExists(atPath: place.path + "/Contents/MacOS/run"))
+        // One that is there already stays.
+        try scratch.write("home/Applications/Ironveil Mouse.app/own.txt")
+        #expect(try await installer(identifier).install() == place && manager.fileExists(atPath: place.path + "/own.txt"))
+        // Without a release, there is a clear word.
+        let none = MouseInstaller(paths: AppPaths(root: scratch.url), identifier: identifier, folders: [open], latest: { nil })
+        await #expect(throws: IronveilError.self) { try await none.install() }
+    }
+
     @Test func saysWhenItMayNotChangeItself() async throws {
         let scratch = try Scratch()
         let (updater, release) = try await setUp(scratch) { try await makeApp(scratch, $0, version: "0.2") }

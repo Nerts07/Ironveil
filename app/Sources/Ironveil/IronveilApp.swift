@@ -23,6 +23,7 @@ struct IronveilApp: App {
                     Button("Search Games…") { delegate.showAllGames() }
                     Divider()
                     Button("Controller…") { delegate.showController() }
+                    Button("Ironveil Mouse…") { delegate.showMouseApp() }
                     Button("Storage…") { delegate.showStorage() }
                 }
             }
@@ -170,6 +171,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func showSettings() {
         showWindow()
         model.showsSettings = true
+    }
+
+    /// Without it, the settings say what it is and have the button to get it.
+    func showMouseApp() {
+        model.findMouseApp()
+        if model.mouseApp == nil { showSettings() } else { model.openMouseApp() }
     }
 
     func showStorage() {

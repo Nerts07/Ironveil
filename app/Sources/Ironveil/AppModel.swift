@@ -1,5 +1,6 @@
 import AppKit
 import IronveilCore
+import MouseCore
 import Observation
 
 /// The state behind the window. Everything here runs on the main thread. Slow work happens in the core library.
@@ -111,6 +112,11 @@ final class AppModel {
     var windowsMouse = UserDefaults.standard.object(forKey: "windowsMouse") as? Bool ?? true {
         didSet { UserDefaults.standard.set(windowsMouse, forKey: "windowsMouse") }
     }
+    /// How far the download of Ironveil Mouse is, and what went wrong with it.
+    private(set) var mouseDownload: Double?
+    private(set) var mouseProblem: String?
+    /// Where Ironveil Mouse is on this Mac.
+    private(set) var mouseApp: URL?
     private(set) var isCleaning = false
     /// The question before Steam for Windows is added.
     var asksForSteam = false
@@ -665,6 +671,32 @@ final class AppModel {
         guard !running.isEmpty else { return nil }
         if FnKey.isWindowsGame(program, besides: games.filter { $0.kind == .steam }, in: paths) { return .windows }
         return OldMacRunner.isGame(program, in: paths) ? .oldMac : nil
+    }
+
+    // MARK: Ironveil Mouse
+
+    /// The player may have moved or removed it.
+    func findMouseApp() { mouseApp = NSWorkspace.shared.urlForApplication(withBundleIdentifier: MouseApp.identifier) }
+
+    /// Opens Ironveil Mouse, and gets it first when it is not there.
+    func openMouseApp() {
+        findMouseApp()
+        guard mouseDownload == nil else { return }
+        if let mouseApp { NSWorkspace.shared.openApplication(at: mouseApp, configuration: .init()); return }
+        mouseProblem = nil
+        mouseDownload = 0
+        Task {
+            defer { mouseDownload = nil }
+            do {
+                let place = try await MouseInstaller(paths: paths, identifier: MouseApp.identifier).install { share in
+                    Task { @MainActor [weak self] in if let now = self?.mouseDownload { self?.mouseDownload = max(now, share) } }
+                }
+                mouseApp = place
+                try await NSWorkspace.shared.openApplication(at: place, configuration: .init())
+            } catch {
+                mouseProblem = error.localizedDescription
+            }
+        }
     }
 
     // MARK: Saves

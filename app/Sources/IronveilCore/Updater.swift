@@ -45,19 +45,46 @@ public struct Release: Equatable, Sendable {
     }
 
     /// Reads GitHub's answer. Nil for a release without a file that can be checked, or with another kind of tag.
-    init?(answer: Data) throws {
+    init?(answer: Data, file: String = Self.file) throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let answer = try decoder.decode(Answer.self, from: answer)
         guard let version = AppVersion(answer.tagName),
-              let asset = answer.assets.first(where: { $0.name == Self.file }), asset.browserDownloadUrl.scheme == "https",
+              let asset = answer.assets.first(where: { $0.name == file }), asset.browserDownloadUrl.scheme == "https",
               let digest = asset.digest, digest.hasPrefix("sha256:")
         else { return nil }
         self.version = version
         notes = (answer.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         archive = .init(
-            version: version.description, file: Self.file, url: asset.browserDownloadUrl,
+            version: version.description, file: file, url: asset.browserDownloadUrl,
             sha256: String(digest.dropFirst("sha256:".count)), license: "")
+    }
+
+    /// Asks GitHub for the latest version. It leaves out drafts and previews by itself. Nil when nothing was released yet.
+    static func latest(at feed: URL = feed, file: String = file) async throws -> Release? {
+        var request = URLRequest(url: feed, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        let (answer, response) = try await URLSession.shared.data(for: request)
+        switch (response as? HTTPURLResponse)?.statusCode {
+        case 200: return try Release(answer: answer, file: file)
+        case 404: return nil
+        default: throw URLError(.badServerResponse)
+        }
+    }
+
+    /// Whether `app` is the one that this release promises: whole, in this version, and made for this macOS.
+    func check(_ app: URL, identifier: String) async throws {
+        let info = NSDictionary(contentsOf: app.appending(path: "Contents/Info.plist"))
+        guard info?["CFBundleIdentifier"] as? String == identifier,
+              (info?["CFBundleShortVersionString"] as? String).flatMap(AppVersion.init) == version,
+              try await Tool.run(URL(filePath: "/usr/bin/codesign"), ["--verify", "--deep", "--strict", app.path]) == 0
+        else { throw IronveilError.damagedArchive(file: archive.file) }
+
+        let system = ProcessInfo.processInfo.operatingSystemVersion
+        if let needed = (info?["LSMinimumSystemVersion"] as? String).flatMap(AppVersion.init),
+           let own = AppVersion("\(system.majorVersion).\(system.minorVersion).\(system.patchVersion)"), needed > own {
+            throw IronveilError.updateNeedsMacOS(version: needed.description)
+        }
     }
 }
 
@@ -88,17 +115,8 @@ public struct Updater: Sendable {
         self.init(paths: paths, app: bundle.bundleURL, identifier: identifier, current: current)
     }
 
-    /// Asks GitHub for the latest version. Nil when this one is as new. GitHub leaves out drafts and previews by itself.
-    public func newest() async throws -> Release? {
-        var request = URLRequest(url: Release.feed, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        let (answer, response) = try await URLSession.shared.data(for: request)
-        switch (response as? HTTPURLResponse)?.statusCode {
-        case 200: return try Release(answer: answer).flatMap { $0.version > current ? $0 : nil }
-        case 404: return nil  // nothing was released yet
-        default: throw URLError(.badServerResponse)
-        }
-    }
+    /// Nil when this one is as new.
+    public func newest() async throws -> Release? { try await Release.latest().flatMap { $0.version > current ? $0 : nil } }
 
     /// Downloads the new app, checks it, and puts it in the place of this one. The program that runs is still the old one until
     /// `restart`. Call this only while no game runs, because games use files inside the app.
@@ -119,26 +137,11 @@ public struct Updater: Sendable {
             throw IronveilError.damagedArchive(file: Release.file)
         }
         let new = staging.appending(path: "Ironveil.app", directoryHint: .isDirectory)
-        try await check(new, is: release.version)
+        try await release.check(new, identifier: identifier)
         do {
             _ = try manager.replaceItemAt(app, withItemAt: new, options: .usingNewMetadataOnly)
         } catch {
             throw IronveilError.updateBlocked
-        }
-    }
-
-    /// Whether this is Ironveil, whole, in the promised version, and made for this macOS.
-    private func check(_ new: URL, is version: AppVersion) async throws {
-        let info = NSDictionary(contentsOf: new.appending(path: "Contents/Info.plist"))
-        guard info?["CFBundleIdentifier"] as? String == identifier,
-              (info?["CFBundleShortVersionString"] as? String).flatMap(AppVersion.init) == version,
-              try await Tool.run(URL(filePath: "/usr/bin/codesign"), ["--verify", "--deep", "--strict", new.path]) == 0
-        else { throw IronveilError.damagedArchive(file: Release.file) }
-
-        let system = ProcessInfo.processInfo.operatingSystemVersion
-        if let needed = (info?["LSMinimumSystemVersion"] as? String).flatMap(AppVersion.init),
-           let own = AppVersion("\(system.majorVersion).\(system.minorVersion).\(system.patchVersion)"), needed > own {
-            throw IronveilError.updateNeedsMacOS(version: needed.description)
         }
     }
 
