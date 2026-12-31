@@ -5,7 +5,7 @@
 // the thread sleeps until it is time for the next picture. Most games look for input right after that.
 //
 // It is the setting "Frame rate" for these games, in IRONVEIL_FRAME_RATE. With "Max", it is not loaded, and games do as they like.
-// A game that waits for the display itself (VSync) is left alone. For DirectX, DXMT and Mullion have the setting.
+// A game that waits for the display itself (VSync) is left alone, if it really does. For DirectX, DXMT and Mullion have the setting.
 #define GL_SILENCE_DEPRECATION
 #include <OpenGL/OpenGL.h>
 #include <OpenGL/gl.h>
@@ -65,22 +65,48 @@ void StartClock() {
     });
 }
 
+// Whether VSync is on and works. Wine for ARM64 takes the picture off its window and puts it back each time, and then macOS shows it
+// at once, although VSync is on. macOS turns it on for each new context, so the game does not even have to want it.
+class VSync {
+public:
+    bool Waits(CGLContextObj context, double now, double period) {
+        GLint interval = 0;
+        if (CGLGetParameter(context, kCGLCPSwapInterval, &interval) || !interval) {
+            pictures_ = 0;
+            return false;
+        }
+        if (!pictures_++) begin_ = now;
+        if (pictures_ <= kPictures || period <= 0) return true;
+        const bool too_fast = now - begin_ < 0.9 * kPictures * period;
+        pictures_ = 0;
+        if (!too_fast) return true;
+        // It would only be in the way of the plan, if it began to work one day.
+        interval = 0;
+        CGLSetParameter(context, kCGLCPSwapInterval, &interval);
+        return false;
+    }
+
+private:
+    static constexpr int kPictures = 32;
+    int pictures_ = 0;  // since `begin_`
+    double begin_ = 0;
+};
+
 void FlushBuffer(id self, SEL name) {
     flush_buffer(self, name);
     // One plan for each thread that shows pictures. With several windows on one thread, it would wait for each of them.
-    static thread_local struct { ironveil::RefreshPlan plan; const void* window = nullptr; } mine;
+    static thread_local struct { ironveil::RefreshPlan plan; VSync vsync; const void* window = nullptr; } mine;
     if (mine.window != (__bridge const void*)self) {
-        mine = {{}, (__bridge const void*)self};
+        mine = {{}, {}, (__bridge const void*)self};
         return;
     }
     const CGLContextObj context = CGLGetCurrentContext();
-    GLint waits_itself = 0;
-    if (!context || CGLGetParameter(context, kCGLCPSwapInterval, &waits_itself) || waits_itself) return;
+    if (!context) return;
     StartClock();
     os_unfair_lock_lock(&lock);
     const double refresh = last_refresh, length = period;
     os_unfair_lock_unlock(&lock);
-    if (length <= 0) return;
+    if (mine.vsync.Waits(context, Now(), length) || length <= 0) return;
     mine.plan.Display(refresh, length);
     const bool measured = mine.plan.WantsMeasure();
     if (measured) glFinish();
