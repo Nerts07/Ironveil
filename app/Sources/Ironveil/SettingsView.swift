@@ -53,7 +53,7 @@ struct SettingsView: View {
                 .padding(.leading, 20)
             }
             HStack {
-                Label2("Ironveil Mouse", model.mouseProblem ?? "A steady wheel and exact movement in every other game and app, too. An app of its own.")
+                Label2("Ironveil Mouse", model.mouseProblem ?? "The same for all other games: wheel, trackpad and exact movement. An app of its own.")
                 Spacer(minLength: 16)
                 if let share = model.mouseDownload {
                     ProgressView(value: share).frame(width: 80)

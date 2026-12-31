@@ -292,10 +292,8 @@ public enum SteamLibrary {
             .first { $0.lastPathComponent.wholeMatch(of: /[0-9a-f]{40}\.jpg/) != nil }.flatMap { try? Data(contentsOf: $0) }
     }
 
-    /// The games for 32-bit Macs in all of Steam's library folders, also on other disks.
-    public static func oldMacGames() -> [Game] { oldMacGames(root: standardRoot) }
-
-    static func oldMacGames(root: URL) -> [Game] {
+    /// The Mac games in all of Steam's library folders, also on other disks.
+    static func macGames(root: URL) -> [Game] {
         let list = (try? String(contentsOf: root.appending(path: "steamapps/libraryfolders.vdf"), encoding: .utf8)) ?? ""
         let folders = list.matches(of: /"path"\s+"((?:[^"\\]|\\.)*)"/).map {
             String($0.1).replacing("\\\\", with: "\\")

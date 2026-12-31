@@ -16,6 +16,7 @@ public enum IronveilError: LocalizedError, Equatable {
     case prefixFailed
     case notMacGame(name: String)
     case modernMacApp(name: String)
+    case macAppRefused(name: String)
     case powerPCApp(name: String)
     case scriptApp(name: String)
     case unknownScript(name: String)
@@ -40,7 +41,8 @@ public enum IronveilError: LocalizedError, Equatable {
         case .dx12Needs64Bit(let name): "\(name) is a 32-bit DirectX 12 game. Get the 64-bit version."
         case .prefixFailed: "The game's Windows drive could not be made. Please try again."
         case .notMacGame(let name): "\(name) is not a Mac game that Ironveil can play."
-        case .modernMacApp(let name): "\(name) runs on your Mac without Ironveil. Just open it."
+        case .modernMacApp(let name): "\(name) starts a game for today's Macs. Add the game's own app instead."
+        case .macAppRefused(let name): "macOS did not open \(name). Open it once in Finder to see why, and then try again here."
         case .powerPCApp(let name): "\(name) is made for Macs from before 2006. Look for a newer version."
         case .scriptApp(let name): "Ironveil cannot play \(name) yet. It starts in an unusual way."
         case .unknownScript(let name): "Ironveil does not know \(name). It can open Valve's, such as hl.sh."

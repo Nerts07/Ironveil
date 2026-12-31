@@ -17,6 +17,7 @@ func fail(_ message: String) -> Never {
 }
 
 func runner(for game: Game, paths: AppPaths) throws -> any Runner {
+    if game.kind == .mac { return MacRunner(paths: paths) }
     if game.kind == .oldMac {
         return OldMacRunner(paths: paths, runtime: OldMacRuntime(paths: paths, part: try OldMacRuntime.bundledPart()))
     }
@@ -126,7 +127,7 @@ do {
             let info = try MachOInspector.inspect(url)
             print("processors: \(info.processors)")
             print("icon: \(info.icon.map { "\($0.count) bytes" } ?? "-")")
-            try MachOInspector.checkSupported(info, name: url.lastPathComponent)
+            print("kind:", try MachOInspector.kind(of: info, name: url.lastPathComponent).rawValue)
             break
         }
         if url.pathExtension == "sh" {

@@ -47,6 +47,7 @@ enum LibraryItem: Identifiable, Equatable {
             switch game.kind {
             case .windows: "Windows game"
             case .oldMac: "32-bit Mac game"
+            case .mac: "Mac game"
             case .steam: "Buy, install and play Windows games"
             }
         }

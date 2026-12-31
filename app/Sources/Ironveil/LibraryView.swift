@@ -101,7 +101,7 @@ struct LibraryView: View {
         .sheet(item: $model.request) { RequestView(request: $0) }
         .sheet(item: $model.choice) { ChoiceView(choice: $0) }
         .sheet(isPresented: $model.asksForSteam) { AddSteamView() }
-        .sheet(item: $model.steamGames) { ClassicGamesView(found: $0) }
+        .sheet(item: $model.foundGames) { FoundGamesView(found: $0) }
         // Here, above everything, so that it also holds for what the parts of the window ask for themselves.
         .transaction { change in
             guard !model.motion.transitions else { return }
@@ -127,7 +127,7 @@ struct LibraryView: View {
 
     /// The game in the window. Nil before there is one, or while Windows games still need their download.
     private var shown: LibraryItem? {
-        model.setup == .ready || model.games.contains { $0.kind == .oldMac } ? model.selected : nil
+        model.setup == .ready || model.games.contains { !$0.kind.usesWine } ? model.selected : nil
     }
 
     @ViewBuilder private var panel: some View {
@@ -272,7 +272,7 @@ struct AddMenu<Content: View>: View {
         Menu {
             Button("Choose a File…", action: chooseProgram)
             Button("Open Steam") { model.openSteam() }
-            Button("Find 32-bit Mac Games") { model.findClassicGames() }
+            Button("Find Mac Games") { model.findMacGames() }
         } label: {
             label
         }
@@ -499,7 +499,7 @@ struct Cover: View {
                     .padding(5).background(.black.opacity(0.65), in: .circle)
                     .padding(6).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
-            if case .game(let game) = item, game.kind == .oldMac {
+            if case .game(let game) = item, !game.kind.usesWine {
                 Text("Mac").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
                     .padding(.horizontal, 7).padding(.vertical, 3).background(.black.opacity(0.65), in: .capsule)
                     .padding(7).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)

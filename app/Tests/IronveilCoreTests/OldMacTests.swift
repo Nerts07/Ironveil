@@ -4,7 +4,7 @@ import Testing
 @testable import IronveilCore
 
 /// Builds small Mac apps with only the beginning of a program, so the tests need no real old game.
-private struct FakeApp {
+struct FakeApp {
     static let intel32 = 7, intel64 = 0x0100_0007, arm64 = 0x0100_000c, powerPC = 18
 
     static func program(_ processors: Int...) -> Data {
@@ -41,10 +41,7 @@ private struct FakeApp {
     }
 
     @Test(arguments: [
-        ([FakeApp.intel64], IronveilError.modernMacApp(name: "a.app")),
-        ([FakeApp.intel32, FakeApp.intel64], .modernMacApp(name: "a.app")),
-        ([FakeApp.arm64], .modernMacApp(name: "a.app")),
-        ([FakeApp.powerPC], .powerPCApp(name: "a.app")),
+        ([FakeApp.powerPC], IronveilError.powerPCApp(name: "a.app")),
         ([99, 98], .notMacGame(name: "a.app")),
     ])
     func explainsWhatItCannotRun(_ processors: [Int], _ expected: IronveilError) throws {
@@ -84,7 +81,7 @@ private struct FakeApp {
         #expect(throws: IronveilError.notMacGame(name: "a.app")) { try Game.open(app) }
     }
 
-    @Test func findsOldGamesInAllSteamFolders() throws {
+    @Test func findsGamesInAllSteamFolders() throws {
         let scratch = try Scratch()
         let other = scratch.url.appending(path: "Other Disk").path
         try scratch.write(
@@ -95,11 +92,12 @@ private struct FakeApp {
         try FakeApp.make("Other Disk/steamapps/common/Second/bin/Second.app", old, in: scratch)
         try FakeScript.make("Steam/steamapps/common/Third/hl.sh", in: scratch)
         try scratch.write("Steam/steamapps/common/Third/other.sh", "#!/bin/sh\nrm -rf everything\n")
-        let found = SteamLibrary.oldMacGames(root: scratch.url.appending(path: "Steam"))
-        #expect(found.map(\.executable.lastPathComponent).sorted() == ["First.app", "Second.app", "hl.sh"])
-        #expect(found.map(\.name).sorted() == ["First", "Second", "Third"])
+        let found = SteamLibrary.macGames(root: scratch.url.appending(path: "Steam"))
+        #expect(found.map(\.executable.lastPathComponent).sorted() == ["First.app", "New.app", "Second.app", "hl.sh"])
+        #expect(found.map(\.name).sorted() == ["First", "New", "Second", "Third"])
+        #expect(found.filter { $0.kind == .mac }.map(\.name) == ["New"])
         #expect(found.allSatisfy { SteamLibrary.contains($0.executable) })
-        #expect(SteamLibrary.oldMacGames(root: scratch.url.appending(path: "none")).isEmpty)
+        #expect(SteamLibrary.macGames(root: scratch.url.appending(path: "none")).isEmpty)
     }
 }
 

@@ -15,7 +15,8 @@ struct OptionsPanel: View {
     @State private var restoring: SaveBackups.Backup?
     @State private var restored = false
 
-    private var isOldMac: Bool { if case .game(let game) = item { game.kind == .oldMac } else { false } }
+    /// Games in Steam are Windows games, too.
+    private var kind: Game.Kind { if case .game(let game) = item { game.kind } else { .windows } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -43,7 +44,7 @@ struct OptionsPanel: View {
                         .padding(.vertical, 13)
                         Line()
                     }
-                    if !isOldMac {
+                    if kind.usesWine {
                         VStack(alignment: .leading, spacing: 10) {
                             Label2("Frame rate", "60 suits most games. 30 saves battery.")
                             Choices(options: [(30, "30"), (60, "60"), (120, "120"), (nil, "Max")], value: $settings.frameCap)
@@ -51,8 +52,19 @@ struct OptionsPanel: View {
                         .padding(.vertical, 13)
                         Line()
                     }
-                    Row("Less lag", "Mouse and keys react faster.", $settings.lessLag)
-                    Row("Show FPS", "A small counter in the corner.", $settings.performance)
+                    if kind != .mac { Row("Less lag", "Mouse and keys react faster.", $settings.lessLag) }
+                    Row("Show FPS", kind == .mac ? "A small counter in the corner. For games that draw with Metal." : "A small counter in the corner.", $settings.performance)
+                    if kind == .mac {
+                        HStack {
+                            Label2("Wheel and trackpad", "Ironveil Mouse makes a notch or a short swipe one step in Mac games.")
+                            Spacer()
+                            Button(model.mouseDownload != nil ? "Loading" : model.mouseApp == nil ? "Get" : "Open") { model.openMouseApp() }
+                                .buttonStyle(QuietButton()).disabled(model.mouseDownload != nil)
+                        }
+                        .padding(.vertical, 13)
+                        .onAppear { model.findMouseApp() }
+                        Line()
+                    }
                     if model.art[item.id]?.hero == nil, !item.isSteamItself {
                         HStack {
                             Label2("Background", "Drawn just for this game.")
@@ -62,8 +74,10 @@ struct OptionsPanel: View {
                         .padding(.vertical, 13)
                         Line()
                     }
-                    saves
-                    Line()
+                    if kind != .mac {
+                        saves
+                        Line()
+                    }
                     more
                 }
                 .padding(.horizontal, 26).padding(.bottom, 26)
@@ -124,7 +138,7 @@ struct OptionsPanel: View {
         }
         .buttonStyle(.plain)
         if showsMore {
-            if !isOldMac {
+            if kind.usesWine {
                 VStack(alignment: .leading, spacing: 10) {
                     Label2("Engine", engineNote)
                     Choices(options: [(Wine.native, "New"), (Wine.rosetta, "Classic")], value: Binding { settings.wine.usable } set: { settings.wine = $0 })

@@ -74,7 +74,8 @@ public struct DiskCleanup: Sendable {
     }
 
     public func sizes() -> [GameSize] {
-        games.flatMap { game -> [GameSize] in
+        // Games for today's Macs have nothing in Ironveil.
+        games.filter { $0.kind != .mac }.flatMap { game -> [GameSize] in
             let folder = paths.folder(for: game.id)
             guard game.kind == .steam else {
                 let place = game.kind == .oldMac ? folder.home : folder.prefix
@@ -123,7 +124,7 @@ public struct DiskCleanup: Sendable {
     }
 
     private func uses(_ wine: Wine, _ game: Game) -> Bool {
-        game.kind != .oldMac && ([game.settings] + game.steamGames.values).contains { $0.wine.usable == wine }
+        game.kind.usesWine && ([game.settings] + game.steamGames.values).contains { $0.wine.usable == wine }
     }
 
     /// Whether this lies in one of our folders, also when a part of the path is a link to somewhere else.
@@ -160,6 +161,7 @@ extension AppPaths {
         func cache(_ program: String) -> URL { pipelines.appending(path: program, directoryHint: .isDirectory) }
         switch game.kind {
         case .oldMac: return [folder.homeCaches]
+        case .mac: return []
         case .windows: return [folder.shaderCache, cache(game.executable.lastPathComponent)]
         case .steam:
             let own = ["steam.exe", "steamwebhelper.exe", "steamwebhelper_real.exe", "steamsysinfo.exe", "gameoverlayui64.exe"]

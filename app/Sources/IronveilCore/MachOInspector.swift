@@ -61,13 +61,11 @@ public enum MachOInspector {
         }
     }
 
-    /// Throws a message the player can act on when Ironveil cannot or need not run this app.
-    public static func checkSupported(_ info: MacAppInfo, name: String) throws {
+    /// How to run this app. Throws a message the player can act on when there is no way.
+    public static func kind(of info: MacAppInfo, name: String) throws -> Game.Kind {
         if info.isScript { throw IronveilError.scriptApp(name: name) }
-        if info.processors.contains(.intel64) || info.processors.contains(.arm64) {
-            throw IronveilError.modernMacApp(name: name)
-        }
-        if info.processors.contains(.intel32) { return }
+        if info.processors.contains(.intel64) || info.processors.contains(.arm64) { return .mac }
+        if info.processors.contains(.intel32) { return .oldMac }
         throw info.processors.contains(.powerPC)
             ? IronveilError.powerPCApp(name: name) : IronveilError.notMacGame(name: name)
     }

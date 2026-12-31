@@ -43,10 +43,10 @@ final class AppModel {
         var id: UUID { game.id }
     }
 
-    /// The old Mac games that Steam has installed, while their list is open.
-    struct OldMacGames: Identifiable {
+    /// The Mac games that are installed already, while their list is open.
+    struct FoundGames: Identifiable {
         let id = UUID()
-        let games: [Game]
+        let games: [MacGames.Found]
     }
 
     private(set) var games: [Game] = []
@@ -63,7 +63,7 @@ final class AppModel {
     var problem: Problem?
     var request: Request?
     var choice: Choice?
-    var steamGames: OldMacGames?
+    var foundGames: FoundGames?
     /// The games that Steam has installed. They stand in the library beside Steam.
     private(set) var steamLibrary: [SteamGame] = []
     /// The pictures of each item, by its id.
@@ -135,6 +135,9 @@ final class AppModel {
 
     /// Called when the last game has ended.
     @ObservationIgnored var onIdle: () -> Void = {}
+    /// Called when the programs of a Mac game have changed.
+    @ObservationIgnored var onPrograms: () -> Void = {}
+    @ObservationIgnored private var macPrograms: [UUID: Set<pid_t>] = [:]
     /// Called when a game in Steam has ended by itself, while Steam still runs.
     @ObservationIgnored var onProblem: () -> Void = {}
 
@@ -221,7 +224,8 @@ final class AppModel {
         if let known = games.first(where: { $0.executable.path == url.standardizedFileURL.path }) { return play(known) }
         do {
             let (game, icon) = try Game.open(url)
-            request = Request(game: game, icon: icon)
+            // Today's apps may keep their icon in a form that only macOS reads.
+            request = Request(game: game, icon: icon ?? (game.kind == .mac ? NSWorkspace.shared.icon(forFile: url.path).tiffRepresentation : nil))
         } catch {
             report("This won't open", error)
         }
@@ -308,7 +312,7 @@ final class AppModel {
     func picture(of item: LibraryItem) -> PictureSize? {
         guard PictureSize.hasChoice else { return nil }
         switch item {
-        case .game(let game): return game.kind == .oldMac ? nil : game.settings.picture
+        case .game(let game): return game.kind.usesWine ? game.settings.picture : nil
         case .steam(let game): return steam?.settings(for: game).picture
         }
     }
@@ -414,6 +418,14 @@ final class AppModel {
         case .windows:
             guard let runtime = managers[game.settings.wine.usable]?.installed else { return nil }
             return GameRunner(paths: paths, runtime: runtime, prefixes: prefixes)
+        case .mac:
+            return MacRunner(paths: paths) { programs in
+                Task { @MainActor in
+                    guard self.running.contains(game.id) else { return }  // a late report
+                    self.macPrograms[game.id] = programs
+                    self.onPrograms()
+                }
+            }
         case .oldMac:
             return oldMac.map { runtime in
                 OldMacRunner(paths: paths, runtime: runtime) { value in
@@ -453,12 +465,12 @@ final class AppModel {
 
     /// Whether this game has to wait for the download that `setup` shows.
     private func waitsForSetup(_ game: Game) -> Bool {
-        game.kind != .oldMac && game.settings.wine.usable == usualWine && setup != .ready
+        game.kind.usesWine && game.settings.wine.usable == usualWine && setup != .ready
     }
 
     /// The other Wine is only downloaded for the first game that wants it.
     private func installOtherWine(for game: Game) async throws {
-        guard game.kind != .oldMac, let manager = managers[game.settings.wine.usable], manager.installed == nil else { return }
+        guard game.kind.usesWine, let manager = managers[game.settings.wine.usable], manager.installed == nil else { return }
         // A second game that wants it at the same time waits for the same download.
         if let otherWine { return try await otherWine.value }
         let task = Task { try await download(manager, for: game) }
@@ -532,6 +544,7 @@ final class AppModel {
             runners[game.id] = nil
             waits[game.id] = nil
             running.remove(game.id)
+            if macPrograms.removeValue(forKey: game.id) != nil { onPrograms() }
             if game.kind == .steam {
                 runningInSteam = []
                 startingInSteam = []
@@ -662,20 +675,26 @@ final class AppModel {
         }
     }
 
+    /// Whether a game runs that cannot go on without Ironveil.
+    var hasGamesToClose: Bool { games.contains { $0.kind != .mac && running.contains($0.id) } }
+
+    /// Games for today's Macs stay open.
     func stopAll() async {
-        for game in games where running.contains(game.id) {
+        for game in games where running.contains(game.id) && game.kind != .mac {
             stopped.insert(game.id)
             tasks[game.id]?.cancel()
             try? await runners[game.id]?.stop(game)
         }
         // The saves are backed up once a game has ended. One that does not end must not keep Ironveil open.
         let latest = Date.now.addingTimeInterval(10)
-        while !running.isEmpty, Date.now < latest { try? await Task.sleep(for: .milliseconds(50)) }
+        while hasGamesToClose, Date.now < latest { try? await Task.sleep(for: .milliseconds(50)) }
     }
 
     /// Which of our games this Mac program is, or nil. Steam's own windows are none, but its games are.
-    func kindOfGame(_ program: URL) -> FrontGame.Kind? {
+    func kindOfGame(_ app: NSRunningApplication) -> FrontGame.Kind? {
         guard !running.isEmpty else { return nil }
+        if macPrograms.values.contains(where: { $0.contains(app.processIdentifier) }) { return .mac }
+        guard let program = app.executableURL else { return nil }
         if FnKey.isWindowsGame(program, besides: games.filter { $0.kind == .steam }, in: paths) { return .windows }
         return OldMacRunner.isGame(program, in: paths) ? .oldMac : nil
     }
@@ -785,7 +804,13 @@ final class AppModel {
         }
     }
 
-    func findClassicGames() { steamGames = OldMacGames(games: SteamLibrary.oldMacGames()) }
+    func findMacGames() {
+        let known = Set(games.map(\.executable.path))
+        Task {
+            let found = await Task.detached { MacGames.find() }.value
+            foundGames = FoundGames(games: found.filter { !known.contains($0.game.executable.path) })
+        }
+    }
 
     func makeShortcut(_ game: Game) {
         let icon = try? Data(contentsOf: paths.folder(for: game.id).icon)

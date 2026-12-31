@@ -21,9 +21,9 @@ public struct SteamArtwork: Equatable, Sendable {
         logo = find("logo.png")
     }
 
-    /// For an old Mac game that Steam for Mac has installed.
+    /// For a Mac game that Steam for Mac has installed.
     public init?(for game: Game) {
-        guard game.kind == .oldMac, let entry = SteamLibrary.entry(for: game.executable) else { return nil }
+        guard !game.kind.usesWine, let entry = SteamLibrary.entry(for: game.executable) else { return nil }
         self.init(in: SteamLibrary.standardRoot.appending(path: "appcache/librarycache/\(entry.id)", directoryHint: .isDirectory))
     }
 }

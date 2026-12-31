@@ -19,7 +19,7 @@ struct IronveilApp: App {
                 CommandGroup(replacing: .newItem) {
                     Button("Add Game…") { delegate.chooseProgram() }.keyboardShortcut("o")
                     Button("Open Steam") { delegate.openSteam() }
-                    Button("Find 32-bit Mac Games") { delegate.findClassicGames() }
+                    Button("Find Mac Games") { delegate.findMacGames() }
                     Button("Search Games…") { delegate.showAllGames() }
                     Divider()
                     Button("Controller…") { delegate.showController() }
@@ -62,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.onIdle = { [weak self] in self?.gamesEnded() }
         model.onProblem = { [weak self] in self?.showWindow() }
         frontGame = FrontGame(kind: { [model] in model.kindOfGame($0) }, wantsMouse: { [model] in model.windowsMouse })
+        model.onPrograms = { [weak self] in self?.frontGame?.look() }
         if startedByShortcut && window == nil {
             NSApp.setActivationPolicy(.accessory)  // the game has its own Dock icon
         } else {
@@ -85,7 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard !model.running.isEmpty else { return .terminateNow }
+        guard model.hasGamesToClose else { return .terminateNow }  // games for today's Macs go on without Ironveil
         let alert = NSAlert()
         alert.messageText = "Quit and close your game?"
         alert.informativeText = "Anything you have not saved is lost."
@@ -152,9 +153,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.openSteam()
     }
 
-    func findClassicGames() {
+    func findMacGames() {
         showWindow()
-        model.findClassicGames()
+        model.findMacGames()
     }
 
     func showController() {

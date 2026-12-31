@@ -8,18 +8,17 @@ import MouseCore
 /// also works when a game crashes or is stopped.
 @MainActor
 final class FrontGame {
-    enum Kind { case windows, oldMac }
+    enum Kind { case windows, oldMac, mac }
 
     private let fnKey = FnKey(), touchBar = TouchBar(), mouse = ExactMouse()
+    private let kind: (NSRunningApplication) -> Kind?
     private let wantsMouse: () -> Bool
     private var watch: Set<AnyCancellable> = []
 
-    init(kind: @escaping (URL) -> Kind?, wantsMouse: @escaping () -> Bool) {
-        self.wantsMouse = wantsMouse
+    init(kind: @escaping (NSRunningApplication) -> Kind?, wantsMouse: @escaping () -> Bool) {
+        (self.kind, self.wantsMouse) = (kind, wantsMouse)
         set(nil)  // in case that Ironveil itself crashed
-        NSWorkspace.shared.publisher(for: \.frontmostApplication).sink { [weak self] app in
-            self?.set(app?.executableURL.flatMap(kind))
-        }
+        NSWorkspace.shared.publisher(for: \.frontmostApplication).sink { [weak self] app in self?.set(app.flatMap(kind)) }
         .store(in: &watch)
         // macOS may give the mouse its usual speed again while it wakes up.
         NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification).sink { [weak self] _ in
@@ -28,6 +27,9 @@ final class FrontGame {
         }
         .store(in: &watch)
     }
+
+    /// Looks again, because a Mac game may be in front a moment before Ironveil knows that it is one.
+    func look() { set(NSWorkspace.shared.frontmostApplication.flatMap(kind)) }
 
     private func set(_ game: Kind?) {
         fnKey.set(isControl: game == .windows)

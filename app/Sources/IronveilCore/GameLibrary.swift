@@ -78,14 +78,19 @@ public struct Game: Codable, Identifiable, Equatable, Sendable {
         case windows
         /// An app for 32-bit Intel Macs, which macOS has refused to start since version 10.15.
         case oldMac
+        /// An app for today's Macs. macOS runs it itself, see `MacRunner`.
+        case mac
         /// Steam for Windows, on a Windows drive of its own.
         case steam
+
+        /// Whether it runs on a Windows drive, with the engines, saves and settings that belong to that.
+        public var usesWine: Bool { self == .windows || self == .steam }
     }
 
     public let id: UUID
     public let kind: Kind
     public var name: String
-    /// The .exe, or the whole .app of an old Mac game. Valve's have no .app, so theirs is the script that starts them.
+    /// The .exe, or the whole .app of a Mac game. Valve's old ones have no .app, so theirs is the script that starts them.
     public var executable: URL
     /// The only Mac folder a Windows game can see, apart from its own Windows drive.
     public var sharedFolder: URL
@@ -126,9 +131,9 @@ public struct Game: Codable, Identifiable, Equatable, Sendable {
     public static func open(_ executable: URL) throws -> (game: Game, icon: Data?) {
         let fileName = executable.deletingPathExtension().lastPathComponent
         if executable.pathExtension.lowercased() == "app" {
-            let info = try MachOInspector.inspect(executable)
-            try MachOInspector.checkSupported(info, name: executable.lastPathComponent)
-            return (Game(kind: .oldMac, name: fileName, executable: executable), info.icon)
+            let info = try MachOInspector.inspect(executable), entry = SteamLibrary.entry(for: executable)
+            let kind = try MachOInspector.kind(of: info, name: executable.lastPathComponent)
+            return (Game(kind: kind, name: kind == .mac ? entry?.name ?? fileName : fileName, executable: executable), info.icon)
         }
         if executable.pathExtension.lowercased() == "sh" {
             _ = try StartScript(executable)
@@ -214,15 +219,21 @@ public struct LibraryStore: Sendable {
     public let url: URL
     public init(url: URL) { self.url = url }
 
+    /// Games for today's Macs have a file of their own. An older Ironveil does not know them, and would put the whole library aside as
+    /// damaged. So it can still be opened, and simply does not show them.
+    private var macGames: URL { url.deletingPathExtension().appendingPathExtension("mac.json") }
+
     /// A list that cannot be read is kept beside the new one, never overwritten.
-    public func load() throws -> [Game] {
+    public func load() throws -> [Game] { try Self.load(url) + Self.load(macGames) }
+
+    private static func load(_ url: URL) throws -> [Game] {
         guard FileManager.default.fileExists(atPath: url.path) else { return [] }
         let data = try Data(contentsOf: url)
         do {
             return try JSONDecoder().decode(File.self, from: data).current
         } catch {
             let stamp = Int(Date.now.timeIntervalSince1970)
-            let copy = url.deletingLastPathComponent().appending(path: "library-damaged-\(stamp).json")
+            let copy = url.deletingLastPathComponent().appending(path: "\(url.deletingPathExtension().lastPathComponent)-damaged-\(stamp).json")
             try FileManager.default.moveItem(at: url, to: copy)
             return []
         }
@@ -232,6 +243,9 @@ public struct LibraryStore: Sendable {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        try encoder.encode(File(games: games)).write(to: url, options: .atomic)
+        try encoder.encode(File(games: games.filter { $0.kind != .mac })).write(to: url, options: .atomic)
+        let mac = games.filter { $0.kind == .mac }
+        guard !mac.isEmpty || FileManager.default.fileExists(atPath: macGames.path) else { return }
+        try encoder.encode(File(games: mac)).write(to: macGames, options: .atomic)
     }
 }

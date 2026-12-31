@@ -155,6 +155,8 @@ public struct SaveBackups: Sendable {
             files = userFiles() + saveFolderFiles(.game, "")
         case .steam:
             files = userFiles() + saveFolderFiles(.drive, Self.steamGames)
+        case .mac:
+            break  // it keeps them where its makers want, and Ironveil does not know where
         case .oldMac:
             files = scan(.home, "") { $0.map { $0.lowercased() }.starts(with: ["library", "caches"]) ? .skip : .take }
                 + saveFolderFiles(.game, "")

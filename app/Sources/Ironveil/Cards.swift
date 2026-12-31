@@ -61,9 +61,11 @@ struct RequestView: View {
 
     private var text: String {
         if needsSetup { return "Finish the one-time download first, then add the game again." }
-        return request.game.kind == .oldMac
-            ? "Only play games you trust. A 32-bit Mac game can reach all your files.\n\nThe first one needs a 17 MB download: 32Silicon, a free program that Apple has not checked."
-            : "Only play games you trust. It can read and change everything in this folder:"
+        return switch request.game.kind {
+        case .mac: "macOS runs it, as if you had opened it yourself. Ironveil adds exact mouse movement, a frame counter, and a place beside your other games."
+        case .oldMac: "Only play games you trust. A 32-bit Mac game can reach all your files.\n\nThe first one needs a 17 MB download: 32Silicon, a free program that Apple has not checked."
+        case .windows, .steam: "Only play games you trust. It can read and change everything in this folder:"
+        }
     }
 }
 
@@ -87,31 +89,33 @@ struct ChoiceView: View {
     }
 }
 
-/// The 32-bit Mac games that Steam for Mac has installed.
-struct ClassicGamesView: View {
+/// The Mac games that are installed already, from Steam for Mac and from Applications.
+struct FoundGamesView: View {
     @Environment(AppModel.self) private var model
-    let found: AppModel.OldMacGames
+    let found: AppModel.FoundGames
     @State private var selection: URL?
 
     var body: some View {
         Card(
-            title: found.games.isEmpty ? "No 32-bit games found" : "32-bit Mac games",
-            text: found.games.isEmpty ? "Install a 32-bit Mac game in Steam for Mac, then look again." : "From your Steam. Keep Steam open while you play.", width: 440
+            title: found.games.isEmpty ? "No new Mac games found" : "Mac games on this Mac",
+            text: found.games.isEmpty
+                ? "Ironveil looked in Applications and in Steam for Mac. You can also drop any Mac game on this window."
+                : "Not there? Drop any Mac game on this window. For games from Steam, keep Steam open while you play.", width: 440
         ) {
             Sign(name: "magnifyingglass")
         } content: {
-            if !found.games.isEmpty { Picks(items: found.games.map { ($0.executable, $0.name, nil) }, selection: $selection) }
+            if !found.games.isEmpty { Picks(items: found.games.map { ($0.game.executable, $0.game.name, $0.place) }, selection: $selection) }
         } buttons: {
-            Button(found.games.isEmpty ? "OK" : "Cancel") { model.steamGames = nil }.buttonStyle(QuietButton()).keyboardShortcut(.cancelAction)
+            Button(found.games.isEmpty ? "OK" : "Cancel") { model.foundGames = nil }.buttonStyle(QuietButton()).keyboardShortcut(.cancelAction)
             if !found.games.isEmpty {
                 Button("Add") {
-                    model.steamGames = nil
+                    model.foundGames = nil
                     if let selection { model.open(selection) }
                 }
                 .buttonStyle(EmberButton()).keyboardShortcut(.defaultAction).disabled(selection == nil)
             }
         }
-        .onAppear { selection = found.games.first?.executable }
+        .onAppear { selection = found.games.first?.game.executable }
     }
 }
 
@@ -232,9 +236,10 @@ struct RemoveView: View {
     }
 
     private var text: String {
+        if game.kind == .mac { return "It only leaves this library. The game and its saves stay on your Mac." }
         let gone = switch game.kind {
         case .steam: "Steam, all games in it, and saves that are only on this Mac will be deleted. Games you bought stay in your Steam account."
-        case .oldMac: "Its saves and settings in Ironveil will be deleted. The game itself stays on your Mac."
+        case .oldMac, .mac: "Its saves and settings in Ironveil will be deleted. The game itself stays on your Mac."
         case .windows:
             game.executable.path.hasPrefix(model.paths.folder(for: game.id).driveC.path)
                 ? "The game, its saves and its settings will be deleted." : "Its saves and settings in Ironveil will be deleted. The game itself stays on your Mac."

@@ -41,6 +41,6 @@ struct StartScript {
             return (try? file.read(upToCount: 4096)).flatMap { try? MachOInspector.header($0, name: program) }
         }
         guard let header = headers.first(where: { !$0.isScript }) else { throw IronveilError.damagedProgram(name: first) }
-        try MachOInspector.checkSupported(header, name: name)
+        guard try MachOInspector.kind(of: header, name: name) == .oldMac else { throw IronveilError.modernMacApp(name: name) }
     }
 }

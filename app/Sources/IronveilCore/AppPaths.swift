@@ -50,5 +50,5 @@ public struct GameFolder: Sendable {
     var macLog: URL { logs.appending(path: "mac.log") }
 
     /// What the game itself wrote while it ran.
-    public func log(for kind: Game.Kind) -> URL { kind == .oldMac ? macLog : wineLog }
+    public func log(for kind: Game.Kind) -> URL { kind.usesWine ? wineLog : macLog }
 }
