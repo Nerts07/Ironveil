@@ -5,6 +5,9 @@
 //
 // Ironveil itself turns fn into Ctrl, see FnKey.swift, and lets the Touch Bar show F1 to F12, see TouchBar.swift.
 //
+// The wheel of the mouse comes the same way as the keys, so it is put right here, too, see windows_wheel.h. For the way of the mouse
+// itself, see ExactMouse.swift.
+//
 // Both kinds of Wine load this library into programs with a window, see tools/late_load.h. Nothing in Wine's files changes.
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
@@ -14,10 +17,13 @@
 #include <cstdio>
 #include <cstring>
 
+#include "windows_wheel.h"
+
 namespace {
 
 // Everything here belongs to the main thread, where macOS hands out events.
 void (*send_event)(id, SEL, NSEvent*);
+bool windows_mouse = true;
 
 // The same calls that SDL makes for games that want the whole keyboard. macOS undoes it when the program ends, also by a crash.
 void LetShortcutsRest(bool rest) {
@@ -30,11 +36,23 @@ void LetShortcutsRest(bool rest) {
     set_mode(connection(), rest ? disabled : enabled);
 }
 
-void GameIsInFront() { LetShortcutsRest(!(NSEvent.modifierFlags & NSEventModifierFlagCommand)); }
+// The switch in Ironveil's settings. The player may have changed it while the game was not in front.
+bool WantsWindowsMouse() {
+    const CFStringRef ironveil = CFSTR("app.ironveil.Ironveil");
+    CFPreferencesAppSynchronize(ironveil);
+    Boolean is_there = false;
+    const bool wants = CFPreferencesGetAppBooleanValue(CFSTR("windowsMouse"), ironveil, &is_there);
+    return wants || !is_there;
+}
+
+void GameIsInFront() {
+    LetShortcutsRest(!(NSEvent.modifierFlags & NSEventModifierFlagCommand));
+    windows_mouse = WantsWindowsMouse();
+}
 
 void SendEvent(id self, SEL name, NSEvent* event) {
     if (event.type == NSEventTypeFlagsChanged) LetShortcutsRest(NSApp.active && !(event.modifierFlags & NSEventModifierFlagCommand));
-    send_event(self, name, event);
+    send_event(self, name, windows_mouse ? AsWindowsWheel(event) : event);
 }
 
 void StepIn() {

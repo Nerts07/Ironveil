@@ -60,7 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         model.onIdle = { [weak self] in self?.gamesEnded() }
         model.onProblem = { [weak self] in self?.showWindow() }
-        frontGame = FrontGame(isGame: { [model] in model.isWindowsGame($0) })
+        frontGame = FrontGame(kind: { [model] in model.kindOfGame($0) }, wantsMouse: { [model] in model.windowsMouse })
         if startedByShortcut && window == nil {
             NSApp.setActivationPolicy(.accessory)  // the game has its own Dock icon
         } else {

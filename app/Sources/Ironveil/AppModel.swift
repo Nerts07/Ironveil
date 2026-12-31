@@ -107,6 +107,10 @@ final class AppModel {
     /// Whether the settings are open, and what they say about motion.
     var showsSettings = false
     var motion = Motion.saved { didSet { motion.save() } }
+    /// Whether the mouse behaves in games as on Windows. The games read this, too, see tools/game_keys.mm.
+    var windowsMouse = UserDefaults.standard.object(forKey: "windowsMouse") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(windowsMouse, forKey: "windowsMouse") }
+    }
     private(set) var isCleaning = false
     /// The question before Steam for Windows is added.
     var asksForSteam = false
@@ -656,9 +660,11 @@ final class AppModel {
         while !running.isEmpty, Date.now < latest { try? await Task.sleep(for: .milliseconds(50)) }
     }
 
-    /// Whether this Mac program is a Windows game that runs. Steam's own windows are none, but its games are.
-    func isWindowsGame(_ program: URL) -> Bool {
-        !running.isEmpty && FnKey.isWindowsGame(program, besides: games.filter { $0.kind == .steam }, in: paths)
+    /// Which of our games this Mac program is, or nil. Steam's own windows are none, but its games are.
+    func kindOfGame(_ program: URL) -> FrontGame.Kind? {
+        guard !running.isEmpty else { return nil }
+        if FnKey.isWindowsGame(program, besides: games.filter { $0.kind == .steam }, in: paths) { return .windows }
+        return OldMacRunner.isGame(program, in: paths) ? .oldMac : nil
     }
 
     // MARK: Saves

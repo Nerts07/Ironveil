@@ -166,6 +166,14 @@ public struct OldMacRunner: Runner {
         return player
     }
 
+    /// Whether a Mac program is an old Mac game. Each of them runs from its own copy of 32Silicon.
+    public static func isGame(_ program: URL, in paths: AppPaths) -> Bool {
+        let games = paths.games.resolvingSymlinksInPath().pathComponents, program = program.resolvingSymlinksInPath().pathComponents
+        // games/<id>/player/<version>/<name>
+        guard program.count > games.count + 2, program.starts(with: games) else { return false }
+        return program[games.count + 1] == paths.folder(for: UUID()).player.lastPathComponent
+    }
+
     /// Activity Monitor shows this name. It comes from the file, because the player may rename the game in Ironveil.
     static func playerName(for game: Game) -> String {
         // Every start script of an engine has the same name, so there the game's folder tells more.

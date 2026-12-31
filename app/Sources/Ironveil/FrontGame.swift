@@ -1,28 +1,42 @@
 import AppKit
 import Combine
 import IronveilCore
+import MouseCore
 
-/// Lets the fn key be Ctrl as long as a Windows game is in front, and no longer. The Touch Bar takes no notice of it then. Ironveil
-/// runs at least as long as its games, so this also works when a game crashes or is stopped.
+/// Changes keyboard and mouse as long as a game is in front, and no longer. In a Windows game, the fn key is Ctrl, and the Touch Bar
+/// takes no notice of it. In every game, each step of the mouse counts the same. Ironveil runs at least as long as its games, so this
+/// also works when a game crashes or is stopped.
 @MainActor
 final class FrontGame {
-    private let fnKey = FnKey(), touchBar = TouchBar()
-    private var watch: AnyCancellable?
+    enum Kind { case windows, oldMac }
 
-    init(isGame: @escaping (URL) -> Bool) {
-        set(isGame: false)  // in case that Ironveil itself crashed
-        watch = NSWorkspace.shared.publisher(for: \.frontmostApplication).sink { [weak self] app in
-            self?.set(isGame: app?.executableURL.map(isGame) ?? false)
+    private let fnKey = FnKey(), touchBar = TouchBar(), mouse = ExactMouse()
+    private let wantsMouse: () -> Bool
+    private var watch: Set<AnyCancellable> = []
+
+    init(kind: @escaping (URL) -> Kind?, wantsMouse: @escaping () -> Bool) {
+        self.wantsMouse = wantsMouse
+        set(nil)  // in case that Ironveil itself crashed
+        NSWorkspace.shared.publisher(for: \.frontmostApplication).sink { [weak self] app in
+            self?.set(app?.executableURL.flatMap(kind))
         }
+        .store(in: &watch)
+        // macOS may give the mouse its usual speed again while it wakes up.
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification).sink { [weak self] _ in
+            guard let self, mouse.isOn else { return }
+            mouse.set(isOn: true)
+        }
+        .store(in: &watch)
     }
 
-    private func set(isGame: Bool) {
-        fnKey.set(isControl: isGame)
-        touchBar?.set(ignoresFn: isGame)
+    private func set(_ game: Kind?) {
+        fnKey.set(isControl: game == .windows)
+        touchBar?.set(ignoresFn: game == .windows)
+        mouse.set(isOn: game != nil && wantsMouse() && !MouseApp.isRunning)
     }
 
     func stop() {
-        watch = nil
-        set(isGame: false)
+        watch = []
+        set(nil)
     }
 }

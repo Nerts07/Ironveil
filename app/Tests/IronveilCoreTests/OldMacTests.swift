@@ -370,6 +370,15 @@ private struct FakeScript {
         await GameProcesses.end(below: scratch.url)
     }
 
+    @Test func knowsOldMacGamesFromTheirPlace() {
+        let paths = AppPaths(root: URL(filePath: "/i/Ironveil")), game = Game(kind: .oldMac, name: "Mac", executable: URL(filePath: "/Games/M.app"))
+        let folder = paths.folder(for: game.id)
+        #expect(OldMacRunner.isGame(folder.player.appending(path: "0.2/\(OldMacRunner.playerName(for: game))"), in: paths))
+        #expect(!OldMacRunner.isGame(folder.driveC.appending(path: "player/a.exe"), in: paths))
+        #expect(!OldMacRunner.isGame(folder.url, in: paths))
+        #expect(!OldMacRunner.isGame(URL(filePath: "/Applications/Safari.app/Contents/MacOS/Safari"), in: paths))
+    }
+
     @Test func theRealPartIsValid() throws {
         let file = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../runtime/mac32.json")
         let part = try JSONDecoder().decode(RuntimeManifest.Part.self, from: Data(contentsOf: file.standardizedFileURL))

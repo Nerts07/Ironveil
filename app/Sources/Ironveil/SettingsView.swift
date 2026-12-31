@@ -31,7 +31,7 @@ struct SettingsView: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Settings").font(.title(28)).accessibilityAddTraits(.isHeader)
-                    Text("Choose what moves in Ironveil.").font(.system(size: 13)).foregroundStyle(.secondary)
+                    Text("For Ironveil and all your games.").font(.system(size: 13)).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("Close", systemImage: "xmark") { dismiss() }
@@ -39,6 +39,7 @@ struct SettingsView: View {
                     .padding(6).contentShape(.rect).keyboardShortcut(.cancelAction)
             }
             .padding(.bottom, 14)
+            Row("Windows mouse", "In games, the mouse moves evenly and each wheel notch counts once. Trackpads stay as they are.", $model.windowsMouse)
             Row("Intro", "The short film when Ironveil opens.", $model.motion.intro)
             Row("Moving background", "Turning wheels, light, sparks and smoke. Off saves battery.", $model.motion.background)
             Row("Transitions", "Fades, slides and waves when you choose a game or open a page.", $model.motion.transitions)
